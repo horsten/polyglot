@@ -1,0 +1,581 @@
+"""Rich + Typer Command-Line Interface for Polyglot (`da <-> en` NMT).
+
+Subcommands:
+    - `polyglot inspect`   : Hardware audit, ~60M parameter breakdown, and Muon vs. AdamW routing.
+    - `polyglot prepare`   : Download/clean Da-En corpus, train BPE tokenizer, build CSR cache.
+    - `polyglot train`     : Train (or resume) with BF16 AMP, `torch.compile`, and Muon + AdamW.
+    - `polyglot translate` : Translate single strings, files, or stdin (`da->en` / `en->da` / auto).
+    - `polyglot chat`      : Interactive translation REPL keeping the model resident on GPU.
+    - `polyglot evaluate`  : Compute corpus SacreBLEU & chrF2++ on validation or test splits.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from polyglot.checkpoint import load_checkpoint
+from polyglot.config import InferenceConfig, PolyglotConfig, load_config
+from polyglot.data import load_jsonl_pairs, prepare_data
+from polyglot.hardware import describe_devices, resolve_device
+from polyglot.inference import Translator, infer_target_language
+from polyglot.model import Seq2SeqTransformer
+from polyglot.optim import partition_parameters
+from polyglot.training import Trainer, compute_corpus_metrics
+
+app = typer.Typer(
+    name="polyglot",
+    help="Polyglot: A clean, modular ~60M Danish <-> English Transformer in PyTorch with Muon + AdamW.",
+    add_completion=False,
+    no_args_is_help=True,
+)
+console = Console()
+
+DEFAULT_CHECKPOINT_CANDIDATES: tuple[str, ...] = (
+    "checkpoints/default_60m/best.pt",
+    "checkpoints/default_60m/latest.pt",
+    "checkpoints/small_15m/best.pt",
+)
+
+
+def _resolve_checkpoint_path(checkpoint: Path | None) -> Path:
+    if checkpoint is not None:
+        if not checkpoint.exists():
+            console.print(f"[bold red]Checkpoint not found:[/bold red] {checkpoint}")
+            raise typer.Exit(code=1)
+        return checkpoint
+
+    for candidate in DEFAULT_CHECKPOINT_CANDIDATES:
+        p = Path(candidate)
+        if p.exists():
+            return p
+
+    console.print(
+        "[bold red]No checkpoint specified and no default checkpoint found.[/bold red]\n"
+        "Train a model first with [cyan]polyglot train --config configs/default_60m.yaml[/cyan] "
+        "or pass [cyan]--checkpoint path/to/best.pt[/cyan]."
+    )
+    raise typer.Exit(code=1)
+
+
+@app.command("inspect")
+def inspect_cmd(
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Path to YAML configuration file."),
+    ] = None,
+    checkpoint: Annotated[
+        Path | None,
+        typer.Option("--checkpoint", "-k", help="Inspect an existing .pt checkpoint."),
+    ] = None,
+    device: Annotated[
+        str,
+        typer.Option("--device", help="Target device spec ('auto', '5090', 'cuda:0', 'cpu')."),
+    ] = "auto",
+    set_overrides: Annotated[
+        list[str] | None,
+        typer.Option("--set", "-s", help="Override config values, e.g. --set model.ffn_type=gelu"),
+    ] = None,
+) -> None:
+    """Display GPU hardware selection, parameter breakdown, and Muon vs. AdamW routing."""
+    ckpt_meta: dict[str, object] | None = None
+    if checkpoint is not None:
+        model, tokenizer, cfg, ckpt_meta = load_checkpoint(checkpoint, device="cpu")
+        if set_overrides:
+            cfg = cfg.apply_overrides(set_overrides)
+            model = Seq2SeqTransformer(cfg.model, pad_id=tokenizer.pad_id)
+    else:
+        cfg = load_config(config, overrides=set_overrides)
+        model = Seq2SeqTransformer(cfg.model)
+
+    selected_dev = resolve_device(device if device != "auto" else cfg.training.device)
+
+    # 1. Hardware Table
+    hw_table = Table(title="Hardware Discovery", border_style="cyan")
+    hw_table.add_column("Device", style="bold")
+    hw_table.add_column("Name")
+    hw_table.add_column("Compute Capability")
+    hw_table.add_column("VRAM (GiB)", justify="right")
+    hw_table.add_column("BF16", justify="center")
+    hw_table.add_column("Active", justify="center")
+    for row in describe_devices(selected_dev):
+        hw_table.add_row(
+            str(row["device"]),
+            str(row["name"]),
+            str(row["capability"]),
+            f"{row['memory_gib']:.1f}",
+            "yes" if row["bf16"] else "no",
+            "[bold green]✓[/bold green]" if row["selected"] else "",
+        )
+    console.print(hw_table)
+
+    # 2. Architecture Breakdown Table
+    breakdown = model.parameter_breakdown()
+    total = max(1, breakdown["total"])
+    arch_table = Table(
+        title=(
+            f"Transformer Architecture ({cfg.model.n_encoder_layers}+{cfg.model.n_decoder_layers} layers, "
+            f"d_model={cfg.model.d_model}, d_ff={cfg.model.d_ff}, {cfg.model.ffn_type}/{cfg.model.norm_type}/{cfg.model.pos_encoding})"
+        ),
+        border_style="blue",
+    )
+    arch_table.add_column("Component")
+    arch_table.add_column("Parameters", justify="right")
+    arch_table.add_column("Share", justify="right")
+
+    labels = [
+        ("Shared Embeddings / LM Head" if cfg.model.tie_embeddings else "Embeddings & LM Head", "embeddings_and_head"),
+        ("Encoder Self-Attention", "encoder_attention"),
+        ("Encoder Feed-Forward", "encoder_ffn"),
+        ("Decoder Causal Self-Attention", "decoder_self_attention"),
+        ("Decoder Cross-Attention", "decoder_cross_attention"),
+        ("Decoder Feed-Forward", "decoder_ffn"),
+        ("Normalization Layers", "norms"),
+    ]
+    for title, key in labels:
+        count = breakdown[key]
+        arch_table.add_row(title, f"{count:,}", f"{100.0 * count / total:.1f}%")
+    arch_table.add_section()
+    arch_table.add_row(
+        "[bold]Total Unique Parameters[/bold]",
+        f"[bold]{breakdown['total']:,}[/bold] ({breakdown['total'] / 1e6:.2f}M)",
+        "[bold]100.0%[/bold]",
+    )
+    console.print(arch_table)
+
+    # 3. Hybrid Muon + AdamW Parameter Routing Table
+    routing = partition_parameters(model)
+    opt_table = Table(title="Hybrid Optimizer Routing (Muon + AdamW)", border_style="magenta")
+    opt_table.add_column("Optimizer Group")
+    opt_table.add_column("Tensors", justify="right")
+    opt_table.add_column("Parameters", justify="right")
+    opt_table.add_column("Share", justify="right")
+    opt_table.add_column("Hyperparameters")
+
+    opt_table.add_row(
+        "[bold magenta]Muon[/bold magenta] (2D Hidden Matrices)",
+        str(len(routing.muon_params)),
+        f"{routing.muon_numel:,}",
+        f"{routing.muon_percentage:.1f}%",
+        f"lr={cfg.optim.muon_lr}, mom={cfg.optim.muon_momentum}, wd={cfg.optim.muon_weight_decay}, ns={cfg.optim.muon_ns_steps} ({cfg.optim.muon_backend})",
+    )
+    opt_table.add_row(
+        "[bold cyan]AdamW[/bold cyan] (Embeddings / Readout)",
+        str(len(routing.adamw_decay_params)),
+        f"{routing.adamw_decay_numel:,}",
+        f"{100.0 * routing.adamw_decay_numel / total:.1f}%",
+        f"lr={cfg.optim.adamw_lr}, betas={cfg.optim.adamw_betas}, wd={cfg.optim.adamw_weight_decay}",
+    )
+    opt_table.add_row(
+        "[bold cyan]AdamW[/bold cyan] (1D Norms & Biases)",
+        str(len(routing.adamw_nodecay_params)),
+        f"{routing.adamw_nodecay_numel:,}",
+        f"{100.0 * routing.adamw_nodecay_numel / total:.2f}%",
+        f"lr={cfg.optim.adamw_lr}, betas={cfg.optim.adamw_betas}, wd=0.0",
+    )
+    console.print(opt_table)
+
+    if ckpt_meta is not None:
+        console.print(
+            f"[green]Checkpoint info:[/green] step={ckpt_meta['step']} | "
+            f"epoch={ckpt_meta['epoch']} | best_val_loss={ckpt_meta['best_val_loss']:.4f}"
+        )
+
+
+@app.command("prepare")
+def prepare_cmd(
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Path to YAML configuration file."),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Rebuild tokenizer and CSR caches even if already present."),
+    ] = False,
+    set_overrides: Annotated[
+        list[str] | None,
+        typer.Option("--set", "-s", help="Override config values, e.g. --set data.dataset_name=europarl"),
+    ] = None,
+) -> None:
+    """Download & clean the Da-En dataset, fit the shared BPE tokenizer, and cache CSR tensors."""
+    cfg = load_config(config, overrides=set_overrides)
+    console.print(
+        f"[cyan]Preparing dataset[/cyan] [bold]{cfg.data.dataset_name}[/bold] "
+        f"(vocab_size={cfg.model.vocab_size:,}, max_seq_len={cfg.model.max_seq_len})..."
+    )
+    artifacts = prepare_data(cfg, force=force)
+    m = artifacts.manifest
+
+    summary = Table(title="Prepared Dataset & Shared BPE Tokenizer", border_style="green")
+    summary.add_column("Property", style="bold")
+    summary.add_column("Value")
+    summary.add_row("Source Dataset", f"{m['dataset_name']} ({m['dataset_config']})")
+    summary.add_row("Cache Directory", str(Path(cfg.data.data_dir) / f"v{cfg.model.vocab_size}_len{cfg.model.max_seq_len}"))
+    summary.add_row("Shared BPE Vocab Size", f"{artifacts.tokenizer.vocab_size:,}")
+    summary.add_row("Train / Val / Test Pairs", f"{m['train_pairs']:,} / {m['val_pairs']:,} / {m['test_pairs']:,}")
+    avg_da = m["train_da_tokens"] / max(1, m["train_pairs"])
+    avg_en = m["train_en_tokens"] / max(1, m["train_pairs"])
+    summary.add_row(
+        "Train Subword Tokens",
+        f"DA: {m['train_da_tokens']:,} ({avg_da:.1f} tok/sent) | EN: {m['train_en_tokens']:,} ({avg_en:.1f} tok/sent)",
+    )
+    console.print(summary)
+
+
+@app.command("train")
+def train_cmd(
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Path to YAML configuration file (defaults to 60M config)."),
+    ] = None,
+    resume: Annotated[
+        Path | None,
+        typer.Option("--resume", "-r", help="Checkpoint (.pt) to resume training from."),
+    ] = None,
+    device: Annotated[
+        str | None,
+        typer.Option("--device", help="Override training device ('auto', '5090', 'cuda:0', 'cpu')."),
+    ] = None,
+    max_steps: Annotated[
+        int | None,
+        typer.Option("--max-steps", help="Override total optimizer steps."),
+    ] = None,
+    no_compile: Annotated[
+        bool,
+        typer.Option("--no-compile", help="Disable torch.compile."),
+    ] = False,
+    set_overrides: Annotated[
+        list[str] | None,
+        typer.Option("--set", "-s", help="Override any config key, e.g. --set optim.muon_lr=0.015"),
+    ] = None,
+) -> None:
+    """Train (or resume) the Danish <-> English Transformer with Muon + AdamW."""
+    cfg = load_config(config, overrides=set_overrides)
+    if device is not None:
+        cfg.training.device = device
+    if max_steps is not None:
+        cfg.training.max_steps = max_steps
+    if no_compile:
+        cfg.training.compile = False
+
+    trainer = Trainer(cfg, resume_from=resume, console=console)
+    trainer.train()
+
+
+@app.command("translate")
+def translate_cmd(
+    text: Annotated[
+        str | None,
+        typer.Argument(help="Text to translate (omit if using --input or piping via stdin)."),
+    ] = None,
+    checkpoint: Annotated[
+        Path | None,
+        typer.Option("--checkpoint", "-k", help="Path to trained .pt checkpoint."),
+    ] = None,
+    to: Annotated[
+        str,
+        typer.Option("--to", "-t", help="Target language: 'en', 'da', or 'auto'."),
+    ] = "auto",
+    input_file: Annotated[
+        Path | None,
+        typer.Option("--input", "-i", help="Optional text file to translate line-by-line."),
+    ] = None,
+    output_file: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Optional output file for batch translation."),
+    ] = None,
+    beams: Annotated[
+        int | None,
+        typer.Option("--beams", "-b", help="Beam width (1 = greedy, >1 = length-penalized beam search)."),
+    ] = None,
+    sample: Annotated[
+        bool,
+        typer.Option("--sample", help="Use nucleus (top-p) sampling instead of deterministic decoding."),
+    ] = False,
+    temperature: Annotated[
+        float | None,
+        typer.Option("--temperature", help="Sampling temperature when --sample is enabled."),
+    ] = None,
+    top_p: Annotated[
+        float | None,
+        typer.Option("--top-p", help="Nucleus top-p cutoff when --sample is enabled."),
+    ] = None,
+    max_new_tokens: Annotated[
+        int | None,
+        typer.Option("--max-new-tokens", help="Maximum generated target subword tokens."),
+    ] = None,
+    device: Annotated[
+        str,
+        typer.Option("--device", help="Inference device ('auto', '5090', 'cuda:0', 'cpu')."),
+    ] = "auto",
+    raw: Annotated[
+        bool,
+        typer.Option("--raw", help="Print only translated text lines without Rich formatting."),
+    ] = False,
+) -> None:
+    """Translate text or files between Danish and English using a trained checkpoint."""
+    ckpt_path = _resolve_checkpoint_path(checkpoint)
+    resolved_dev = resolve_device(device)
+    model, tokenizer, cfg, _ = load_checkpoint(ckpt_path, device=resolved_dev)
+
+    icfg = InferenceConfig(
+        max_new_tokens=max_new_tokens or cfg.inference.max_new_tokens,
+        num_beams=beams if beams is not None else cfg.inference.num_beams,
+        length_penalty=cfg.inference.length_penalty,
+        do_sample=sample or cfg.inference.do_sample,
+        temperature=temperature if temperature is not None else cfg.inference.temperature,
+        top_p=top_p if top_p is not None else cfg.inference.top_p,
+        batch_size=cfg.inference.batch_size,
+    )
+    precision = "fp32" if resolved_dev.type == "cpu" else cfg.training.precision
+    translator = Translator(model, tokenizer, device=resolved_dev, precision=precision)
+
+    # Collect input lines from argument, --input file, or piped stdin
+    if input_file is not None:
+        lines = [ln.strip() for ln in input_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    elif text is not None:
+        lines = [text.strip()]
+    elif not sys.stdin.isatty():
+        lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+    else:
+        console.print("[red]Provide a sentence argument, --input FILE, or pipe stdin.[/red]")
+        raise typer.Exit(code=1)
+
+    if not lines:
+        return
+
+    target_lang = infer_target_language(lines[0], None if to == "auto" else to)
+    result = translator.translate_batch(lines, target_lang=target_lang, cfg=icfg)
+
+    if output_file is not None:
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+        output_file.write_text("\n".join(result.translations) + "\n", encoding="utf-8")
+
+    if raw:
+        for out_line in result.translations:
+            sys.stdout.write(out_line + "\n")
+        return
+
+    src_lang = "da" if target_lang == "en" else "en"
+    for src_line, hyp_line in zip(lines, result.translations, strict=True):
+        console.print(
+            Panel(
+                f"[dim]{src_lang.upper()}:[/dim] {src_line}\n"
+                f"[bold green]{target_lang.upper()}:[/bold green] {hyp_line}",
+                title=f"Polyglot ({src_lang} -> {target_lang} | beams={1 if icfg.do_sample else icfg.num_beams})",
+                subtitle=f"{result.elapsed_sec * 1000:.1f} ms | {result.tokens_per_sec:.1f} tok/s",
+                border_style="green",
+            )
+        )
+
+
+@app.command("chat")
+def chat_cmd(
+    checkpoint: Annotated[
+        Path | None,
+        typer.Option("--checkpoint", "-k", help="Path to trained .pt checkpoint."),
+    ] = None,
+    to: Annotated[
+        str,
+        typer.Option("--to", "-t", help="Initial target language: 'auto', 'en', or 'da'."),
+    ] = "auto",
+    beams: Annotated[
+        int,
+        typer.Option("--beams", "-b", help="Initial beam search width."),
+    ] = 4,
+    device: Annotated[
+        str,
+        typer.Option("--device", help="Inference device ('auto', '5090', 'cuda:0', 'cpu')."),
+    ] = "auto",
+) -> None:
+    """Interactive Danish <-> English REPL keeping the model warm on GPU."""
+    ckpt_path = _resolve_checkpoint_path(checkpoint)
+    resolved_dev = resolve_device(device)
+    model, tokenizer, cfg, meta = load_checkpoint(ckpt_path, device=resolved_dev)
+    precision = "fp32" if resolved_dev.type == "cpu" else cfg.training.precision
+    translator = Translator(model, tokenizer, device=resolved_dev, precision=precision)
+
+    icfg = InferenceConfig(
+        max_new_tokens=cfg.inference.max_new_tokens,
+        num_beams=beams,
+        length_penalty=cfg.inference.length_penalty,
+        do_sample=False,
+        temperature=cfg.inference.temperature,
+        top_p=cfg.inference.top_p,
+    )
+    mode_to = to
+
+    console.print(
+        Panel(
+            f"Loaded [bold]{ckpt_path}[/bold] (step {meta['step']:,}) on [cyan]{resolved_dev}[/cyan].\n"
+            "Type any Danish or English sentence to translate.\n"
+            "Commands: [cyan]/to auto|en|da[/cyan], [cyan]/beams N[/cyan], [cyan]/sample[/cyan], [cyan]/quit[/cyan]",
+            title="Polyglot Interactive Translator",
+            border_style="cyan",
+        )
+    )
+
+    while True:
+        try:
+            prompt_tag = f"[bold cyan](to={mode_to}, beams={1 if icfg.do_sample else icfg.num_beams})>[/bold cyan] "
+            line = console.input(prompt_tag).strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print("\n[dim]Farvel / Goodbye![/dim]")
+            break
+
+        if not line:
+            continue
+        if line in ("/quit", "/exit", "/q"):
+            console.print("[dim]Farvel / Goodbye![/dim]")
+            break
+        if line == "/help":
+            console.print("Commands: /to auto|en|da | /beams <int> | /sample | /quit")
+            continue
+        if line.startswith("/to "):
+            arg = line.split(maxsplit=1)[1].strip().lower()
+            if arg in ("auto", "en", "da"):
+                mode_to = arg
+                console.print(f"[dim]Target language set to {mode_to!r}[/dim]")
+            else:
+                console.print("[red]Expected /to auto, /to en, or /to da[/red]")
+            continue
+        if line.startswith("/beams "):
+            try:
+                icfg.num_beams = max(1, int(line.split(maxsplit=1)[1]))
+                icfg.do_sample = False
+                console.print(f"[dim]Beam width set to {icfg.num_beams}[/dim]")
+            except ValueError:
+                console.print("[red]Expected integer beam width, e.g. /beams 4[/red]")
+            continue
+        if line == "/sample":
+            icfg.do_sample = not icfg.do_sample
+            console.print(f"[dim]Sampling {'enabled' if icfg.do_sample else 'disabled'}[/dim]")
+            continue
+
+        res = translator.translate(line, target_lang=None if mode_to == "auto" else mode_to, cfg=icfg)
+        src_lang = "da" if res.target_lang == "en" else "en"
+        console.print(
+            f"  [bold green]{src_lang} -> {res.target_lang}:[/bold green] {res.translations[0]} "
+            f"[dim]({res.elapsed_sec * 1000:.0f} ms, {res.tokens_per_sec:.0f} tok/s)[/dim]"
+        )
+
+
+@app.command("evaluate")
+def evaluate_cmd(
+    checkpoint: Annotated[
+        Path | None,
+        typer.Option("--checkpoint", "-k", help="Path to trained .pt checkpoint."),
+    ] = None,
+    split: Annotated[
+        str,
+        typer.Option("--split", help="Evaluation split: 'val' or 'test'."),
+    ] = "test",
+    max_samples: Annotated[
+        int | None,
+        typer.Option("--max-samples", "-n", help="Cap number of sentence pairs evaluated."),
+    ] = None,
+    beams: Annotated[
+        int | None,
+        typer.Option("--beams", "-b", help="Beam width (defaults to checkpoint's inference.num_beams)."),
+    ] = None,
+    data_dir: Annotated[
+        Path | None,
+        typer.Option("--data-dir", help="Override prepared data directory."),
+    ] = None,
+    device: Annotated[
+        str,
+        typer.Option("--device", help="Evaluation device ('auto', '5090', 'cuda:0', 'cpu')."),
+    ] = "auto",
+) -> None:
+    """Evaluate a checkpoint on validation/test splits using SacreBLEU and chrF2++."""
+    if split not in ("val", "test"):
+        console.print("[red]--split must be either 'val' or 'test'.[/red]")
+        raise typer.Exit(code=1)
+
+    ckpt_path = _resolve_checkpoint_path(checkpoint)
+    resolved_dev = resolve_device(device)
+    model, tokenizer, cfg, meta = load_checkpoint(ckpt_path, device=resolved_dev)
+
+    if data_dir is not None:
+        cfg.data.data_dir = str(data_dir)
+
+    cache_dir = Path(cfg.data.data_dir) / f"v{cfg.model.vocab_size}_len{cfg.model.max_seq_len}"
+    pairs_file = cache_dir / f"{split}_pairs.jsonl"
+    if pairs_file.exists():
+        pairs = load_jsonl_pairs(pairs_file)
+    else:
+        artifacts = prepare_data(cfg)
+        pairs = artifacts.val_pairs if split == "val" else artifacts.test_pairs
+
+    if max_samples is not None:
+        pairs = pairs[:max_samples]
+    if not pairs:
+        console.print(f"[red]No evaluation pairs found for split {split!r}.[/red]")
+        raise typer.Exit(code=1)
+
+    icfg = InferenceConfig(
+        max_new_tokens=cfg.inference.max_new_tokens,
+        num_beams=beams if beams is not None else cfg.inference.num_beams,
+        length_penalty=cfg.inference.length_penalty,
+        batch_size=cfg.inference.batch_size,
+    )
+    precision = "fp32" if resolved_dev.type == "cpu" else cfg.training.precision
+    translator = Translator(model, tokenizer, device=resolved_dev, precision=precision)
+
+    score_table = Table(
+        title=f"Evaluation on {split.upper()} ({len(pairs):,} pairs | step={meta['step']:,} | beams={icfg.num_beams})",
+        border_style="green",
+    )
+    score_table.add_column("Direction", style="bold")
+    score_table.add_column("SacreBLEU", justify="right")
+    score_table.add_column("chrF2++", justify="right")
+    score_table.add_column("Speed (tok/s)", justify="right")
+
+    examples: list[tuple[str, str, str, str]] = []
+
+    if cfg.data.direction in ("both", "da-en"):
+        da_srcs = [p[0] for p in pairs]
+        en_refs = [p[1] for p in pairs]
+        res_en = translator.translate_batch(da_srcs, target_lang="en", cfg=icfg)
+        m_en = compute_corpus_metrics(res_en.translations, en_refs)
+        score_table.add_row(
+            "Danish -> English (da->en)",
+            f"{m_en['bleu']:.2f}",
+            f"{m_en['chrf2pp']:.2f}",
+            f"{res_en.tokens_per_sec:,.1f}",
+        )
+        for s, r, h in zip(da_srcs[:2], en_refs[:2], res_en.translations[:2], strict=True):
+            examples.append(("da->en", s, r, h))
+
+    if cfg.data.direction in ("both", "en-da"):
+        en_srcs = [p[1] for p in pairs]
+        da_refs = [p[0] for p in pairs]
+        res_da = translator.translate_batch(en_srcs, target_lang="da", cfg=icfg)
+        m_da = compute_corpus_metrics(res_da.translations, da_refs)
+        score_table.add_row(
+            "English -> Danish (en->da)",
+            f"{m_da['bleu']:.2f}",
+            f"{m_da['chrf2pp']:.2f}",
+            f"{res_da.tokens_per_sec:,.1f}",
+        )
+        for s, r, h in zip(en_srcs[:2], da_refs[:2], res_da.translations[:2], strict=True):
+            examples.append(("en->da", s, r, h))
+
+    console.print(score_table)
+
+    for direction_tag, src_s, ref_s, hyp_s in examples:
+        console.print(
+            f"[cyan][{direction_tag}][/cyan] [dim]SRC:[/dim] {src_s}\n"
+            f"         [dim]REF:[/dim] {ref_s}\n"
+            f"         [dim]HYP:[/dim] [yellow]{hyp_s}[/yellow]"
+        )
+
+
+if __name__ == "__main__":
+    app()
