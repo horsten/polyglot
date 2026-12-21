@@ -146,6 +146,28 @@ class OptimConfig:
             raise ValueError(f"Unsupported scheduler: {self.scheduler!r}")
 
 
+def default_canary_prompts() -> list[dict[str, str]]:
+    """Curated diagnostic prompts probing key Danish <-> English linguistic milestones."""
+    return [
+        {
+            "to": "da",
+            "text": "I have no choice — unfortunately, we have to leave Copenhagen tonight.",
+        },
+        {
+            "to": "da",
+            "text": "We need to get over to the station before the last train leaves.",
+        },
+        {
+            "to": "en",
+            "text": "Det kan da slet ikke passe, at du aldrig har smagt rødgrød med fløde!",
+        },
+        {
+            "to": "en",
+            "text": "I morgen tager vi toget til Aarhus, hvis vejret ellers tillader det.",
+        },
+    ]
+
+
 @dataclass
 class TrainingConfig:
     """Training loop, hardware precision, and checkpoint/evaluation schedule."""
@@ -165,6 +187,7 @@ class TrainingConfig:
     eval_every: int = 1_000
     save_every: int = 2_000
     eval_bleu_samples: int = 200
+    canary_prompts: list[dict[str, str]] = field(default_factory=default_canary_prompts)
 
     def __post_init__(self) -> None:
         if self.precision not in ("bf16", "fp16", "fp32"):

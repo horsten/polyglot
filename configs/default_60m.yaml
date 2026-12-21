@@ -75,6 +75,15 @@ training:
   eval_every: 1000
   save_every: 2000
   eval_bleu_samples: 200
+  canary_prompts:
+    - to: da
+      text: "I have no choice — unfortunately, we have to leave Copenhagen tonight."
+    - to: da
+      text: "We need to get over to the station before the last train leaves."
+    - to: en
+      text: "Det kan da slet ikke passe, at du aldrig har smagt rødgrød med fløde!"
+    - to: en
+      text: "I morgen tager vi toget til Aarhus, hvis vejret ellers tillader det."
 
 inference:
   max_new_tokens: 192

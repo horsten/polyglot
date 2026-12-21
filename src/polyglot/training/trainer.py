@@ -366,6 +366,33 @@ class Trainer:
                     "hyp": da_hyps[0],
                 }
 
+            if self.cfg.training.canary_prompts:
+                canary_results: list[dict[str, str]] = []
+                for direction_tag, tgt_lang in (("en->da", "da"), ("da->en", "en")):
+                    allowed = (
+                        self.cfg.data.direction == "both"
+                        or self.cfg.data.direction == direction_tag.replace("->", "-")
+                    )
+                    if not allowed:
+                        continue
+                    prompts = [
+                        item["text"]
+                        for item in self.cfg.training.canary_prompts
+                        if item.get("to") == tgt_lang and item.get("text")
+                    ]
+                    if prompts:
+                        hyps = translator.translate_batch(
+                            prompts,
+                            target_lang=tgt_lang,  # type: ignore[arg-type]
+                            cfg=eval_icfg,
+                        ).translations
+                        for src_text, hyp_text in zip(prompts, hyps, strict=True):
+                            canary_results.append(
+                                {"dir": direction_tag, "src": src_text, "hyp": hyp_text}
+                            )
+                if canary_results:
+                    metrics["canaries"] = canary_results
+
         self.model.train()
         return metrics
 
@@ -537,6 +564,11 @@ class Trainer:
                             f"  [dim][{label}] src:[/dim] {s['src']}\n"
                             f"  [dim][{label}] hyp:[/dim] [yellow]{s['hyp']}[/yellow]"
                         )
+                for c in last_eval_metrics.get("canaries", []):
+                    self.console.print(
+                        f"  [dim][{c['dir']} canary] src:[/dim] {c['src']}\n"
+                        f"  [dim][{c['dir']} canary] hyp:[/dim] [cyan]{c['hyp']}[/cyan]"
+                    )
 
                 self._log_metrics({"type": "eval", "step": done_step, **last_eval_metrics})
 
