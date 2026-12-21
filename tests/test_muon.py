@@ -208,3 +208,55 @@ def test_polar_express_normuon_and_cautious_wd_step_and_state_roundtrip() -> Non
     saved = opt.state_dict()
     opt_reloaded = HybridMuonAdamW(model, optim_cfg, compile_muon=False)
     opt_reloaded.load_state_dict(saved)
+
+
+def test_wsd_linear_and_sqrt_decay_to_zero_and_resume_lr_override() -> None:
+    cfg_lin = OptimConfig(
+        scheduler="wsd_linear",
+        warmup_steps=10,
+        decay_ratio=0.4,
+        min_lr_ratio=0.0,
+    )
+    sched_lin = LRSchedule(cfg_lin, max_steps=100)
+    assert sched_lin.multiplier(9) == pytest.approx(1.0)
+    assert sched_lin.multiplier(59) == pytest.approx(1.0)
+    assert sched_lin.multiplier(60) == pytest.approx(1.0)
+    assert sched_lin.multiplier(80) == pytest.approx(0.5)
+    assert sched_lin.multiplier(100) == pytest.approx(0.0)
+
+    cfg_sqrt = OptimConfig(
+        scheduler="wsd_sqrt",
+        warmup_steps=10,
+        decay_ratio=0.4,
+        min_lr_ratio=0.0,
+    )
+    sched_sqrt = LRSchedule(cfg_sqrt, max_steps=100)
+    assert sched_sqrt.multiplier(60) == pytest.approx(1.0)
+    assert sched_sqrt.multiplier(70) == pytest.approx(0.5)  # 1 - sqrt(0.25) = 0.5
+    assert sched_sqrt.multiplier(100) == pytest.approx(0.0)
+
+    # Verify load_state_dict keeps momentum buffers while applying overridden OptimConfig LRs/ns_steps
+    mcfg = ModelConfig(
+        vocab_size=64, d_model=32, n_heads=4, n_encoder_layers=1, n_decoder_layers=1, d_ff=64
+    )
+    model = Seq2SeqTransformer(mcfg)
+    opt_orig = HybridMuonAdamW(
+        model,
+        OptimConfig(muon_ortho="polar_express", muon_ns_steps=16, muon_lr=0.0175, adamw_lr=6e-4),
+        compile_muon=False,
+    )
+    state = opt_orig.state_dict()
+
+    tail_cfg = OptimConfig(
+        muon_ortho="polar_express",
+        muon_ns_steps=8,
+        muon_lr=0.00175,
+        adamw_lr=6e-5,
+    )
+    opt_resumed = HybridMuonAdamW(model, tail_cfg, compile_muon=False)
+    opt_resumed.load_state_dict(state)
+    assert opt_resumed.current_lrs()["muon"] == pytest.approx(0.00175)
+    assert opt_resumed.current_lrs()["adamw"] == pytest.approx(6e-5)
+    assert opt_resumed.muon_opt is not None
+    assert opt_resumed.muon_opt.param_groups[0]["ns_steps"] == 8
+

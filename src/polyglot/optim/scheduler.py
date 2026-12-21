@@ -1,11 +1,12 @@
 """Learning-rate multiplier schedules (Warmup-Stable-Decay, Cosine, and Constant).
 
-Warmup-Stable-Decay (WSD; Hu et al., 2024 - MiniCPM) works particularly well with Muon:
+Warmup-Stable-Decay (WSD; Hu et al., 2024 - MiniCPM; Hägele et al., 2024) pairs well with Muon:
     1. **Warmup** (`0 -> warmup_steps`): linearly ramps LR multiplier `0 -> 1`.
     2. **Stable** (`warmup_steps -> decay_start`): holds full peak LR (`1.0`), allowing
        Muon's orthogonalized momentum steps to traverse the loss landscape rapidly.
-    3. **Decay** (`decay_start -> max_steps`): cosine-anneals down to `min_lr_ratio`,
-       settling weights cleanly into a sharp translation basin.
+    3. **Decay** (`decay_start -> max_steps`): anneals down to `min_lr_ratio` via half-cosine
+       (`wsd`), linear warmdown (`wsd_linear`), or `1 - sqrt` (`wsd_sqrt`). For Polar Express,
+       linear warmdown to `min_lr_ratio=0.0` cleanly drains unit-singular-value noise modes.
 """
 
 from __future__ import annotations
@@ -42,14 +43,19 @@ class LRSchedule:
             cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
             return self.min_lr_ratio + (1.0 - self.min_lr_ratio) * cosine
 
-        if self.mode == "wsd":
+        if self.mode in ("wsd", "wsd_linear", "wsd_sqrt"):
             decay_steps = max(1, int(round(self.max_steps * self.decay_ratio)))
             decay_start = max(self.warmup_steps, self.max_steps - decay_steps)
             if step < decay_start:
                 return 1.0
-            progress = (step - decay_start) / float(max(1, self.max_steps - decay_start))
-            cosine = 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress)))
-            return self.min_lr_ratio + (1.0 - self.min_lr_ratio) * cosine
+            progress = min(1.0, (step - decay_start) / float(max(1, self.max_steps - decay_start)))
+            if self.mode == "wsd_linear":
+                tail = 1.0 - progress
+            elif self.mode == "wsd_sqrt":
+                tail = 1.0 - math.sqrt(progress)
+            else:
+                tail = 0.5 * (1.0 + math.cos(math.pi * progress))
+            return self.min_lr_ratio + (1.0 - self.min_lr_ratio) * tail
 
         raise ValueError(f"Unsupported scheduler mode: {self.mode!r}")
 

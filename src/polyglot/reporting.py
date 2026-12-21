@@ -249,6 +249,8 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         parts.append(f"normuon(β2={o.muon_beta2:g})")
     if o.muon_cautious_wd:
         parts.append("cautious_wd")
+    if o.scheduler != "wsd" or o.decay_ratio != 0.2 or o.min_lr_ratio != 0.1:
+        parts.append(f"{o.scheduler}(d={o.decay_ratio:g},min={o.min_lr_ratio:g})")
     return ", ".join(parts)
 
 

@@ -22,7 +22,7 @@ DirectionType = Literal["both", "da-en", "en-da"]
 MuonBackendType = Literal["custom", "torch"]
 MuonOrthoType = Literal["newton_schulz", "polar_express"]
 MuonLRScaleType = Literal["spectral", "rms_adamw", "none"]
-SchedulerType = Literal["wsd", "cosine", "constant"]
+SchedulerType = Literal["wsd", "wsd_linear", "wsd_sqrt", "cosine", "constant"]
 PrecisionType = Literal["bf16", "fp16", "fp32"]
 
 
@@ -149,7 +149,7 @@ class OptimConfig:
             raise ValueError(f"Unsupported muon_ortho: {self.muon_ortho!r}")
         if self.muon_lr_scale not in ("spectral", "rms_adamw", "none"):
             raise ValueError(f"Unsupported muon_lr_scale: {self.muon_lr_scale!r}")
-        if self.scheduler not in ("wsd", "cosine", "constant"):
+        if self.scheduler not in ("wsd", "wsd_linear", "wsd_sqrt", "cosine", "constant"):
             raise ValueError(f"Unsupported scheduler: {self.scheduler!r}")
 
 

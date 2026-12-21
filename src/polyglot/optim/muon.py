@@ -598,5 +598,27 @@ class HybridMuonAdamW:
     def load_state_dict(self, state: dict[str, Any]) -> None:
         if self.muon_opt is not None and state.get("muon") is not None:
             self.muon_opt.load_state_dict(state["muon"])
+            for group in self.muon_opt.param_groups:
+                group["initial_lr"] = self.cfg.muon_lr
+                group["lr"] = self.cfg.muon_lr
+                group["weight_decay"] = self.cfg.muon_weight_decay
+                group["momentum"] = self.cfg.muon_momentum
+                group["nesterov"] = self.cfg.muon_nesterov
+                group["ns_steps"] = self.cfg.muon_ns_steps
+                if "ortho_method" in group:
+                    group["ortho_method"] = self.cfg.muon_ortho
+                if "normuon" in group:
+                    group["normuon"] = self.cfg.muon_normuon
+                if "beta2" in group:
+                    group["beta2"] = self.cfg.muon_beta2
+                if "cautious_wd" in group:
+                    group["cautious_wd"] = self.cfg.muon_cautious_wd
         if self.adamw_opt is not None and state.get("adamw") is not None:
             self.adamw_opt.load_state_dict(state["adamw"])
+            for group in self.adamw_opt.param_groups:
+                group["initial_lr"] = self.cfg.adamw_lr
+                group["lr"] = self.cfg.adamw_lr
+                group["betas"] = self.cfg.adamw_betas
+                group["eps"] = self.cfg.adamw_eps
+                if group.get("role") == "adamw_decay":
+                    group["weight_decay"] = self.cfg.adamw_weight_decay

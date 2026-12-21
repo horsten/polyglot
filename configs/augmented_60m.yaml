@@ -1,10 +1,11 @@
-# Controlled Dataset-Augmentation Run (`configs/augmented_60m.yaml`)
+# Run #3: Augmented Multi-Domain Dataset + Linear-to-Zero WSD (`configs/augmented_60m.yaml`)
 #
-# Identical 60.31M architecture (`vocab_size=16384`), 16-step Polar Express + NorMuon optimizer,
-# 32,768 token budget, and 50,000-step WSD schedule as `configs/polar_express_60m.yaml`—isolating
-# the effect of broadening OPUS-100 beyond movie subtitles with encyclopedic, cultural, spoken,
-# and general Danish web corpora while keeping OPUS-100's official 2k `val` and `test` splits
-# 100% held-out and leak-free (`forbidden_hashes` in `load_clean_splits`).
+# Identical 60.31M architecture (`vocab_size=16384`) and 32,768 token budget, pairing canonical
+# 8-step Polar Express + NorMuon (`lr=0.0175`) with a 40% linear-to-zero WSD warmdown
+# (`scheduler=wsd_linear`, `decay_ratio=0.4`, `min_lr_ratio=0.0` — cooling from step 30,000 -> 50,000
+# all the way to zero LR so unit-singular-value noise modes settle cleanly).
+# Broadens OPUS-100 (`890k` pairs) to `11,108,785` deduplicated multi-domain pairs (`517M` tokens)
+# while keeping OPUS-100's official 1,963 `val` and 1,951 `test` splits 100% held-out and leak-free.
 #
 # Corpus mix (`data/augmented_da_en`):
 #   1. `Helsinki-NLP/opus-100` (`da-en`)                      : ~890k dialogue & multi-domain pairs (+ official val/test)
@@ -92,7 +93,7 @@ optim:
   muon_lr: 0.0175
   muon_momentum: 0.95
   muon_nesterov: true
-  muon_ns_steps: 16
+  muon_ns_steps: 8
   muon_weight_decay: 0.01
   muon_lr_scale: spectral
   muon_normuon: true
@@ -103,10 +104,10 @@ optim:
   adamw_eps: 1.0e-8
   adamw_weight_decay: 0.01
   max_grad_norm: 1.0
-  scheduler: wsd
+  scheduler: wsd_linear
   warmup_steps: 1500
-  decay_ratio: 0.2
-  min_lr_ratio: 0.1
+  decay_ratio: 0.4
+  min_lr_ratio: 0.0
 
 training:
   output_dir: checkpoints/augmented_60m
