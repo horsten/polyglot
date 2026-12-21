@@ -177,9 +177,12 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
     assert md_report.exists()
     md_text = md_report.read_text(encoding="utf-8")
     assert "Side-by-Side Canary" in md_text
+    assert "Epochs (Steps/Ep)" in md_text
     assert "Saved Checkpoints Head-to-Head" in md_text
     html_text = html_report.read_text(encoding="utf-8")
     assert "Validation NLL Loss vs. Step" in html_text
+    assert 'data-xaxis="epoch"' in html_text
+    assert 'data-xaxis="log_epoch"' in html_text
     assert ckpt_dir.name in html_text
 
     # 8. Audit corpus coverage (OOV vs. reasoning diagnostic)

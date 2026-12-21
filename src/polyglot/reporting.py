@@ -11,6 +11,7 @@ and exports:
 
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import html
 import json
@@ -51,6 +52,7 @@ class EvalRecord:
     step: int
     val_loss: float
     val_ppl: float
+    epoch: float | None = None
     da_en_bleu: float | None = None
     da_en_chrf2pp: float | None = None
     en_da_bleu: float | None = None
@@ -83,6 +85,9 @@ class RunSummary:
     best_val_loss: float | None
     best_da_en_bleu: float | None
     best_en_da_bleu: float | None
+    steps_per_epoch: float | None = None
+    latest_epoch: float | None = None
+    max_epochs: float | None = None
     evals: dict[int, EvalRecord] = field(default_factory=dict)
     saved_checkpoints: list[SavedCheckpointResult] = field(default_factory=list)
 
@@ -254,6 +259,86 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
     return ", ".join(parts)
 
 
+def _estimate_steps_per_epoch(cfg: PolyglotConfig | None) -> float | None:
+    """Estimate optimizer steps per dataset epoch from `manifest.json` without loading `train.pt`."""
+    if cfg is None:
+        return None
+    cache_dir = Path(cfg.data.data_dir) / f"v{cfg.model.vocab_size}_len{cfg.model.max_seq_len}"
+    manifest_path = cache_dir / "manifest.json"
+    if not manifest_path.exists():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    eff_budget = float(
+        max(1, cfg.training.max_tokens_per_batch * max(1, cfg.training.grad_accum_steps))
+    )
+    dir_mult = 2.0 if cfg.data.direction == "both" else 1.0
+
+    cached_32k = manifest.get("steps_per_epoch_32k_both")
+    if isinstance(cached_32k, (int, float)) and cached_32k > 0:
+        return max(1.0, float(cached_32k) * (dir_mult / 2.0) * (32768.0 / eff_budget))
+
+    da_tok = float(manifest.get("train_da_tokens", 0))
+    en_tok = float(manifest.get("train_en_tokens", 0))
+    n_pairs = float(manifest.get("train_pairs", 0))
+    if n_pairs <= 0 or (da_tok + en_tok) <= 0:
+        return None
+    total_toks = dir_mult * (da_tok + en_tok + 3.0 * n_pairs)
+    return max(1.0, total_toks / (0.86 * eff_budget))
+
+
+def _build_epoch_interpolator(
+    train_epochs_by_step: dict[int, int],
+    steps_per_epoch: float | None,
+):
+    """Return `step -> fractional_epoch` interpolating observed epoch transitions + manifest fallback."""
+    sorted_pairs = sorted(train_epochs_by_step.items())
+    sorted_steps = [s for s, _ in sorted_pairs]
+    ep_first_step: dict[int, int] = {0: 0}
+    for s, ep in sorted_pairs:
+        if ep not in ep_first_step:
+            ep_first_step[ep] = s
+
+    def _epoch_at(step: int, logged_int_epoch: int | None = None) -> float | None:
+        if step <= 0:
+            return 0.0
+        if not sorted_pairs and logged_int_epoch is None:
+            return round(step / steps_per_epoch, 3) if (steps_per_epoch and steps_per_epoch > 0) else None
+
+        if sorted_pairs and step > sorted_steps[-1]:
+            last_s = sorted_steps[-1]
+            base_ep = _epoch_at(last_s)
+            denom = steps_per_epoch
+            if (denom is None or denom <= 0) and base_ep and base_ep > 0:
+                denom = last_s / base_ep
+            if denom and denom > 0 and base_ep is not None:
+                return round(base_ep + (step - last_s) / denom, 3)
+            return base_ep
+
+        if logged_int_epoch is not None:
+            ep = logged_int_epoch
+        else:
+            idx = bisect.bisect_right(sorted_steps, step) - 1
+            ep = sorted_pairs[idx][1] if idx >= 0 else 0
+
+        s0 = ep_first_step.get(ep, 0)
+        if (ep + 1) in ep_first_step and ep_first_step[ep + 1] > s0:
+            span = float(ep_first_step[ep + 1] - s0)
+            return round(ep + min(0.999, max(0.0, (step - s0) / span)), 3)
+
+        denom = steps_per_epoch
+        if (denom is None or denom <= 0) and ep > 0 and s0 > 0:
+            denom = float(s0) / float(ep)
+        if denom and denom > 0:
+            return round(ep + max(0.0, (step - s0) / denom), 3)
+        return float(ep)
+
+    return _epoch_at
+
+
 def _parse_single_run_logs(
     run_dir: Path,
 ) -> tuple[RunSummary, PolyglotConfig | None, list[tuple[str, str]]]:
@@ -262,6 +347,8 @@ def _parse_single_run_logs(
     metrics_path = run_dir / "metrics.jsonl"
 
     evals_by_step: dict[int, EvalRecord] = {}
+    eval_raw_epochs: dict[int, int] = {}
+    train_epochs_by_step: dict[int, int] = {}
     discovered_prompts: list[tuple[str, str]] = []
     seen_prompts: set[tuple[str, str]] = set()
     latest_train_step = 0
@@ -289,11 +376,15 @@ def _parse_single_run_logs(
                 rtype = row.get("type")
                 if rtype == "train":
                     latest_train_step = max(latest_train_step, step)
+                    if "epoch" in row and row["epoch"] is not None:
+                        train_epochs_by_step[step] = int(row["epoch"])
                     tps = float(row.get("tok_per_sec", 0.0))
                     if step > 100 and tps > 50_000:
                         tok_rates.append(tps)
                 elif rtype == "eval":
                     latest_train_step = max(latest_train_step, step)
+                    if "epoch" in row and row["epoch"] is not None:
+                        eval_raw_epochs[step] = int(row["epoch"])
                     translations: dict[str, str] = {}
                     for sample_key, direction in (
                         ("sample_da_en", "da->en"),
@@ -333,6 +424,17 @@ def _parse_single_run_logs(
                         translations=translations,
                     )
 
+    steps_per_epoch = _estimate_steps_per_epoch(cfg)
+    epoch_at = _build_epoch_interpolator(train_epochs_by_step, steps_per_epoch)
+    for step, rec in evals_by_step.items():
+        rec.epoch = epoch_at(step, eval_raw_epochs.get(step))
+
+    max_steps = cfg.training.max_steps if cfg is not None else max(latest_train_step, 1)
+    latest_epoch = epoch_at(latest_train_step) if latest_train_step > 0 else None
+    max_epochs = epoch_at(max_steps) if max_steps > 0 else None
+    if steps_per_epoch is None and latest_epoch and latest_epoch > 0 and latest_train_step > 0:
+        steps_per_epoch = round(latest_train_step / latest_epoch, 1)
+
     best_step: int | None = None
     best_val_loss: float | None = None
     best_da_en_bleu: float | None = None
@@ -352,13 +454,16 @@ def _parse_single_run_logs(
         name=run_dir.name,
         run_dir=run_dir,
         optimizer_desc=_describe_optimizer(cfg),
-        max_steps=cfg.training.max_steps if cfg is not None else max(latest_train_step, 1),
+        max_steps=max_steps,
         latest_step=latest_train_step,
         mean_tok_per_sec=round(mean_tps, 1),
         best_eval_step=best_step,
         best_val_loss=best_val_loss,
         best_da_en_bleu=best_da_en_bleu,
         best_en_da_bleu=best_en_da_bleu,
+        steps_per_epoch=round(steps_per_epoch, 1) if steps_per_epoch else None,
+        latest_epoch=latest_epoch,
+        max_epochs=max_epochs,
         evals=dict(sorted(evals_by_step.items())),
     )
     return summary, cfg, discovered_prompts
@@ -568,13 +673,27 @@ def render_markdown_report(bundle: ComparisonBundle) -> str:
     lines.append("## 1. Run Overview")
     lines.append("")
     lines.append(
-        "| Run | Muon Configuration | Progress | Mean Speed | Best Val NLL (Step) | Best `da->en` BLEU | Best `en->da` BLEU |"
+        "| Run | Muon Configuration | Progress | Epochs (Steps/Ep) | Mean Speed | Best Val NLL (Step) | Best `da->en` BLEU | Best `en->da` BLEU |"
     )
-    lines.append("| :--- | :--- | :---: | :---: | :---: | :---: | :---: |")
+    lines.append("| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |")
     for r in bundle.runs:
         pct = 100.0 * r.latest_step / max(1, r.max_steps)
+        if r.latest_epoch is not None:
+            ep_str = f"`{r.latest_epoch:.2f}`"
+            if r.max_epochs is not None and abs(r.max_epochs - r.latest_epoch) >= 0.02:
+                ep_str += f" / `{r.max_epochs:.2f}`"
+            if r.steps_per_epoch:
+                ep_str += f" (`{int(round(r.steps_per_epoch)):,}`/ep)"
+        else:
+            ep_str = "—"
+        best_ep = (
+            r.evals[r.best_eval_step].epoch
+            if (r.best_eval_step is not None and r.best_eval_step in r.evals)
+            else None
+        )
+        best_ep_tag = f", `ep={best_ep:.2f}`" if best_ep is not None else ""
         best_nll = (
-            f"**{r.best_val_loss:.4f}** (`s={r.best_eval_step:,}`)"
+            f"**{r.best_val_loss:.4f}** (`s={r.best_eval_step:,}`{best_ep_tag})"
             if r.best_val_loss is not None and r.best_eval_step is not None
             else "—"
         )
@@ -583,7 +702,7 @@ def render_markdown_report(bundle: ComparisonBundle) -> str:
         tps = f"{r.mean_tok_per_sec:,.0f} tok/s" if r.mean_tok_per_sec > 0 else "—"
         lines.append(
             f"| **`{r.name}`** | `{_md_escape(r.optimizer_desc)}` | "
-            f"`{r.latest_step:,} / {r.max_steps:,}` ({pct:.0f}%) | {tps} | "
+            f"`{r.latest_step:,} / {r.max_steps:,}` ({pct:.0f}%) | {ep_str} | {tps} | "
             f"{best_nll} | {b_da_en} | {b_en_da} |"
         )
     lines.append("")
@@ -719,6 +838,7 @@ def _bundle_to_json_dict(bundle: ComparisonBundle) -> dict[str, Any]:
             }
             evals_json[str(step)] = {
                 "step": rec.step,
+                "epoch": rec.epoch,
                 "valLoss": rec.val_loss,
                 "valPpl": rec.val_ppl,
                 "daEnBleu": rec.da_en_bleu,
@@ -757,6 +877,9 @@ def _bundle_to_json_dict(bundle: ComparisonBundle) -> dict[str, Any]:
                 "optimizerDesc": r.optimizer_desc,
                 "maxSteps": r.max_steps,
                 "latestStep": r.latest_step,
+                "stepsPerEpoch": r.steps_per_epoch,
+                "latestEpoch": r.latest_epoch,
+                "maxEpochs": r.max_epochs,
                 "meanTokPerSec": r.mean_tok_per_sec,
                 "bestEvalStep": r.best_eval_step,
                 "bestValLoss": r.best_val_loss,
@@ -795,6 +918,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --run-1: #38bdf8;
       --run-2: #34d399;
       --run-3: #c084fc;
+      --run-4: #fb7185;
+      --run-5: #facc15;
       --good-bg: rgba(16, 185, 129, 0.16);
       --good-fg: #34d399;
       --warn-bg: rgba(245, 158, 11, 0.18);
@@ -815,6 +940,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --run-1: #0284c7;
       --run-2: #059669;
       --run-3: #7c3aed;
+      --run-4: #e11d48;
+      --run-5: #ca8a04;
       --good-bg: rgba(5, 150, 105, 0.12);
       --good-fg: #047857;
       --warn-bg: rgba(217, 119, 6, 0.14);
@@ -1069,6 +1196,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       margin-bottom: 16px;
     }
     .slider-bar input[type="range"] { flex: 1; accent-color: var(--accent); }
+    .pt-hit { transition: fill-opacity 0.1s; cursor: crosshair; }
+    .pt-hit:hover { fill-opacity: 1 !important; stroke: var(--bg); stroke-width: 1.5px; }
   </style>
 </head>
 <body>
@@ -1088,13 +1217,26 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
     <section class="cards-grid" id="run-cards"></section>
 
+    <div class="toolbar" style="margin-bottom: 12px; padding: 9px 14px;">
+      <div class="sub">
+        <strong style="color:var(--text);">Validation Trajectories</strong>
+        &middot; open rings mark epoch milestones (<code>1ep</code>, <code>5ep</code>, <code>10ep</code>, <code>20ep</code>); hover any point for exact step &amp; epoch
+      </div>
+      <div class="btn-group" id="xaxis-group">
+        <span class="sub" style="margin-right:4px;">X-Axis:</span>
+        <button type="button" data-xaxis="step" class="active">Steps (+ Epoch tags)</button>
+        <button type="button" data-xaxis="epoch">Epochs (Linear)</button>
+        <button type="button" data-xaxis="log_epoch">Epochs (Log₁₀)</button>
+      </div>
+    </div>
+
     <section class="charts-grid">
       <div class="card">
-        <h2>Validation NLL Loss vs. Step (lower is better)</h2>
+        <h2 id="loss-chart-title">Validation NLL Loss vs. Step (lower is better)</h2>
         <div id="loss-chart"></div>
       </div>
       <div class="card">
-        <h2>Validation SacreBLEU vs. Step (solid: da→en, dashed: en→da)</h2>
+        <h2 id="bleu-chart-title">Validation SacreBLEU vs. Step (solid: da→en, dashed: en→da)</h2>
         <div id="bleu-chart"></div>
       </div>
     </section>
@@ -1127,15 +1269,21 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
   <script>
     const DATA = __REPORT_JSON_PAYLOAD__;
-    const RUN_COLORS = ["var(--run-0)", "var(--run-1)", "var(--run-2)", "var(--run-3)"];
+    const RUN_COLORS = ["var(--run-0)", "var(--run-1)", "var(--run-2)", "var(--run-3)", "var(--run-4)", "var(--run-5)"];
 
     const state = {
       view: "timeline",
+      xAxis: "step",
       stepFilter: "all",
       promptId: "all",
       search: "",
       snapshotIdx: Math.max(0, (DATA.sharedSteps.length || DATA.allSteps.length) - 1),
     };
+
+    function fmtEpoch(ep) {
+      if (ep == null || Number.isNaN(ep)) return "—";
+      return ep < 2 ? ep.toFixed(2) : ep.toFixed(1);
+    }
 
     function esc(str) {
       return String(str ?? "")
@@ -1158,11 +1306,21 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       el.innerHTML = DATA.runs.map((r, i) => {
         const color = RUN_COLORS[i % RUN_COLORS.length];
         const pct = Math.min(100, (100 * r.latestStep / Math.max(1, r.maxSteps))).toFixed(1);
-        const bestLoss = r.bestValLoss != null ? `${r.bestValLoss.toFixed(4)} (s=${r.bestEvalStep.toLocaleString()})` : "—";
+        const bestEv = r.bestEvalStep != null ? r.evals[String(r.bestEvalStep)] : null;
+        const bestEpStr = bestEv && bestEv.epoch != null ? `, ep ${fmtEpoch(bestEv.epoch)}` : "";
+        const bestLoss = r.bestValLoss != null ? `${r.bestValLoss.toFixed(4)} (s=${r.bestEvalStep.toLocaleString()}${bestEpStr})` : "—";
         const bleuStr = (r.bestDaEnBleu != null || r.bestEnDaBleu != null)
           ? `${r.bestDaEnBleu != null ? r.bestDaEnBleu.toFixed(1) : "—"} / ${r.bestEnDaBleu != null ? r.bestEnDaBleu.toFixed(1) : "—"}`
           : "—";
         const tps = r.meanTokPerSec > 0 ? `${Math.round(r.meanTokPerSec).toLocaleString()} tok/s` : "—";
+        let epLine = "";
+        if (r.latestEpoch != null) {
+          const maxEpPart = (r.maxEpochs != null && Math.abs(r.maxEpochs - r.latestEpoch) >= 0.02)
+            ? ` / ${fmtEpoch(r.maxEpochs)} ep`
+            : " ep";
+          const spePart = r.stepsPerEpoch ? ` (${Math.round(r.stepsPerEpoch).toLocaleString()} steps/ep)` : "";
+          epLine = `<div class="mono sub" style="margin-top:2px;color:var(--accent);">Epoch ${fmtEpoch(r.latestEpoch)}${maxEpPart}${spePart}</div>`;
+        }
         return `
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -1172,6 +1330,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
               <span class="mono sub">${r.latestStep.toLocaleString()} / ${r.maxSteps.toLocaleString()} (${pct}%)</span>
             </div>
             <div class="mono sub" style="margin-top:4px;">${esc(r.optimizerDesc)}</div>
+            ${epLine}
             <div class="progress-track">
               <div class="progress-bar" style="width:${pct}%;background:${color};"></div>
             </div>
@@ -1193,16 +1352,19 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }).join("");
     }
 
-    function renderLineChart(containerId, seriesList, yLabelFmt) {
+    function renderLineChart(containerId, seriesList, yLabelFmt, opts = {}) {
       const container = document.getElementById(containerId);
       const ptsAll = seriesList.flatMap(s => s.points);
       if (!ptsAll.length) {
         container.innerHTML = `<div class="sub">No evaluation points logged yet.</div>`;
         return;
       }
-      const W = 580, H = 220, padL = 46, padR = 16, padT = 12, padB = 30;
-      const minX = Math.min(...ptsAll.map(p => p.x));
-      const maxX = Math.max(...ptsAll.map(p => p.x), minX + 1000);
+      const mode = state.xAxis || "step";
+      const showEndEpoch = Boolean(opts.showEndEpoch);
+      const W = 620, H = 232, padL = 46, padR = showEndEpoch ? 58 : 20, padT = 14, padB = 34;
+      let minX = Math.min(...ptsAll.map(p => p.x));
+      let maxX = Math.max(...ptsAll.map(p => p.x));
+      if (maxX <= minX) maxX = minX + (mode === "step" ? 1000 : 0.5);
       let minY = Math.min(...ptsAll.map(p => p.y));
       let maxY = Math.max(...ptsAll.map(p => p.y));
       const spanY = Math.max(0.05, maxY - minY);
@@ -1219,64 +1381,162 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         grid += `<line x1="${padL}" y1="${py}" x2="${W - padR}" y2="${py}" stroke="var(--border)" stroke-dasharray="3,3" stroke-width="1"/>`;
         grid += `<text x="${padL - 6}" y="${Number(py) + 4}" text-anchor="end" fill="var(--muted)" font-size="11">${yLabelFmt(yv)}</text>`;
       }
-      const xTicks = 5;
-      for (let i = 0; i <= xTicks; i++) {
-        const xv = minX + (i / xTicks) * (maxX - minX);
-        const px = sx(xv).toFixed(1);
-        grid += `<text x="${px}" y="${H - 8}" text-anchor="middle" fill="var(--muted)" font-size="11">${Math.round(xv / 1000)}k</text>`;
+
+      if (mode === "log_epoch") {
+        const candidates = [0.02, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 40];
+        candidates.forEach(epTick => {
+          const lx = Math.log10(epTick);
+          if (lx < minX - 0.02 || lx > maxX + 0.02) return;
+          const px = sx(Math.min(maxX, Math.max(minX, lx))).toFixed(1);
+          const isOne = epTick === 1;
+          grid += `<line x1="${px}" y1="${padT}" x2="${px}" y2="${H - padB}" stroke="${isOne ? 'var(--accent)' : 'var(--border)'}" stroke-dasharray="${isOne ? '4,3' : '2,4'}" stroke-opacity="${isOne ? '0.65' : '0.45'}" stroke-width="${isOne ? '1.3' : '1'}"/>`;
+          const lbl = epTick < 1 ? `${epTick}ep` : `${epTick}ep`;
+          grid += `<text x="${px}" y="${H - 10}" text-anchor="middle" fill="${isOne ? 'var(--accent)' : 'var(--muted)'}" font-weight="${isOne ? '700' : '400'}" font-size="10.5">${lbl}</text>`;
+        });
+      } else {
+        const xTicks = 5;
+        for (let i = 0; i <= xTicks; i++) {
+          const xv = minX + (i / xTicks) * (maxX - minX);
+          const px = sx(xv).toFixed(1);
+          const lbl = mode === "epoch"
+            ? `${xv < 2 ? xv.toFixed(1) : Math.round(xv)}ep`
+            : `${Math.round(xv / 1000)}k`;
+          grid += `<text x="${px}" y="${H - 10}" text-anchor="middle" fill="var(--muted)" font-size="11">${lbl}</text>`;
+        }
+        if (mode === "epoch" && minX < 1.0 && maxX > 1.2) {
+          const px1 = sx(1.0).toFixed(1);
+          grid += `<line x1="${px1}" y1="${padT}" x2="${px1}" y2="${H - padB}" stroke="var(--accent)" stroke-dasharray="4,3" stroke-opacity="0.55" stroke-width="1.2"/>`;
+          grid += `<text x="${Number(px1) + 3}" y="${padT + 10}" text-anchor="start" fill="var(--accent)" font-size="10" font-weight="600">1ep</text>`;
+        }
       }
+
+      const milestoneTargets = [1, 5, 10, 15, 20];
+      const endLabels = [];
 
       const paths = seriesList.map(s => {
         if (!s.points.length) return "";
         const d = s.points.map((p, idx) => `${idx === 0 ? "M" : "L"}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ");
         const dash = s.dashed ? `stroke-dasharray="5,4"` : "";
-        const dots = s.points.length <= 20
-          ? s.points.map(p => `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="2.6" fill="${s.color}"><title>${esc(s.label)} @ step ${p.x.toLocaleString()}: ${yLabelFmt(p.y)}</title></circle>`).join("")
-          : "";
-        return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.1" ${dash}/>` + dots;
+
+        // Open rings at integer epoch crossings (1ep, 5ep, 10ep, 15ep, 20ep) in Step view
+        let rings = "";
+        if (!s.dashed && mode === "step") {
+          milestoneTargets.forEach(m => {
+            for (let k = 1; k < s.points.length; k++) {
+              const p0 = s.points[k - 1], p1 = s.points[k];
+              if (p0.epoch != null && p1.epoch != null && p0.epoch < m && p1.epoch >= m) {
+                const t = (m - p0.epoch) / Math.max(1e-6, p1.epoch - p0.epoch);
+                const mx = sx(p0.x + t * (p1.x - p0.x)).toFixed(1);
+                const my = sy(p0.y + t * (p1.y - p0.y)).toFixed(1);
+                rings += `<circle cx="${mx}" cy="${my}" r="3.1" fill="var(--surface)" stroke="${s.color}" stroke-width="1.8"><title>${esc(s.label)}: reached epoch ${m} (~step ${Math.round(p0.step + t * (p1.step - p0.step)).toLocaleString()})</title></circle>`;
+                break;
+              }
+            }
+          });
+        }
+
+        const hits = s.points.map(p => {
+          const epTxt = p.epoch != null ? `, ep ${fmtEpoch(p.epoch)}` : "";
+          return `<circle class="pt-hit" cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="3.8" fill="${s.color}" fill-opacity="${s.points.length <= 16 ? '0.85' : '0'}"><title>${esc(s.label)} @ step ${p.step.toLocaleString()}${epTxt}: ${yLabelFmt(p.y)}</title></circle>`;
+        }).join("");
+
+        if (showEndEpoch && !s.dashed) {
+          const last = s.points[s.points.length - 1];
+          if (last && last.epoch != null) {
+            endLabels.push({
+              x: sx(last.x),
+              y: sy(last.y),
+              color: s.color,
+              text: `ep ${fmtEpoch(last.epoch)}`,
+            });
+          }
+        }
+
+        return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.1" ${dash}/>` + rings + hits;
+      }).join("");
+
+      // De-collide end-of-curve epoch tags vertically
+      endLabels.sort((a, b) => a.y - b.y);
+      const minGap = 11.5;
+      for (let i = 1; i < endLabels.length; i++) {
+        if (endLabels[i].y - endLabels[i - 1].y < minGap) {
+          endLabels[i].y = endLabels[i - 1].y + minGap;
+        }
+      }
+      const endTagsSvg = endLabels.map(lbl => {
+        const clampedY = Math.min(H - padB + 2, Math.max(padT + 6, lbl.y));
+        return `<circle cx="${lbl.x.toFixed(1)}" cy="${sy !== null ? lbl.y.toFixed(1) : clampedY}" r="0" fill="none"/>` +
+          `<text x="${(lbl.x + 5).toFixed(1)}" y="${(clampedY + 3.5).toFixed(1)}" fill="${lbl.color}" font-size="10.2" font-weight="700" font-family="ui-monospace,monospace">${esc(lbl.text)}</text>`;
       }).join("");
 
       const legend = seriesList.map(s => `
         <span style="display:inline-flex;align-items:center;gap:5px;margin-right:12px;font-size:11.5px;color:var(--muted);">
           <span style="display:inline-block;width:14px;height:2.5px;background:${s.color};${s.dashed ? "border-top:2px dashed " + s.color + ";background:transparent;" : ""}"></span>
-          ${esc(s.label)}
+          ${esc(s.legendLabel || s.label)}
         </span>`).join("");
 
       container.innerHTML = `
         <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
           ${grid}
           ${paths}
+          ${endTagsSvg}
         </svg>
         <div style="margin-top:6px;">${legend}</div>`;
     }
 
+    function pointX(ev) {
+      if (state.xAxis === "epoch") return ev.epoch != null ? ev.epoch : 0;
+      if (state.xAxis === "log_epoch") return Math.log10(Math.max(0.015, ev.epoch != null ? ev.epoch : 0.015));
+      return ev.step;
+    }
+
     function renderCharts() {
-      const lossSeries = DATA.runs.map((r, i) => ({
-        label: r.name,
-        color: RUN_COLORS[i % RUN_COLORS.length],
-        dashed: false,
-        points: Object.values(r.evals).sort((a, b) => a.step - b.step).map(e => ({ x: e.step, y: e.valLoss })),
-      }));
-      renderLineChart("loss-chart", lossSeries, v => v.toFixed(2));
+      const axisTitle = state.xAxis === "epoch"
+        ? "Dataset Epoch"
+        : (state.xAxis === "log_epoch" ? "Dataset Epoch (log₁₀)" : "Step");
+      document.getElementById("loss-chart-title").textContent =
+        `Validation NLL Loss vs. ${axisTitle} (lower is better)`;
+      document.getElementById("bleu-chart-title").textContent =
+        `Validation SacreBLEU vs. ${axisTitle} (solid: da→en, dashed: en→da)`;
+
+      const lossSeries = DATA.runs.map((r, i) => {
+        const epSuffix = r.latestEpoch != null ? ` (${fmtEpoch(r.latestEpoch)} ep)` : "";
+        const evs = Object.values(r.evals).sort((a, b) => a.step - b.step);
+        return {
+          label: r.name,
+          legendLabel: `${r.name}${epSuffix}`,
+          color: RUN_COLORS[i % RUN_COLORS.length],
+          dashed: false,
+          points: evs
+            .filter(e => state.xAxis === "step" || e.epoch != null)
+            .map(e => ({ x: pointX(e), y: e.valLoss, step: e.step, epoch: e.epoch })),
+        };
+      });
+      renderLineChart("loss-chart", lossSeries, v => v.toFixed(2), { showEndEpoch: true });
 
       const bleuSeries = [];
       DATA.runs.forEach((r, i) => {
         const col = RUN_COLORS[i % RUN_COLORS.length];
-        const evs = Object.values(r.evals).sort((a, b) => a.step - b.step);
+        const epSuffix = r.latestEpoch != null ? ` [${fmtEpoch(r.latestEpoch)}ep]` : "";
+        const evs = Object.values(r.evals)
+          .sort((a, b) => a.step - b.step)
+          .filter(e => state.xAxis === "step" || e.epoch != null);
         bleuSeries.push({
           label: `${r.name} (da→en)`,
+          legendLabel: `${r.name} da→en${epSuffix}`,
           color: col,
           dashed: false,
-          points: evs.filter(e => e.daEnBleu != null).map(e => ({ x: e.step, y: e.daEnBleu })),
+          points: evs.filter(e => e.daEnBleu != null).map(e => ({ x: pointX(e), y: e.daEnBleu, step: e.step, epoch: e.epoch })),
         });
         bleuSeries.push({
           label: `${r.name} (en→da)`,
+          legendLabel: `${r.name} en→da`,
           color: col,
           dashed: true,
-          points: evs.filter(e => e.enDaBleu != null).map(e => ({ x: e.step, y: e.enDaBleu })),
+          points: evs.filter(e => e.enDaBleu != null).map(e => ({ x: pointX(e), y: e.enDaBleu, step: e.step, epoch: e.epoch })),
         });
       });
-      renderLineChart("bleu-chart", bleuSeries, v => v.toFixed(1));
+      renderLineChart("bleu-chart", bleuSeries, v => v.toFixed(1), { showEndEpoch: false });
     }
 
     function renderSavedCheckpoints() {
@@ -1388,8 +1648,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
           const tds = cells.map(c => {
             if (!c.hyp) return `<td class="missing">not logged at step ${step.toLocaleString()}</td>`;
+            const epBit = c.ev && c.ev.epoch != null ? `ep=${fmtEpoch(c.ev.epoch)} &middot; ` : "";
             const meta = c.ev
-              ? `<span class="step-meta mono">val_nll=${c.ev.valLoss.toFixed(4)} &middot; BLEU=${p.direction === 'da->en' ? (c.ev.daEnBleu ?? '—') : (c.ev.enDaBleu ?? '—')}</span>`
+              ? `<span class="step-meta mono">${epBit}val_nll=${c.ev.valLoss.toFixed(4)} &middot; BLEU=${p.direction === 'da->en' ? (c.ev.daEnBleu ?? '—') : (c.ev.enDaBleu ?? '—')}</span>`
               : "";
             return `<td><div>${esc(c.hyp)}${renderBadges(c.ms)}</div>${meta}</td>`;
           }).join("");
@@ -1445,7 +1706,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
       const ths = DATA.runs.map((r, i) => {
         const ev = r.evals[String(activeStep)];
-        const sub = ev ? ` <span class="mono">(NLL=${ev.valLoss.toFixed(4)}, PPL=${ev.valPpl.toFixed(2)})</span>` : " (not at this step)";
+        const epPart = ev && ev.epoch != null ? `ep=${fmtEpoch(ev.epoch)}, ` : "";
+        const sub = ev ? ` <span class="mono">(${epPart}NLL=${ev.valLoss.toFixed(4)}, PPL=${ev.valPpl.toFixed(2)})</span>` : " (not at this step)";
         return `<th><span class="run-dot" style="background:${RUN_COLORS[i % RUN_COLORS.length]}"></span>${esc(r.name)}${sub}</th>`;
       }).join("");
 
@@ -1522,6 +1784,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         document.getElementById("view-timeline").classList.remove("active");
         renderPromptTabs();
         renderMain();
+      });
+
+      document.querySelectorAll("#xaxis-group button").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.xAxis = btn.dataset.xaxis;
+          document.querySelectorAll("#xaxis-group button").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          renderCharts();
+        });
       });
 
       document.querySelectorAll("#step-filter-group button").forEach(btn => {

@@ -640,7 +640,9 @@ class Trainer:
                         f"  [dim][{c['dir']} canary] hyp:[/dim] [cyan]{c['hyp']}[/cyan]"
                     )
 
-                self._log_metrics({"type": "eval", "step": done_step, **last_eval_metrics})
+                self._log_metrics(
+                    {"type": "eval", "step": done_step, "epoch": self.epoch, **last_eval_metrics}
+                )
 
                 if val_loss < self.best_val_loss:
                     self.best_val_loss = val_loss
