@@ -147,9 +147,14 @@ class Trainer:
 
         self.model: nn.Module = self.raw_model
         if self.use_compile:
+            import torch._inductor.config as inductor_cfg
+
             torch._dynamo.config.cache_size_limit = max(
                 64, torch._dynamo.config.cache_size_limit
             )
+            # Skip Inductor's 5 MiB (`512 * B * L >= 5242880`) mixed-order reduction guard
+            # so asymmetric (encoder_tokens, decoder_tokens) pairs never split into 4 graphs
+            inductor_cfg.triton.mix_order_reduction_non_strict_mode = True
             self.model = torch.compile(self.raw_model, dynamic=True)  # type: ignore[assignment]
 
         self.output_dir = Path(self.cfg.training.output_dir)
@@ -176,37 +181,36 @@ class Trainer:
             max_len = self.cfg.model.max_seq_len
             ws = min(32, max_len)
             wt = min(48, max_len) if max_len >= 48 else max(16, ws - 8)
-            large_b = max(32, min(384, self.cfg.training.max_tokens_per_batch // max(1, 2 * wt)))
 
-            for wb in (large_b, 32):
-                w_src = torch.randint(1, vocab, (wb, ws), device=self.device)
-                w_mask = torch.ones((wb, ws), dtype=torch.bool, device=self.device)
-                w_tgt = torch.randint(1, vocab, (wb, wt), device=self.device)
-                w_lbl = torch.randint(1, vocab, (wb, wt), device=self.device)
-                with get_autocast_context(self.device, self.precision):
-                    out = self.model(
-                        w_src,
-                        w_tgt,
-                        src_mask=w_mask,
-                        labels=w_lbl,
-                        label_smoothing=self.cfg.training.label_smoothing,
-                    )
-                    assert out.loss is not None
-                out.loss.backward()
-                self.raw_model.zero_grad(set_to_none=True)
-                if wb == 32:
-                    # Also pre-compile the no_grad eval forward graph so first eval step doesn't stall
-                    self.model.eval()
-                    with torch.no_grad(), get_autocast_context(self.device, self.precision):
-                        _ = self.model(
-                            w_src,
-                            w_tgt,
-                            src_mask=w_mask,
-                            labels=w_lbl,
-                            label_smoothing=self.cfg.training.label_smoothing,
-                        )
-                    self.model.train()
-                del w_src, w_mask, w_tgt, w_lbl, out
+            wb = max(32, min(384, self.cfg.training.max_tokens_per_batch // max(1, 2 * wt)))
+            w_src = torch.randint(1, vocab, (wb, ws), device=self.device)
+            w_mask = torch.ones((wb, ws), dtype=torch.bool, device=self.device)
+            w_tgt = torch.randint(1, vocab, (wb, wt), device=self.device)
+            w_lbl = torch.randint(1, vocab, (wb, wt), device=self.device)
+            with get_autocast_context(self.device, self.precision):
+                out = self.model(
+                    w_src,
+                    w_tgt,
+                    src_mask=w_mask,
+                    labels=w_lbl,
+                    label_smoothing=self.cfg.training.label_smoothing,
+                )
+                assert out.loss is not None
+            out.loss.backward()
+            self.raw_model.zero_grad(set_to_none=True)
+
+            # Also pre-compile the no_grad eval forward graph so first eval step doesn't stall
+            self.model.eval()
+            with torch.no_grad(), get_autocast_context(self.device, self.precision):
+                _ = self.model(
+                    w_src,
+                    w_tgt,
+                    src_mask=w_mask,
+                    labels=w_lbl,
+                    label_smoothing=self.cfg.training.label_smoothing,
+                )
+            self.model.train()
+            del w_src, w_mask, w_tgt, w_lbl, out
 
             # Warm up compiled 3D Newton-Schulz for each unique matrix shape group without stepping weights
             if self.cfg.optim.muon_backend == "custom" and self.optimizer.routing.muon_params:
