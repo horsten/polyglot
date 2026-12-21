@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "polyglot"
+version = "0.1.0"
+description = "A clean, modular ~60M Encoder-Decoder Transformer for bidirectional Danish-English translation in PyTorch with Muon + AdamW."
+readme = "README.md"
+requires-python = ">=3.13"
+license = { text = "MIT" }
+authors = [
+    { name = "Thomas Horsten", email = "thomas@horsten.com" }
+]
+dependencies = [
+    "torch>=2.9.0",
+    "tokenizers>=0.22.0",
+    "datasets>=3.0.0",
+    "pyyaml>=6.0.0",
+    "typer>=0.20.0",
+    "rich>=13.9.0",
+    "sacrebleu>=2.4.0",
+    "tqdm>=4.66.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+polyglot = "polyglot.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/polyglot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,288 @@
+"""Typed configuration system with YAML serialization and CLI dot-path overrides.
+
+Every component of Polyglot (model architecture, dataset pipeline, hybrid Muon+AdamW
+optimizer, training loop, and decoding) is controlled through nested dataclasses.
+Checkpoints store the full serialized `PolyglotConfig`, making trained models completely
+self-describing at inference time.
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+
+FFNType = Literal["swiglu", "gelu", "relu"]
+NormType = Literal["rmsnorm", "layernorm"]
+PosEncodingType = Literal["rope", "sinusoidal", "learned"]
+DirectionType = Literal["both", "da-en", "en-da"]
+MuonBackendType = Literal["custom", "torch"]
+MuonLRScaleType = Literal["spectral", "rms_adamw", "none"]
+SchedulerType = Literal["wsd", "cosine", "constant"]
+PrecisionType = Literal["bf16", "fp16", "fp32"]
+
+
+@dataclass
+class ModelConfig:
+    """Encoder-Decoder Transformer architecture hyperparameters.
+
+    Default values produce a 60.31M-parameter model whose matrix dimensions
+    (512, 1792, 16384, head_dim=64) are all multiples of 64/256 for peak Tensor Core
+    efficiency on Blackwell (RTX 5090).
+    """
+
+    vocab_size: int = 16_384
+    d_model: int = 512
+    n_heads: int = 8
+    n_kv_heads: int | None = None  # Defaults to n_heads (standard MHA); < n_heads enables GQA
+    n_encoder_layers: int = 6
+    n_decoder_layers: int = 6
+    d_ff: int = 1_792
+    ffn_type: FFNType = "swiglu"
+    norm_type: NormType = "rmsnorm"
+    norm_eps: float = 1e-6
+    pos_encoding: PosEncodingType = "rope"
+    rope_theta: float = 10_000.0
+    rope_in_cross_attention: bool = False
+    max_seq_len: int = 256
+    dropout: float = 0.1
+    attention_dropout: float = 0.0
+    bias: bool = False
+    tie_embeddings: bool = True
+    scale_embeddings: bool = False
+
+    def __post_init__(self) -> None:
+        if self.d_model % self.n_heads != 0:
+            raise ValueError(
+                f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})."
+            )
+        kv_heads = self.effective_kv_heads
+        if self.n_heads % kv_heads != 0:
+            raise ValueError(
+                f"n_heads ({self.n_heads}) must be divisible by n_kv_heads ({kv_heads})."
+            )
+        if self.pos_encoding == "rope" and (self.head_dim % 2 != 0):
+            raise ValueError(f"RoPE requires an even head_dim, got {self.head_dim}.")
+        if self.ffn_type not in ("swiglu", "gelu", "relu"):
+            raise ValueError(f"Unsupported ffn_type: {self.ffn_type!r}")
+        if self.norm_type not in ("rmsnorm", "layernorm"):
+            raise ValueError(f"Unsupported norm_type: {self.norm_type!r}")
+        if self.pos_encoding not in ("rope", "sinusoidal", "learned"):
+            raise ValueError(f"Unsupported pos_encoding: {self.pos_encoding!r}")
+
+    @property
+    def head_dim(self) -> int:
+        return self.d_model // self.n_heads
+
+    @property
+    def effective_kv_heads(self) -> int:
+        return self.n_heads if self.n_kv_heads is None else self.n_kv_heads
+
+
+@dataclass
+class DataConfig:
+    """Dataset downloading, quality filtering, BPE tokenizer, and batching settings."""
+
+    dataset_name: str = "Helsinki-NLP/opus-100"
+    dataset_config: str = "da-en"
+    extra_datasets: list[dict[str, str]] = field(default_factory=list)
+    data_dir: str = "data/opus100_da_en"
+    direction: DirectionType = "both"
+    max_train_pairs: int | None = None
+    max_val_pairs: int = 2_000
+    max_test_pairs: int = 2_000
+    min_chars: int = 2
+    max_chars: int = 600
+    max_length_ratio: float = 3.0
+    deduplicate: bool = True
+    tokenizer_sample_pairs: int = 500_000
+    min_token_frequency: int = 2
+    num_workers: int = 4
+
+    def __post_init__(self) -> None:
+        if self.direction not in ("both", "da-en", "en-da"):
+            raise ValueError(f"Unsupported translation direction: {self.direction!r}")
+
+
+@dataclass
+class OptimConfig:
+    """Hybrid Muon + AdamW optimizer and learning-rate schedule hyperparameters.
+
+    Muon optimizes all internal 2D hidden-layer weight matrices via Newton-Schulz
+    orthogonalization, while AdamW optimizes token embeddings, output projection
+    heads (if untied), normalization parameters, and biases.
+    """
+
+    muon_backend: MuonBackendType = "custom"
+    muon_lr: float = 0.02
+    muon_momentum: float = 0.95
+    muon_nesterov: bool = True
+    muon_ns_steps: int = 5
+    muon_weight_decay: float = 0.01
+    muon_lr_scale: MuonLRScaleType = "spectral"
+
+    adamw_lr: float = 6e-4
+    adamw_betas: tuple[float, float] = (0.9, 0.95)
+    adamw_eps: float = 1e-8
+    adamw_weight_decay: float = 0.01
+
+    max_grad_norm: float = 1.0
+    scheduler: SchedulerType = "wsd"
+    warmup_steps: int = 1_500
+    decay_ratio: float = 0.2
+    min_lr_ratio: float = 0.1
+
+    def __post_init__(self) -> None:
+        if isinstance(self.adamw_betas, list):
+            self.adamw_betas = (float(self.adamw_betas[0]), float(self.adamw_betas[1]))
+        if self.muon_backend not in ("custom", "torch"):
+            raise ValueError(f"Unsupported muon_backend: {self.muon_backend!r}")
+        if self.muon_lr_scale not in ("spectral", "rms_adamw", "none"):
+            raise ValueError(f"Unsupported muon_lr_scale: {self.muon_lr_scale!r}")
+        if self.scheduler not in ("wsd", "cosine", "constant"):
+            raise ValueError(f"Unsupported scheduler: {self.scheduler!r}")
+
+
+@dataclass
+class TrainingConfig:
+    """Training loop, hardware precision, and checkpoint/evaluation schedule."""
+
+    output_dir: str = "checkpoints/default_60m"
+    seed: int = 42
+    device: str = "auto"
+    precision: PrecisionType = "bf16"
+    compile: bool = True
+    max_steps: int = 50_000
+    max_tokens_per_batch: int = 16_384
+    batch_size: int | None = None  # If set, uses fixed sentence count instead of token budget
+    bucket_pool_multiplier: int = 32  # Number of batches pooled together for length sorting
+    grad_accum_steps: int = 2
+    label_smoothing: float = 0.1
+    log_every: int = 50
+    eval_every: int = 1_000
+    save_every: int = 2_000
+    eval_bleu_samples: int = 200
+
+    def __post_init__(self) -> None:
+        if self.precision not in ("bf16", "fp16", "fp32"):
+            raise ValueError(f"Unsupported precision: {self.precision!r}")
+
+
+@dataclass
+class InferenceConfig:
+    """Autoregressive decoding parameters (greedy, sampling, or beam search)."""
+
+    max_new_tokens: int = 192
+    num_beams: int = 4
+    length_penalty: float = 0.6
+    do_sample: bool = False
+    temperature: float = 0.8
+    top_p: float = 0.9
+    batch_size: int = 32
+
+
+@dataclass
+class PolyglotConfig:
+    """Top-level configuration container for Polyglot."""
+
+    model: ModelConfig = field(default_factory=ModelConfig)
+    data: DataConfig = field(default_factory=DataConfig)
+    optim: OptimConfig = field(default_factory=OptimConfig)
+    training: TrainingConfig = field(default_factory=TrainingConfig)
+    inference: InferenceConfig = field(default_factory=InferenceConfig)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert nested config dataclasses into plain YAML/JSON-friendly dicts."""
+        raw = asdict(self)
+        # Convert tuples (like adamw_betas) to lists for clean YAML serialization
+        raw["optim"]["adamw_betas"] = list(raw["optim"]["adamw_betas"])
+        return raw
+
+    def to_yaml(self) -> str:
+        return yaml.safe_dump(self.to_dict(), sort_keys=False)
+
+    def save_yaml(self, path: str | Path) -> None:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(self.to_yaml(), encoding="utf-8")
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PolyglotConfig:
+        """Instantiate and validate `PolyglotConfig` from a dictionary."""
+        return cls(
+            model=ModelConfig(**data.get("model", {})),
+            data=DataConfig(**data.get("data", {})),
+            optim=OptimConfig(**data.get("optim", {})),
+            training=TrainingConfig(**data.get("training", {})),
+            inference=InferenceConfig(**data.get("inference", {})),
+        )
+
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> PolyglotConfig:
+        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        if not isinstance(raw, dict):
+            raise ValueError(f"Expected mapping at root of {path}, got {type(raw).__name__}.")
+        return cls.from_dict(raw)
+
+    def apply_overrides(self, overrides: list[str]) -> PolyglotConfig:
+        """Apply CLI dot-notation overrides like `model.d_model=768` or `training.compile=false`."""
+        if not overrides:
+            return self
+        data = self.to_dict()
+        for item in overrides:
+            if "=" not in item:
+                raise ValueError(
+                    f"Invalid override {item!r}: expected 'section.key=value' format."
+                )
+            key_path, raw_val = item.split("=", 1)
+            parts = key_path.strip().split(".")
+            if len(parts) != 2:
+                raise ValueError(
+                    f"Invalid override path {key_path!r}: expected 'section.field' "
+                    f"(e.g. 'model.d_model=512')."
+                )
+            section_name, field_name = parts
+            if section_name not in data:
+                raise KeyError(
+                    f"Unknown config section {section_name!r}. "
+                    f"Valid sections: {', '.join(data.keys())}"
+                )
+            section_obj = getattr(self, section_name)
+            valid_fields = {f.name for f in fields(section_obj) if is_dataclass(section_obj)}
+            if field_name not in valid_fields:
+                raise KeyError(
+                    f"Unknown field {field_name!r} in section {section_name!r}. "
+                    f"Valid fields: {', '.join(sorted(valid_fields))}"
+                )
+            data[section_name][field_name] = _parse_override_value(raw_val)
+        return PolyglotConfig.from_dict(data)
+
+
+def _parse_override_value(raw: str) -> Any:
+    """Parse scalar/list CLI strings (`true`, `none`, `1e-4`, `512`, `[0.9, 0.98]`, `gelu`)."""
+    stripped = raw.strip()
+    lower = stripped.lower()
+    if lower == "true":
+        return True
+    if lower == "false":
+        return False
+    if lower in ("none", "null"):
+        return None
+    try:
+        return ast.literal_eval(stripped)
+    except (ValueError, SyntaxError):
+        return stripped
+
+
+def load_config(
+    config_path: str | Path | None = None,
+    overrides: list[str] | None = None,
+) -> PolyglotConfig:
+    """Load a YAML configuration (or defaults) and apply any CLI `--set` overrides."""
+    cfg = PolyglotConfig.from_yaml(config_path) if config_path is not None else PolyglotConfig()
+    if overrides:
+        cfg = cfg.apply_overrides(overrides)
+    return cfg

@@ -1,0 +1,43 @@
+# Tiny <1M parameter configuration for fast CPU/GPU smoke tests and unit testing
+
+model:
+  vocab_size: 1024
+  d_model: 128
+  n_heads: 4
+  n_encoder_layers: 2
+  n_decoder_layers: 2
+  d_ff: 256
+  ffn_type: swiglu
+  norm_type: rmsnorm
+  pos_encoding: rope
+  max_seq_len: 128
+  dropout: 0.0
+  bias: false
+  tie_embeddings: true
+
+data:
+  dataset_name: Helsinki-NLP/opus-100
+  dataset_config: da-en
+  data_dir: data/tiny_debug
+  direction: both
+  max_train_pairs: 2000
+  max_val_pairs: 100
+  max_test_pairs: 100
+
+optim:
+  muon_backend: custom
+  muon_lr: 0.02
+  adamw_lr: 0.001
+  warmup_steps: 20
+
+training:
+  output_dir: checkpoints/tiny_debug
+  precision: fp32
+  compile: false
+  max_steps: 200
+  max_tokens_per_batch: 2048
+  grad_accum_steps: 1
+  log_every: 10
+  eval_every: 50
+  save_every: 100
+  eval_bleu_samples: 20

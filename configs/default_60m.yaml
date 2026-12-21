@@ -1,0 +1,86 @@
+# Flagship ~60.3M bidirectional Danish <-> English Transformer tuned for RTX 5090 (32 GB)
+# Parameter breakdown:
+#   - Muon (126 internal 2D hidden weight matrices): 51,904,512 params (86.1%)
+#   - AdamW (shared 16,384 BPE embedding + 32 RMSNorms): 8,404,992 params (13.9%)
+#   - Total: 60,309,504 params (~60.3M)
+
+model:
+  vocab_size: 16384
+  d_model: 512
+  n_heads: 8
+  n_kv_heads: null
+  n_encoder_layers: 6
+  n_decoder_layers: 6
+  d_ff: 1792
+  ffn_type: swiglu
+  norm_type: rmsnorm
+  norm_eps: 1.0e-6
+  pos_encoding: rope
+  rope_theta: 10000.0
+  rope_in_cross_attention: false
+  max_seq_len: 256
+  dropout: 0.1
+  attention_dropout: 0.0
+  bias: false
+  tie_embeddings: true
+  scale_embeddings: false
+
+data:
+  dataset_name: Helsinki-NLP/opus-100
+  dataset_config: da-en
+  extra_datasets: []
+  data_dir: data/opus100_da_en
+  direction: both
+  max_train_pairs: null
+  max_val_pairs: 2000
+  max_test_pairs: 2000
+  min_chars: 2
+  max_chars: 600
+  max_length_ratio: 3.0
+  deduplicate: true
+  tokenizer_sample_pairs: 500000
+  min_token_frequency: 2
+  num_workers: 4
+
+optim:
+  muon_backend: custom
+  muon_lr: 0.02
+  muon_momentum: 0.95
+  muon_nesterov: true
+  muon_ns_steps: 5
+  muon_weight_decay: 0.01
+  muon_lr_scale: spectral
+  adamw_lr: 0.0006
+  adamw_betas: [0.9, 0.95]
+  adamw_eps: 1.0e-8
+  adamw_weight_decay: 0.01
+  max_grad_norm: 1.0
+  scheduler: wsd
+  warmup_steps: 1500
+  decay_ratio: 0.2
+  min_lr_ratio: 0.1
+
+training:
+  output_dir: checkpoints/default_60m
+  seed: 42
+  device: auto
+  precision: bf16
+  compile: true
+  max_steps: 50000
+  max_tokens_per_batch: 16384
+  batch_size: null
+  grad_accum_steps: 2
+  label_smoothing: 0.1
+  log_every: 50
+  eval_every: 1000
+  save_every: 2000
+  eval_bleu_samples: 200
+
+inference:
+  max_new_tokens: 192
+  num_beams: 4
+  length_penalty: 0.6
+  do_sample: false
+  temperature: 0.8
+  top_p: 0.9
+  batch_size: 32
