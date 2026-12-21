@@ -12,11 +12,11 @@ dist/
 build/
 *.egg-info/
 
-# Data, tokenizers, checkpoints, and logs
-data/
-artifacts/
-checkpoints/
-runs/
+# Data, tokenizers, checkpoints, and logs (anchored at repository root)
+/data/
+/artifacts/
+/checkpoints/
+/runs/
 *.pt
 *.safetensors
 *.onnx

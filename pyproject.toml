@@ -14,7 +14,7 @@ authors = [
 ]
 dependencies = [
     "torch>=2.9.0",
-    "tokenizers>=0.22.0",
+    "tokenizers>=0.22.0,<1.0.0",
     "datasets>=3.0.0",
     "pyyaml>=6.0.0",
     "typer>=0.20.0",
