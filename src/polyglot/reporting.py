@@ -24,6 +24,9 @@ from polyglot.config import InferenceConfig, PolyglotConfig, default_canary_prom
 from polyglot.hardware import configure_cuda_performance, resolve_device
 from polyglot.inference import Translator
 
+DEFAULT_ARCHIVE_DIR = Path("/run/media/th/Library/scratch/polyglot/checkpoints")
+_STEP_CKPT_RE = re.compile(r"^step_(\d+)\.pt$")
+
 
 @dataclass(frozen=True)
 class CanaryPrompt:
@@ -365,14 +368,24 @@ def _evaluate_saved_checkpoints_for_run(
     *,
     beams: int,
     device_spec: str,
+    archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
 ) -> None:
-    """Evaluate `best.pt` / `latest.pt` (and backfill any `step_*.pt`) on all canary prompts."""
+    """Evaluate `best.pt` / `latest.pt` and backfill missing canaries from local/archived `step_*.pt`."""
     if not prompts:
         return
 
     resolved_dev = resolve_device(device_spec)
     configure_cuda_performance(resolved_dev)
-    step_ckpts = sorted(run.run_dir.glob("step_*.pt"))
+
+    step_ckpt_map: dict[str, Path] = {}
+    if archive_dir is not None:
+        arch_run = archive_dir / run.name
+        if arch_run.exists():
+            for p in sorted(arch_run.glob("step_*.pt")):
+                step_ckpt_map[p.name] = p
+    for p in sorted(run.run_dir.glob("step_*.pt")):
+        step_ckpt_map[p.name] = p
+    step_ckpts = [step_ckpt_map[k] for k in sorted(step_ckpt_map)]
     named_ckpts = [p for name in ("best.pt", "latest.pt") if (p := run.run_dir / name).exists()]
 
     def _translate_all(ckpt_path: Path, num_beams: int) -> tuple[dict[str, str], dict[str, Any]]:
@@ -399,8 +412,15 @@ def _evaluate_saved_checkpoints_for_run(
                 out[prompt_obj.key] = hyp_str
         return out, meta
 
-    # 1. Backfill any missing greedy (`beams=1`) step logs if `step_*.pt` files exist
+    # 1. Backfill any missing greedy (`beams=1`) step logs if local or archived `step_*.pt` exist
     for sckpt in step_ckpts:
+        m_step = _STEP_CKPT_RE.match(sckpt.name)
+        if m_step is not None:
+            hint_step = int(m_step.group(1))
+            existing = run.evals.get(hint_step)
+            if existing is not None and all(p.key in existing.translations for p in prompts):
+                # Skip reading 590MB over USB when all canary prompts are already logged!
+                continue
         try:
             greedy_map, meta = _translate_all(sckpt, num_beams=1)
         except Exception:
@@ -419,6 +439,7 @@ def _evaluate_saved_checkpoints_for_run(
         else:
             for k, v in greedy_map.items():
                 rec.translations.setdefault(k, v)
+    run.evals = dict(sorted(run.evals.items()))
 
     # 2. Evaluate `best.pt` (and `latest.pt` if at a newer step than `best.pt`) with `beams`
     seen_saved_steps: set[tuple[int, int]] = set()
@@ -463,6 +484,7 @@ def build_comparison_bundle(
     eval_saved: bool = True,
     beams: int = 4,
     device: str = "cpu",
+    archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
 ) -> ComparisonBundle:
     """Load run logs, unify canary prompts, optionally evaluate saved `.pt` files, and bundle."""
     runs: list[RunSummary] = []
@@ -504,6 +526,7 @@ def build_comparison_bundle(
                 prompts,
                 beams=beams,
                 device_spec=device,
+                archive_dir=archive_dir,
             )
 
     all_steps_set: set[int] = set()
@@ -1548,6 +1571,7 @@ def write_comparison_reports(
     eval_saved: bool = True,
     beams: int = 4,
     device: str = "cpu",
+    archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
 ) -> ComparisonBundle:
     """Build the comparison bundle and write Markdown and/or HTML reports to disk."""
     bundle = build_comparison_bundle(
@@ -1555,6 +1579,7 @@ def write_comparison_reports(
         eval_saved=eval_saved,
         beams=beams,
         device=device,
+        archive_dir=archive_dir,
     )
     if markdown_out is not None:
         markdown_out.parent.mkdir(parents=True, exist_ok=True)

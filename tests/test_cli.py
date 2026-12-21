@@ -45,6 +45,7 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
 
     data_dir = tmp_path / "data"
     ckpt_dir = tmp_path / "ckpts"
+    archive_dir = tmp_path / "archive"
     overrides = [
         "--set", f"data.dataset_name={corpus_file}",
         "--set", f"data.data_dir={data_dir}",
@@ -59,10 +60,11 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
         "--set", "model.d_ff=128",
         "--set", "model.max_seq_len=48",
         "--set", f"training.output_dir={ckpt_dir}",
+        "--set", f"training.archive_dir={archive_dir}",
         "--set", "training.max_tokens_per_batch=512",
         "--set", "training.grad_accum_steps=1",
-        "--set", "training.eval_every=4",
-        "--set", "training.save_every=4",
+        "--set", "training.eval_every=2",
+        "--set", "training.save_every=2",
         "--set", "training.eval_bleu_samples=2",
         "--set", "optim.warmup_steps=2",
     ]
@@ -80,6 +82,10 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
     assert res_train.exit_code == 0, res_train.stdout
     best_pt = ckpt_dir / "best.pt"
     assert best_pt.exists()
+    # Verify save_every=2 retired step_000002.pt and archived final step_000004.pt externally
+    archived_run_dir = archive_dir / ckpt_dir.name
+    assert (archived_run_dir / "step_000002.pt").exists()
+    assert (archived_run_dir / "step_000004.pt").exists()
 
     # 3. Inspect saved checkpoint
     res_inspect_ckpt = runner.invoke(app, ["inspect", "--checkpoint", str(best_pt)])
@@ -161,6 +167,7 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
             str(ckpt_dir),
             "--html", str(html_report),
             "--markdown", str(md_report),
+            "--archive-dir", str(archive_dir),
             "--beams", "1",
             "--device", "cpu",
         ],
@@ -174,3 +181,18 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
     html_text = html_report.read_text(encoding="utf-8")
     assert "Validation NLL Loss vs. Step" in html_text
     assert ckpt_dir.name in html_text
+
+    # 8. Audit corpus coverage (OOV vs. reasoning diagnostic)
+    res_cov = runner.invoke(
+        app,
+        [
+            "coverage",
+            "Rødgrød med fløde",
+            "--set", f"data.data_dir={data_dir}",
+            "--set", "model.vocab_size=320",
+            "--set", "model.max_seq_len=48",
+        ],
+    )
+    assert res_cov.exit_code == 0, res_cov.stdout
+    assert "Rødgrød" in res_cov.stdout
+    assert "Red berry pudding" in res_cov.stdout

@@ -123,3 +123,102 @@ def test_local_prepare_data_csr_cache_and_bucket_dataloader(tmp_path: Path) -> N
     assert (direct_batch.labels == item_batch.labels).all()
     assert direct_batch.ntokens == item_batch.ntokens
     assert direct_batch.src_ntokens == item_batch.src_ntokens
+
+
+def test_parquet_extra_datasets_filtering_and_corpus_coverage_index(tmp_path: Path) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from polyglot.data import CorpusCoverageIndex
+
+    # 1. Primary split directory with official val/test to verify leak stripping
+    primary_dir = tmp_path / "primary"
+    primary_dir.mkdir()
+    (primary_dir / "train.jsonl").write_text(
+        "\n".join(
+            json.dumps({"da": da, "en": en}, ensure_ascii=False)
+            for da, en in [
+                ("En af os må hen til bilen nu.", "One of us has to get to the car now."),
+                ("Vi tager toget til Aarhus i morgen.", "We take the train to Aarhus tomorrow."),
+            ]
+            * 6
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (primary_dir / "val.jsonl").write_text(
+        json.dumps(
+            {"da": "Hemmelig valideringssætning her.", "en": "Secret validation sentence here."},
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (primary_dir / "test.jsonl").write_text(
+        json.dumps(
+            {"da": "Øerne i Det Ægæiske Hav.", "en": "The islands in the Aegean Sea."},
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # 2. Extra Parquet dataset with (`danish`, `english`, `source`, `sco`) including a test leak
+    extra_pq = tmp_path / "extra.parquet"
+    tbl = pa.table(
+        {
+            "danish": [
+                "Rødgrød med fløde er en dansk klassiker!",
+                "Klassisk smørrebrød serveres til frokost.",
+                "Øerne i Det Ægæiske Hav.",  # Exact test-set leak -> must be stripped!
+                "Støjende reklame med lav score.",
+                "Uønsket juridisk tekst fra anden kilde.",
+            ],
+            "english": [
+                "Red berry pudding with cream is a Danish classic!",
+                "Classic open-faced sandwiches are served for lunch.",
+                "The islands in the Aegean Sea.",
+                "Noisy ad with low alignment score.",
+                "Unwanted legal boilerplate from excluded source.",
+            ],
+            "source": ["WikiMatrix", "wikimedia", "WikiMatrix", "WikiMatrix", "ExcludedLegal"],
+            "sco": [1.0, 0.98, 1.0, 0.4, 1.0],
+        }
+    )
+    pq.write_table(tbl, extra_pq)
+
+    cfg = PolyglotConfig(
+        model=ModelConfig(vocab_size=320, d_model=64, n_heads=4, max_seq_len=64),
+        data=DataConfig(
+            dataset_name=str(primary_dir),
+            extra_datasets=[
+                {
+                    "name": str(extra_pq),
+                    "allowed_sources": ["WikiMatrix", "wikimedia"],
+                    "min_score": 0.95,
+                }
+            ],
+            data_dir=str(tmp_path / "aug_cache"),
+            deduplicate=True,
+            min_token_frequency=1,
+        ),
+    )
+
+    artifacts = prepare_data(cfg)
+    # 2 unique primary train pairs + 2 valid non-leaking WikiMatrix/wikimedia pairs = 4 unique pairs
+    assert len(artifacts.train) == 4
+    assert len(artifacts.manifest["filter_report"]["sources"]) == 2
+
+    idx = CorpusCoverageIndex(artifacts.train, artifacts.tokenizer)
+    res_roed = idx.lookup("rødgrød", lang="da")
+    assert res_roed.count == 1
+    assert "Red berry pudding" in res_roed.examples[0][1]
+
+    # Verify the leaked test pair ("Det Ægæiske Hav") was stripped from train
+    res_leak = idx.lookup("Ægæiske", lang="da")
+    assert res_leak.count == 0
+
+    # Verify absent term returns 0 ("ABSENT")
+    res_oov = idx.lookup("koldskål", lang="da")
+    assert res_oov.count == 0
+    assert "ABSENT" in res_oov.regime

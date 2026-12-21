@@ -62,6 +62,7 @@ optim:
 
 training:
   output_dir: checkpoints/default_60m
+  archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints
   seed: 42
   device: auto
   precision: bf16

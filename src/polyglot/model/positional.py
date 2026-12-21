@@ -82,15 +82,19 @@ class RotaryEmbedding(nn.Module):
         self._build_cache(max_seq_len)
 
     def _build_cache(self, seq_len: int) -> None:
-        positions = torch.arange(seq_len, device=self.inv_freq.device, dtype=torch.float32)
-        freqs = torch.outer(positions, self.inv_freq)  # (seq_len, head_dim // 2)
-        emb = torch.cat((freqs, freqs), dim=-1)  # (seq_len, head_dim)
-        self.register_buffer(
-            "cos_cached", emb.cos()[None, None, :, :], persistent=False
-        )
-        self.register_buffer(
-            "sin_cached", emb.sin()[None, None, :, :], persistent=False
-        )
+        # Ensure dynamically grown buffers are never marked as inference-mode tensors
+        # when evaluation decoding exceeds training `max_seq_len` mid-run.
+        with torch.inference_mode(False):
+            inv_freq = self.inv_freq.clone()
+            positions = torch.arange(seq_len, device=inv_freq.device, dtype=torch.float32)
+            freqs = torch.outer(positions, inv_freq)  # (seq_len, head_dim // 2)
+            emb = torch.cat((freqs, freqs), dim=-1)  # (seq_len, head_dim)
+            self.register_buffer(
+                "cos_cached", emb.cos()[None, None, :, :], persistent=False
+            )
+            self.register_buffer(
+                "sin_cached", emb.sin()[None, None, :, :], persistent=False
+            )
         self.max_seq_len = seq_len
 
     def forward(
@@ -121,15 +125,16 @@ class SinusoidalPositionalEncoding(nn.Module):
 
     @staticmethod
     def _make_table(seq_len: int, d_model: int, device: torch.device) -> torch.Tensor:
-        position = torch.arange(seq_len, dtype=torch.float32, device=device).unsqueeze(1)
-        div_term = torch.exp(
-            torch.arange(0, d_model, 2, dtype=torch.float32, device=device)
-            * (-math.log(10_000.0) / d_model)
-        )
-        pe = torch.zeros(seq_len, d_model, dtype=torch.float32, device=device)
-        pe[:, 0::2] = torch.sin(position * div_term)
-        pe[:, 1::2] = torch.cos(position * div_term[: d_model // 2])
-        return pe.unsqueeze(0)  # (1, seq_len, d_model)
+        with torch.inference_mode(False):
+            position = torch.arange(seq_len, dtype=torch.float32, device=device).unsqueeze(1)
+            div_term = torch.exp(
+                torch.arange(0, d_model, 2, dtype=torch.float32, device=device)
+                * (-math.log(10_000.0) / d_model)
+            )
+            pe = torch.zeros(seq_len, d_model, dtype=torch.float32, device=device)
+            pe[:, 0::2] = torch.sin(position * div_term)
+            pe[:, 1::2] = torch.cos(position * div_term[: d_model // 2])
+            return pe.unsqueeze(0)  # (1, seq_len, d_model)
 
     def forward(self, x: torch.Tensor, offset: int = 0) -> torch.Tensor:
         seq_len = x.size(1)

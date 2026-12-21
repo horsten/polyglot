@@ -8,6 +8,7 @@ Subcommands:
     - `polyglot chat`      : Interactive translation REPL keeping the model resident on GPU.
     - `polyglot evaluate`  : Compute corpus SacreBLEU & chrF2++ on validation or test splits.
     - `polyglot report`    : Export side-by-side per-checkpoint canary & metric HTML/Markdown reports.
+    - `polyglot coverage`  : Audit training-set word/idiom frequency to separate OOV guessing from reasoning.
 """
 
 from __future__ import annotations
@@ -23,12 +24,20 @@ from rich.table import Table
 
 from polyglot.checkpoint import load_checkpoint
 from polyglot.config import InferenceConfig, PolyglotConfig, load_config
-from polyglot.data import load_jsonl_pairs, prepare_data
+from polyglot.data import (
+    DEFAULT_DIAGNOSTIC_TERMS,
+    CorpusCoverageIndex,
+    TokenizedCorpus,
+    extract_sentence_probe_terms,
+    load_jsonl_pairs,
+    prepare_data,
+)
 from polyglot.hardware import describe_devices, resolve_device
 from polyglot.inference import Translator, infer_target_language
 from polyglot.model import Seq2SeqTransformer
 from polyglot.optim import partition_parameters
-from polyglot.reporting import discover_run_dirs, write_comparison_reports
+from polyglot.reporting import DEFAULT_ARCHIVE_DIR, discover_run_dirs, write_comparison_reports
+from polyglot.tokenizer import PolyglotTokenizer
 from polyglot.training import Trainer, compute_corpus_metrics
 
 app = typer.Typer(
@@ -235,6 +244,12 @@ def prepare_cmd(
         "Train Subword Tokens",
         f"DA: {m['train_da_tokens']:,} ({avg_da:.1f} tok/sent) | EN: {m['train_en_tokens']:,} ({avg_en:.1f} tok/sent)",
     )
+    sources = m.get("filter_report", {}).get("sources", [])
+    if len(sources) > 1:
+        src_lines = [
+            f"{s['source']}: {s['kept']:,} kept (of {s['raw']:,})" for s in sources
+        ]
+        summary.add_row("Source Breakdown", "\n".join(src_lines))
     console.print(summary)
 
 
@@ -685,6 +700,13 @@ def report_cmd(
             help="Device for evaluating saved .pt checkpoints (defaults to 'cpu' to avoid disturbing live GPU runs).",
         ),
     ] = "cpu",
+    archive_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--archive-dir",
+            help="External directory containing archived step_XXXXXX.pt checkpoints for backfilling.",
+        ),
+    ] = DEFAULT_ARCHIVE_DIR,
 ) -> None:
     """Export side-by-side per-checkpoint canary translations & metrics to HTML and Markdown."""
     run_dirs = list(runs) if runs else discover_run_dirs(Path("checkpoints"))
@@ -707,6 +729,7 @@ def report_cmd(
         eval_saved=eval_saved,
         beams=beams,
         device=device,
+        archive_dir=archive_dir,
     )
 
     summary = Table(
@@ -745,6 +768,157 @@ def report_cmd(
         f"[bold green]✓ HTML report:[/bold green]     {html_out.resolve()}\n"
         f"[bold green]✓ Markdown report:[/bold green] {markdown_out.resolve()}"
     )
+
+
+def _load_prepared_index(cfg: PolyglotConfig) -> tuple[str, CorpusCoverageIndex]:
+    cache_dir = Path(cfg.data.data_dir) / f"v{cfg.model.vocab_size}_len{cfg.model.max_seq_len}"
+    tok_path = cache_dir / "tokenizer.json"
+    train_pt = cache_dir / "train.pt"
+    if not tok_path.exists() or not train_pt.exists():
+        console.print(
+            f"[bold red]Prepared cache not found at {cache_dir}.[/bold red] "
+            f"Run [cyan]polyglot prepare --config ...[/cyan] first."
+        )
+        raise typer.Exit(code=1)
+    tok = PolyglotTokenizer.load(tok_path)
+    corp = TokenizedCorpus.load(train_pt)
+    label = f"{Path(cfg.data.data_dir).name} ({len(corp):,} pairs)"
+    return label, CorpusCoverageIndex(corp, tok)
+
+
+@app.command("coverage")
+def coverage_cmd(
+    query: Annotated[
+        str | None,
+        typer.Argument(
+            help="Word, phrase, or full sentence to audit (omit to run the diagnostic canary vocabulary audit)."
+        ),
+    ] = None,
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Primary dataset YAML config (defaults to default_60m.yaml)."),
+    ] = Path("configs/default_60m.yaml"),
+    compare: Annotated[
+        Path | None,
+        typer.Option("--compare", help="Optional second dataset YAML config (e.g. configs/augmented_60m.yaml)."),
+    ] = None,
+    lang: Annotated[
+        str,
+        typer.Option("--lang", "-l", help="Language side to search: 'da', 'en', or 'auto'."),
+    ] = "auto",
+    substring: Annotated[
+        bool,
+        typer.Option("--substring", help="Match substrings inside compound words instead of whole words."),
+    ] = False,
+    examples: Annotated[
+        int,
+        typer.Option("--examples", "-e", help="Number of matching parallel training pairs to display."),
+    ] = 2,
+    set_overrides: Annotated[
+        list[str] | None,
+        typer.Option("--set", "-s", help="Override config values, e.g. --set data.data_dir=..."),
+    ] = None,
+) -> None:
+    """Audit training-corpus word & phrase frequencies to separate OOV guessing from reasoning."""
+    cfg_path = config if (config is not None and config.exists()) else None
+    cfg_a = load_config(cfg_path, overrides=set_overrides)
+    label_a, idx_a = _load_prepared_index(cfg_a)
+
+    idx_b: CorpusCoverageIndex | None = None
+    label_b = ""
+    if compare is not None:
+        if not compare.exists():
+            console.print(f"[bold red]Comparison config not found:[/bold red] {compare}")
+            raise typer.Exit(code=1)
+        cfg_b = load_config(compare)
+        label_b, idx_b = _load_prepared_index(cfg_b)
+    elif config == Path("configs/default_60m.yaml"):
+        aug_cfg_path = Path("configs/augmented_60m.yaml")
+        if aug_cfg_path.exists():
+            cfg_b_cand = load_config(aug_cfg_path)
+            cand_dir = (
+                Path(cfg_b_cand.data.data_dir)
+                / f"v{cfg_b_cand.model.vocab_size}_len{cfg_b_cand.model.max_seq_len}"
+            )
+            if (cand_dir / "train.pt").exists():
+                label_b, idx_b = _load_prepared_index(cfg_b_cand)
+
+    whole_word = not substring
+    probes: list[tuple[str, str, str]] = []
+    if query is None:
+        probes = list(DEFAULT_DIAGNOSTIC_TERMS)
+    else:
+        detected_target = infer_target_language(query, None)
+        query_lang = ("da" if detected_target == "en" else "en") if lang == "auto" else lang
+        if query_lang not in ("da", "en"):
+            console.print("[red]--lang must be 'da', 'en', or 'auto'.[/red]")
+            raise typer.Exit(code=1)
+        terms = extract_sentence_probe_terms(query)
+        if not terms:
+            terms = [query.strip()]
+        probes = [(query_lang, t, "") for t in terms]
+
+    table = Table(
+        title="Training Corpus Coverage Audit (OOV Guessing vs. Compositional Reasoning)",
+        border_style="cyan",
+    )
+    table.add_column("Term / Expression", style="bold")
+    table.add_column("Lang", justify="center")
+    table.add_column("BPE Subwords", style="dim")
+    table.add_column(label_a, justify="right")
+    if idx_b is not None:
+        table.add_column(label_b, justify="right")
+    table.add_column("Diagnosis")
+    if query is None:
+        table.add_column("Diagnostic Role", style="dim")
+
+    sample_blocks: list[tuple[str, str, list[tuple[str, str]]]] = []
+
+    for p_lang, p_term, p_note in probes:
+        res_a = idx_a.lookup(p_term, lang=p_lang, whole_word=whole_word, max_examples=examples)
+        res_b = (
+            idx_b.lookup(p_term, lang=p_lang, whole_word=whole_word, max_examples=examples)
+            if idx_b is not None
+            else None
+        )
+        active = res_b if res_b is not None else res_a
+        diag = active.regime
+        if active.count == 0:
+            diag_fmt = f"[bold red]{diag}[/bold red]"
+        elif active.count < 10:
+            diag_fmt = f"[yellow]{diag}[/yellow]"
+        elif active.count < 100:
+            diag_fmt = f"[cyan]{diag}[/cyan]"
+        else:
+            diag_fmt = f"[green]{diag}[/green]"
+
+        row = [
+            p_term,
+            p_lang,
+            " ".join(active.subwords),
+            f"{res_a.count:,}",
+        ]
+        if res_b is not None:
+            row.append(f"[bold]{res_b.count:,}[/bold]")
+        row.append(diag_fmt)
+        if query is None:
+            row.append(p_note)
+        table.add_row(*row)
+
+        chosen_examples = (
+            res_b.examples
+            if (res_b is not None and res_b.examples)
+            else res_a.examples
+        )
+        if examples > 0 and chosen_examples and (query is not None or active.count < 50):
+            src_label = label_b if (res_b is not None and res_b.examples) else label_a
+            sample_blocks.append((p_term, src_label, chosen_examples))
+
+    console.print(table)
+    for term_str, src_lbl, pairs_list in sample_blocks[:6]:
+        console.print(f"[bold cyan]Sample training pairs for {term_str!r}[/bold cyan] [dim]({src_lbl})[/dim]:")
+        for da_txt, en_txt in pairs_list:
+            console.print(f"  [dim]DA:[/dim] {da_txt}\n  [dim]EN:[/dim] [green]{en_txt}[/green]")
 
 
 if __name__ == "__main__":

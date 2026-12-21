@@ -58,6 +58,7 @@ def clean_parallel_pairs(
     cfg: DataConfig,
     *,
     forbidden_hashes: set[tuple[str, str]] | None = None,
+    seen: set[tuple[str, str]] | None = None,
 ) -> tuple[list[ParallelPair], dict[str, int]]:
     """Filter noisy web-crawl sentence pairs and optionally deduplicate."""
     stats = {
@@ -68,7 +69,7 @@ def clean_parallel_pairs(
         "dropped_identical": 0,
         "dropped_duplicate_or_leak": 0,
     }
-    seen: set[tuple[str, str]] = set()
+    seen_set = seen if seen is not None else set()
     cleaned: list[ParallelPair] = []
 
     for raw_da, raw_en in pairs:
@@ -101,10 +102,10 @@ def clean_parallel_pairs(
             stats["dropped_duplicate_or_leak"] += 1
             continue
         if cfg.deduplicate:
-            if key in seen:
+            if key in seen_set:
                 stats["dropped_duplicate_or_leak"] += 1
                 continue
-            seen.add(key)
+            seen_set.add(key)
 
         cleaned.append(key)
         stats["kept"] += 1
@@ -119,6 +120,10 @@ def _extract_pair_from_record(row: dict[str, Any]) -> ParallelPair | None:
             return str(tr["da"]), str(tr["en"])
     if "da" in row and "en" in row:
         return str(row["da"]), str(row["en"])
+    if "danish" in row and "english" in row:
+        return str(row["danish"]), str(row["english"])
+    if "non_english" in row and "english" in row:
+        return str(row["non_english"]), str(row["english"])
     return None
 
 
@@ -144,15 +149,18 @@ def _read_local_file(path: Path) -> list[ParallelPair]:
 
 def _load_hf_dataset_splits(
     repo_id: str,
-    config_name: str,
+    config_name: str | None = None,
 ) -> dict[str, list[ParallelPair]]:
     from datasets import load_dataset
 
-    ds_dict = load_dataset(repo_id, config_name)
+    ds_dict = (
+        load_dataset(repo_id, config_name)
+        if config_name
+        else load_dataset(repo_id)
+    )
     out: dict[str, list[ParallelPair]] = {}
     for split_name in ds_dict:
         split = ds_dict[split_name]
-        # Fast Arrow column extraction when structured as `translation` struct column
         cols = split.column_names
         pairs: list[ParallelPair] = []
         if "translation" in cols:
@@ -165,9 +173,113 @@ def _load_hf_dataset_splits(
                 for d, e in zip(split["da"], split["en"], strict=False)
                 if d and e
             ]
+        elif "danish" in cols and "english" in cols:
+            pairs = [
+                (d, e)
+                for d, e in zip(split["danish"], split["english"], strict=False)
+                if d and e
+            ]
+        elif "non_english" in cols and "english" in cols:
+            pairs = [
+                (d, e)
+                for d, e in zip(split["non_english"], split["english"], strict=False)
+                if d and e
+            ]
         canonical = "val" if split_name in ("validation", "val", "dev") else split_name
-        out[canonical] = pairs
+        if canonical in out:
+            out[canonical].extend(pairs)
+        else:
+            out[canonical] = pairs
     return out
+
+
+def _load_parquet_extra_pairs(
+    spec: dict[str, Any],
+    *,
+    seed: int = 42,
+) -> list[ParallelPair]:
+    """Stream & filter specific Parquet shards from Hugging Face Hub or local paths via PyArrow."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+    from huggingface_hub import hf_hub_download
+
+    repo_id = str(spec["name"])
+    raw_files = spec.get("data_files")
+    if isinstance(raw_files, str):
+        file_list = [raw_files]
+    elif isinstance(raw_files, list) and raw_files:
+        file_list = [str(x) for x in raw_files]
+    else:
+        file_list = ["data/train.parquet"]
+
+    allowed_sources: list[str] | None = spec.get("allowed_sources")
+    min_score: float | None = (
+        float(spec["min_score"]) if spec.get("min_score") is not None else None
+    )
+    max_pairs: int | None = (
+        int(spec["max_pairs"]) if spec.get("max_pairs") is not None else None
+    )
+    allowed_set_pa = pa.array(allowed_sources) if allowed_sources else None
+
+    pairs: list[ParallelPair] = []
+    local_repo = Path(repo_id)
+
+    for rel_file in file_list:
+        if local_repo.is_file():
+            pq_path = local_repo
+        elif local_repo.is_dir() and (local_repo / rel_file).exists():
+            pq_path = local_repo / rel_file
+        else:
+            pq_path = Path(
+                hf_hub_download(repo_id, rel_file, repo_type="dataset")
+            )
+
+        pf = pq.ParquetFile(pq_path)
+        schema_names = set(pf.schema_arrow.names)
+        if "da" in schema_names and "en" in schema_names:
+            da_col, en_col = "da", "en"
+        elif "danish" in schema_names and "english" in schema_names:
+            da_col, en_col = "danish", "english"
+        elif "non_english" in schema_names and "english" in schema_names:
+            da_col, en_col = "non_english", "english"
+        else:
+            raise ValueError(
+                f"Unsupported Parquet columns {sorted(schema_names)} in {repo_id}/{rel_file}"
+            )
+
+        read_cols = [da_col, en_col]
+        has_source = allowed_set_pa is not None and "source" in schema_names
+        score_col = "sco" if "sco" in schema_names else ("score" if "score" in schema_names else None)
+        has_score = min_score is not None and score_col is not None
+        if has_source:
+            read_cols.append("source")
+        if has_score and score_col is not None:
+            read_cols.append(score_col)
+
+        for rg_idx in range(pf.num_row_groups):
+            tbl = pf.read_row_group(rg_idx, columns=read_cols)
+            if has_source:
+                tbl = tbl.filter(pc.is_in(tbl["source"], value_set=allowed_set_pa))
+            if has_score and score_col is not None and len(tbl) > 0:
+                tbl = tbl.filter(pc.greater_equal(tbl[score_col], min_score))
+            if len(tbl) == 0:
+                continue
+            da_list = tbl[da_col].to_pylist()
+            en_list = tbl[en_col].to_pylist()
+            pairs.extend((d, e) for d, e in zip(da_list, en_list, strict=False) if d and e)
+
+    if max_pairs is not None and len(pairs) > max_pairs:
+        rng = random.Random(seed)
+        rng.shuffle(pairs)
+        pairs = pairs[:max_pairs]
+
+    return pairs
+
+
+def _merge_filter_stats(acc: dict[str, int], cur: dict[str, int]) -> None:
+    for k, v in cur.items():
+        acc[k] = acc.get(k, 0) + v
 
 
 def load_clean_splits(
@@ -176,11 +288,12 @@ def load_clean_splits(
 ) -> tuple[dict[str, list[ParallelPair]], dict[str, Any]]:
     """Load raw parallel pairs (from Hugging Face or local path), split, and clean."""
     local_path = Path(cfg.dataset_name)
-    raw_train: list[ParallelPair] = []
     raw_val: list[ParallelPair] = []
     raw_test: list[ParallelPair] = []
+    source_Specs: list[dict[str, Any]] = []
 
     if local_path.exists():
+        raw_local_train: list[ParallelPair] = []
         if local_path.is_dir():
             for split_key, candidates in (
                 ("train", ("train.jsonl", "train.tsv")),
@@ -192,29 +305,102 @@ def load_clean_splits(
                     if fpath.exists():
                         loaded = _read_local_file(fpath)
                         if split_key == "train":
-                            raw_train.extend(loaded)
+                            raw_local_train.extend(loaded)
                         elif split_key == "val":
                             raw_val.extend(loaded)
                         else:
                             raw_test.extend(loaded)
                         break
         else:
-            raw_train = _read_local_file(local_path)
+            raw_local_train = _read_local_file(local_path)
+        source_Specs.append({"label": str(local_path), "loader": lambda: raw_local_train})
     else:
-        sources = list(
+        preset_sources = list(
             DATASET_PRESETS.get(cfg.dataset_name, [(cfg.dataset_name, cfg.dataset_config)])
         )
-        for extra in cfg.extra_datasets:
-            sources.append((extra["name"], extra.get("config", "da-en")))
+        # Load primary source (#0) first so its official val/test splits are locked as held-out
+        p_repo, p_cfg = preset_sources[0]
+        p_splits = _load_hf_dataset_splits(p_repo, p_cfg)
+        raw_val.extend(p_splits.get("val", []))
+        raw_test.extend(p_splits.get("test", []))
+        primary_train = p_splits.get("train", [])
+        source_Specs.append(
+            {
+                "label": f"{p_repo} ({p_cfg})" if p_cfg else p_repo,
+                "loader": lambda rows=primary_train: rows,
+            }
+        )
+        for repo_id, sub_cfg in preset_sources[1:]:
+            source_Specs.append(
+                {
+                    "label": f"{repo_id} ({sub_cfg})" if sub_cfg else repo_id,
+                    "loader": lambda r=repo_id, c=sub_cfg: _load_hf_dataset_splits(r, c).get(
+                        "train", []
+                    ),
+                }
+            )
 
-        for idx, (repo_id, sub_cfg) in enumerate(sources):
-            splits = _load_hf_dataset_splits(repo_id, sub_cfg)
-            raw_train.extend(splits.get("train", []))
-            if idx == 0:
-                raw_val.extend(splits.get("val", []))
-                raw_test.extend(splits.get("test", []))
+    for extra in cfg.extra_datasets:
+        e_name = str(extra["name"])
+        e_cfg = extra.get("config")
+        include_val = bool(extra.get("include_val_in_train", True))
+        use_parquet = bool(
+            extra.get("data_files")
+            or extra.get("allowed_sources")
+            or extra.get("min_score") is not None
+            or Path(e_name).suffix.lower() == ".parquet"
+        )
+        if use_parquet:
+            label = e_name
+            if extra.get("data_files"):
+                n_files = (
+                    1
+                    if isinstance(extra["data_files"], str)
+                    else len(extra["data_files"])
+                )
+                label = f"{e_name} [{n_files} shard(s)]"
+            elif extra.get("allowed_sources"):
+                label = f"{e_name} [{len(extra['allowed_sources'])} sources]"
+            source_Specs.append(
+                {
+                    "label": label,
+                    "loader": lambda sp=extra: _load_parquet_extra_pairs(sp, seed=seed),
+                }
+            )
+        elif Path(e_name).exists():
+            source_Specs.append(
+                {
+                    "label": e_name,
+                    "loader": lambda p=Path(e_name): _read_local_file(p),
+                }
+            )
+        else:
+            max_p = int(extra["max_pairs"]) if extra.get("max_pairs") is not None else None
 
-    # Clean validation and test sets first so we can prevent train leakage
+            def _load_extra_hf(
+                r: str = e_name,
+                c: str | None = e_cfg,
+                inc_v: bool = include_val,
+                cap: int | None = max_p,
+            ) -> list[ParallelPair]:
+                sp = _load_hf_dataset_splits(r, c)
+                rows = list(sp.get("train", []))
+                if inc_v and "val" in sp:
+                    rows.extend(sp["val"])
+                if cap is not None and len(rows) > cap:
+                    local_rng = random.Random(seed)
+                    local_rng.shuffle(rows)
+                    rows = rows[:cap]
+                return rows
+
+            source_Specs.append(
+                {
+                    "label": f"{e_name} ({e_cfg})" if e_cfg else e_name,
+                    "loader": _load_extra_hf,
+                }
+            )
+
+    # Clean validation and test sets FIRST so every training source is scrubbed against leakage
     val_clean, val_stats = clean_parallel_pairs(raw_val, cfg)
     test_clean, test_stats = clean_parallel_pairs(raw_test, cfg)
 
@@ -224,9 +410,37 @@ def load_clean_splits(
         test_clean = test_clean[: cfg.max_test_pairs]
 
     held_out = set(val_clean) | set(test_clean)
-    train_clean, train_stats = clean_parallel_pairs(
-        raw_train, cfg, forbidden_hashes=held_out
-    )
+    seen_train: set[tuple[str, str]] = set()
+    train_clean: list[ParallelPair] = []
+    train_stats = {
+        "raw": 0,
+        "kept": 0,
+        "dropped_length": 0,
+        "dropped_ratio": 0,
+        "dropped_identical": 0,
+        "dropped_duplicate_or_leak": 0,
+    }
+    source_breakdown: list[dict[str, Any]] = []
+
+    for spec_item in source_Specs:
+        raw_chunk = spec_item["loader"]()
+        cleaned_chunk, chunk_stats = clean_parallel_pairs(
+            raw_chunk,
+            cfg,
+            forbidden_hashes=held_out,
+            seen=seen_train,
+        )
+        train_clean.extend(cleaned_chunk)
+        _merge_filter_stats(train_stats, chunk_stats)
+        source_breakdown.append(
+            {
+                "source": spec_item["label"],
+                "raw": chunk_stats["raw"],
+                "kept": chunk_stats["kept"],
+                "dropped_duplicate_or_leak": chunk_stats["dropped_duplicate_or_leak"],
+            }
+        )
+        del raw_chunk, cleaned_chunk
 
     rng = random.Random(seed)
     # If dataset had only a train split (e.g. Europarl or single local TSV), carve out val/test
@@ -249,6 +463,7 @@ def load_clean_splits(
         "train": train_stats | {"final": len(train_clean)},
         "val": val_stats | {"final": len(val_clean)},
         "test": test_stats | {"final": len(test_clean)},
+        "sources": source_breakdown,
     }
     return {"train": train_clean, "val": val_clean, "test": test_clean}, report
 

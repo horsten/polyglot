@@ -89,7 +89,7 @@ class DataConfig:
 
     dataset_name: str = "Helsinki-NLP/opus-100"
     dataset_config: str = "da-en"
-    extra_datasets: list[dict[str, str]] = field(default_factory=list)
+    extra_datasets: list[dict[str, Any]] = field(default_factory=list)
     data_dir: str = "data/opus100_da_en"
     direction: DirectionType = "both"
     max_train_pairs: int | None = None
@@ -180,6 +180,7 @@ class TrainingConfig:
     """Training loop, hardware precision, and checkpoint/evaluation schedule."""
 
     output_dir: str = "checkpoints/default_60m"
+    archive_dir: str | None = None  # Optional external disk directory for retired latest.pt files
     seed: int = 42
     device: str = "auto"
     precision: PrecisionType = "bf16"

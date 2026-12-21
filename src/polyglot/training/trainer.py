@@ -17,8 +17,10 @@ GPU Utilization Design Notes:
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -161,6 +163,69 @@ class Trainer:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.cfg.save_yaml(self.output_dir / "config.yaml")
         self.metrics_log_path = self.output_dir / "metrics.jsonl"
+
+        self.archive_run_dir: Path | None = self._resolve_archive_run_dir()
+        self._prev_latest_step: int | None = (
+            self.start_step
+            if (self.start_step > 0 and (self.output_dir / "latest.pt").exists())
+            else None
+        )
+        self._archive_pool: ThreadPoolExecutor | None = (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="ckpt-archiver")
+            if self.archive_run_dir is not None
+            else None
+        )
+
+    def _resolve_archive_run_dir(self) -> Path | None:
+        raw_arch = self.cfg.training.archive_dir
+        if not raw_arch:
+            return None
+        arch_base = Path(raw_arch)
+        # If targeting an external removable mount (/run/media/<user>/<label>/...), check mount first
+        if len(arch_base.parts) >= 5 and arch_base.parts[:3] == ("/", "run", "media"):
+            mount_root = Path(*arch_base.parts[:5])
+            if not mount_root.exists():
+                self.console.print(
+                    f"[yellow]⚠ External archive mount {mount_root} not available; skipping checkpoint archival.[/yellow]"
+                )
+                return None
+        try:
+            target_dir = arch_base / self.output_dir.name
+            target_dir.mkdir(parents=True, exist_ok=True)
+            return target_dir
+        except OSError as exc:
+            self.console.print(
+                f"[yellow]⚠ Cannot write to archive_dir {arch_base} ({exc}); skipping archival.[/yellow]"
+            )
+            return None
+
+    def _retire_previous_latest_async(self) -> None:
+        """Stage overwritten `latest.pt` on NVMe and move to external storage asynchronously."""
+        if (
+            self.archive_run_dir is None
+            or self._archive_pool is None
+            or self._prev_latest_step is None
+        ):
+            return
+        latest_path = self.output_dir / "latest.pt"
+        if not latest_path.exists():
+            return
+        retired_step = self._prev_latest_step
+        dest_path = self.archive_run_dir / f"step_{retired_step:06d}.pt"
+        if dest_path.exists():
+            return
+        staging = self.output_dir / f".retiring_step_{retired_step:06d}.pt"
+        try:
+            latest_path.replace(staging)
+        except OSError:
+            return
+
+        def _move_worker(src_p: Path, dst_p: Path) -> None:
+            tmp_dst = dst_p.with_suffix(".tmp.pt")
+            shutil.move(str(src_p), str(tmp_dst))
+            tmp_dst.replace(dst_p)
+
+        self._archive_pool.submit(_move_worker, staging, dest_path)
 
     def _warmup_compiled_kernels(self) -> None:
         """Pre-compile dynamic Transformer & 3D Batched-Muon Triton kernels before step 1.
@@ -596,8 +661,10 @@ class Trainer:
                 window_t0 = time.perf_counter()
 
             if done_step % self.cfg.training.save_every == 0 or is_last:
+                self._retire_previous_latest_async()
+                latest_path = self.output_dir / "latest.pt"
                 save_checkpoint(
-                    self.output_dir / "latest.pt",
+                    latest_path,
                     model=self.raw_model,
                     tokenizer=self.tokenizer,
                     cfg=self.cfg,
@@ -607,5 +674,15 @@ class Trainer:
                     best_val_loss=self.best_val_loss,
                     metrics=last_eval_metrics,
                 )
+                self._prev_latest_step = done_step
+                if is_last and self.archive_run_dir is not None and self._archive_pool is not None:
+                    final_dest = self.archive_run_dir / f"step_{done_step:06d}.pt"
+                    if not final_dest.exists():
+                        self._archive_pool.submit(
+                            shutil.copy2, str(latest_path), str(final_dest)
+                        )
+
+        if self._archive_pool is not None:
+            self._archive_pool.shutdown(wait=True)
 
         return last_eval_metrics
