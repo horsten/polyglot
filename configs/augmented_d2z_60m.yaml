@@ -1,0 +1,139 @@
+# Flagship Multi-Epoch Run (`configs/augmented_d2z_60m.yaml` — RTX 5090)
+#
+# Synthesizes the 7-arm factorial ablation winners across 3.14 full passes (`120,000` steps,
+# ~3.46B subword tokens) of the 11.11M-pair leak-free augmented Danish <-> English corpus:
+#   1. `polar_express(8) + normuon(beta2=0.9)` at `muon_lr=0.0175` (~360k tok/s on RTX 5090)
+#   2. `muon_weight_decay=0.025` (counter-balancing Polar Express's ~2.3x larger update Frobenius
+#      norm to hold hidden weight norms right at the `W_frob ~ 93` sweet spot)
+#   3. Linear-Decay-to-Zero right from warmup peak (`scheduler=wsd_linear`, `warmup_steps=2000`,
+#      `decay_ratio=1.0`, `min_lr_ratio=0.0` — eliminating the high-temperature plateau shelf)
+
+model:
+  vocab_size: 16384
+  d_model: 512
+  n_heads: 8
+  n_kv_heads: null
+  n_encoder_layers: 6
+  n_decoder_layers: 6
+  d_ff: 1792
+  ffn_type: swiglu
+  norm_type: rmsnorm
+  norm_eps: 1.0e-6
+  pos_encoding: rope
+  rope_theta: 10000.0
+  rope_in_cross_attention: false
+  max_seq_len: 256
+  dropout: 0.1
+  attention_dropout: 0.0
+  bias: false
+  tie_embeddings: true
+  scale_embeddings: false
+
+data:
+  dataset_name: Helsinki-NLP/opus-100
+  dataset_config: da-en
+  extra_datasets:
+    - name: oliverkinch/machine-translation-da-en
+      data_files:
+        - data/train.parquet
+      allowed_sources:
+        - WikiMatrix
+        - LinguaTools-WikiTitles
+        - wikimedia
+        - Europarl
+        - Tatoeba
+        - ELRC-1062-rigsrevisionen.dk
+        - ELRC-439-Danish_Higher_Educat
+        - ELRC-394-Danish_Higher_Educat
+        - ELRC-426-Danish_Higher_Educat
+        - ELRC-897-Denmark_Space_Instit
+        - ELRC-895-Royal_Danish_Library
+        - ELRC-890-Holstebro_Kunstmuseu
+        - ELRC-894-Gallery_Denmark
+        - ELRC-3066-wikipedia_health
+    - name: sentence-transformers/parallel-sentences-talks
+      config: en-da
+    - name: sentence-transformers/parallel-sentences-tatoeba
+      config: en-da
+    - name: sentence-transformers/parallel-sentences-global-voices
+      config: en-da
+    - name: quickmt/quickmt-train.da-en
+      data_files:
+        - data/train-00002-of-00062.parquet
+        - data/train-00008-of-00062.parquet
+        - data/train-00020-of-00062.parquet
+        - data/train-00050-of-00062.parquet
+      min_score: 1.0
+  data_dir: data/augmented_da_en
+  direction: both
+  max_train_pairs: null
+  max_val_pairs: 2000
+  max_test_pairs: 2000
+  min_chars: 2
+  max_chars: 600
+  max_length_ratio: 3.0
+  deduplicate: true
+  tokenizer_sample_pairs: 500000
+  min_token_frequency: 2
+  num_workers: 4
+
+optim:
+  muon_backend: custom
+  muon_ortho: polar_express
+  muon_lr: 0.0175
+  muon_momentum: 0.95
+  muon_nesterov: true
+  muon_ns_steps: 8
+  muon_weight_decay: 0.025
+  muon_lr_scale: spectral
+  muon_normuon: true
+  muon_beta2: 0.9
+  muon_cautious_wd: false
+  adamw_lr: 0.0006
+  adamw_betas: [0.9, 0.95]
+  adamw_eps: 1.0e-8
+  adamw_weight_decay: 0.01
+  max_grad_norm: 1.0
+  scheduler: wsd_linear
+  warmup_steps: 2000
+  decay_ratio: 1.0
+  min_lr_ratio: 0.0
+
+training:
+  output_dir: checkpoints/augmented_d2z_60m
+  archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints
+  seed: 42
+  device: "5090"
+  precision: bf16
+  compile: true
+  max_steps: 120000
+  max_tokens_per_batch: 32768
+  batch_size: null
+  grad_accum_steps: 1
+  label_smoothing: 0.1
+  log_every: 50
+  eval_every: 1000
+  save_every: 4000
+  eval_bleu_samples: 200
+  canary_prompts:
+    - to: da
+      text: "I have no choice — unfortunately, we have to leave Copenhagen tonight."
+    - to: da
+      text: "We need to get over to the station before the last train leaves."
+    - to: en
+      text: "Det kan da slet ikke passe, at du aldrig har smagt rødgrød med fløde!"
+    - to: en
+      text: "I morgen tager vi toget til Aarhus, hvis vejret ellers tillader det."
+    - to: en
+      text: "Vi spiste klassisk dansk smørrebrød til frokost nær Det Ægæiske Hav."
+    - to: da
+      text: "Have you ever tasted traditional Danish berry pudding with cream on a summer evening?"
+
+inference:
+  max_new_tokens: 192
+  num_beams: 4
+  length_penalty: 0.6
+  do_sample: false
+  temperature: 0.8
+  top_p: 0.9
+  batch_size: 32
