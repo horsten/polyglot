@@ -228,20 +228,51 @@ def detect_milestones(direction: str, src: str, hyp: str) -> list[dict[str, str]
     return badges
 
 
-def discover_run_dirs(checkpoints_root: Path = Path("checkpoints")) -> list[Path]:
-    """Auto-discover run directories containing `metrics.jsonl`."""
+_SUPERSEDED_RUN_NAMES: frozenset[str] = frozenset(
+    {
+        "polar_express_60m",
+        "polar_express_60m_cooldown",
+    }
+)
+_SCRATCH_RUN_PREFIXES: tuple[str, ...] = ("smoke_", "ablate_", ".")
+
+
+def discover_run_dirs(
+    checkpoints_root: Path = Path("checkpoints"),
+    *,
+    include_all: bool = False,
+) -> list[Path]:
+    """Auto-discover active comparison run directories containing `metrics.jsonl`.
+
+    By default (`include_all=False`), keeps `default_60m`, `augmented_60m`, and any newly
+    added runs while omitting superseded exploratory runs (`polar_express_60m*`) and temporary
+    `smoke_*` / `ablate_*` folders so reports stay focused and uncluttered.
+    """
     if not checkpoints_root.exists():
         return []
-    candidates = [
+    all_candidates = [
         p for p in checkpoints_root.iterdir() if p.is_dir() and (p / "metrics.jsonl").exists()
     ]
+    if include_all:
+        filtered = [p for p in all_candidates if not p.name.startswith(".")]
+    else:
+        filtered = [
+            p
+            for p in all_candidates
+            if p.name not in _SUPERSEDED_RUN_NAMES
+            and not p.name.startswith(_SCRATCH_RUN_PREFIXES)
+        ]
+        if not filtered:
+            filtered = [p for p in all_candidates if not p.name.startswith(".")]
 
     def _sort_key(p: Path) -> tuple[int, str]:
-        # Put baseline `default_60m` first when present for intuitive A vs. B ordering
-        priority = 0 if p.name == "default_60m" else 1
-        return (priority, p.name)
+        if p.name == "default_60m":
+            return (0, p.name)
+        if p.name == "augmented_60m":
+            return (1, p.name)
+        return (2, p.name)
 
-    return sorted(candidates, key=_sort_key)
+    return sorted(filtered, key=_sort_key)
 
 
 def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
