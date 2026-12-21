@@ -1,0 +1,137 @@
+"""Unit tests for Newton-Schulz orthogonalization, Muon, parameter routing, and LR schedules."""
+
+import copy
+
+import pytest
+import torch
+
+from polyglot.config import ModelConfig, OptimConfig
+from polyglot.model import Seq2SeqTransformer
+from polyglot.optim import (
+    HybridMuonAdamW,
+    LRSchedule,
+    partition_parameters,
+    zeropower_via_newtonschulz5,
+)
+
+
+@pytest.mark.parametrize("shape", [(64, 64), (192, 64), (64, 192)])
+def test_newton_schulz_produces_near_semi_orthogonal_matrix(shape: tuple[int, int]) -> None:
+    torch.manual_seed(7)
+    g = torch.randn(*shape)
+    ortho = zeropower_via_newtonschulz5(g, steps=5).float()
+    assert ortho.shape == shape
+
+    # Singular values of the 5-step quintic approximation should cluster around ~[0.65, 1.25]
+    singular_values = torch.linalg.svdvals(ortho)
+    assert float(singular_values.min()) > 0.55
+    assert float(singular_values.max()) < 1.35
+
+
+def test_parameter_routing_on_flagship_60m_model() -> None:
+    """Verify 100% of hidden 2D matrices go to Muon and embeddings/norms go to AdamW."""
+    cfg = ModelConfig()
+    model = Seq2SeqTransformer(cfg)
+    routing = partition_parameters(model)
+
+    assert routing.total_numel == model.count_parameters() == 60_309_504
+    # 6 enc layers * (4 attn + 3 swiglu) + 6 dec layers * (8 attn + 3 swiglu) = 42 + 66 = 108 matrices
+    assert len(routing.muon_params) == 108
+    assert routing.muon_numel == 51_904_512
+    assert routing.adamw_decay_numel == 16_384 * 512  # Shared BPE token embedding
+    assert routing.adamw_nodecay_numel == (6 * 2 + 6 * 3 + 2) * 512  # 32 RMSNorm vectors
+    assert routing.muon_percentage == pytest.approx(86.0636, rel=1e-3)
+
+
+def test_untied_embeddings_still_route_lm_head_to_adamw() -> None:
+    cfg = ModelConfig(
+        vocab_size=256,
+        d_model=64,
+        n_heads=4,
+        n_encoder_layers=1,
+        n_decoder_layers=1,
+        d_ff=128,
+        tie_embeddings=False,
+    )
+    model = Seq2SeqTransformer(cfg)
+    routing = partition_parameters(model)
+    assert all("embedding" not in n and "lm_head" not in n for n in routing.muon_names)
+    assert "lm_head.weight" in routing.adamw_decay_names
+    assert "encoder_embedding.weight" in routing.adamw_decay_names
+    assert "decoder_embedding.weight" in routing.adamw_decay_names
+
+
+def test_custom_muon_matches_pytorch_native_muon() -> None:
+    """Our pure-PyTorch educational Muon must match native `torch.optim.Muon` closely."""
+    torch.manual_seed(42)
+    cfg = ModelConfig(
+        vocab_size=128,
+        d_model=64,
+        n_heads=4,
+        n_encoder_layers=1,
+        n_decoder_layers=1,
+        d_ff=128,
+        dropout=0.0,
+    )
+    model_custom = Seq2SeqTransformer(cfg)
+    model_native = copy.deepcopy(model_custom)
+
+    opt_custom = HybridMuonAdamW(model_custom, OptimConfig(muon_backend="custom"))
+    opt_native = HybridMuonAdamW(model_native, OptimConfig(muon_backend="torch"))
+
+    src = torch.randint(1, 128, (4, 10))
+    tgt = torch.randint(1, 128, (4, 8))
+    labels = torch.randint(1, 128, (4, 8))
+
+    initial_loss = None
+    final_loss = None
+    for _ in range(4):
+        opt_custom.zero_grad()
+        out_c = model_custom(src, tgt, labels=labels)
+        assert out_c.loss is not None
+        if initial_loss is None:
+            initial_loss = out_c.loss.item()
+        out_c.loss.backward()
+        opt_custom.step()
+        final_loss = out_c.loss.item()
+
+        opt_native.zero_grad()
+        out_n = model_native(src, tgt, labels=labels)
+        assert out_n.loss is not None
+        out_n.loss.backward()
+        opt_native.step()
+
+    assert final_loss is not None and initial_loss is not None
+    assert final_loss < initial_loss
+    for (name, p_c), (_, p_n) in zip(
+        model_custom.named_parameters(), model_native.named_parameters(), strict=True
+    ):
+        torch.testing.assert_close(p_c, p_n, atol=5e-3, rtol=5e-3, msg=f"Mismatch in {name}")
+
+
+def test_optimizer_state_dict_roundtrip_and_wsd_schedule() -> None:
+    cfg = ModelConfig(
+        vocab_size=64,
+        d_model=32,
+        n_heads=4,
+        n_encoder_layers=1,
+        n_decoder_layers=1,
+        d_ff=64,
+        dropout=0.0,
+    )
+    model = Seq2SeqTransformer(cfg)
+    optim_cfg = OptimConfig(warmup_steps=10, decay_ratio=0.2, min_lr_ratio=0.1, scheduler="wsd")
+    opt = HybridMuonAdamW(model, optim_cfg)
+    sched = LRSchedule(optim_cfg, max_steps=100)
+
+    assert sched.multiplier(0) == pytest.approx(0.1)
+    assert sched.multiplier(9) == pytest.approx(1.0)
+    assert sched.multiplier(50) == pytest.approx(1.0)  # Stable plateau
+    assert sched.multiplier(100) == pytest.approx(0.1)  # Final decayed value
+
+    sched.step_optimizer(opt, 4)
+    assert opt.current_lrs()["muon"] == pytest.approx(optim_cfg.muon_lr * 0.5)
+
+    state = opt.state_dict()
+    opt2 = HybridMuonAdamW(model, optim_cfg)
+    opt2.load_state_dict(state)

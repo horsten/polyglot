@@ -1,6 +1,6 @@
 # Flagship ~60.3M bidirectional Danish <-> English Transformer tuned for RTX 5090 (32 GB)
 # Parameter breakdown:
-#   - Muon (126 internal 2D hidden weight matrices): 51,904,512 params (86.1%)
+#   - Muon (108 internal 2D hidden weight matrices): 51,904,512 params (86.1%)
 #   - AdamW (shared 16,384 BPE embedding + 32 RMSNorms): 8,404,992 params (13.9%)
 #   - Total: 60,309,504 params (~60.3M)
 
