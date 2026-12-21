@@ -707,16 +707,16 @@ def report_cmd(
             help="External directory containing archived step_XXXXXX.pt checkpoints for backfilling.",
         ),
     ] = DEFAULT_ARCHIVE_DIR,
-    all_runs: Annotated[
+    active_only: Annotated[
         bool,
         typer.Option(
-            "--all-runs",
-            help="Include superseded exploratory runs (e.g. polar_express_60m*) in auto-discovery.",
+            "--active-only",
+            help="Omit superseded exploratory runs (e.g. polar_express_60m*) from the exported bundle.",
         ),
     ] = False,
 ) -> None:
     """Export side-by-side per-checkpoint canary translations & metrics to HTML and Markdown."""
-    run_dirs = list(runs) if runs else discover_run_dirs(Path("checkpoints"), include_all=all_runs)
+    run_dirs = list(runs) if runs else discover_run_dirs(Path("checkpoints"), include_all=not active_only)
     if not run_dirs:
         console.print(
             "[bold red]No training run directories with metrics.jsonl found.[/bold red]\n"

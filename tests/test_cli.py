@@ -183,6 +183,7 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
     assert "Validation NLL Loss vs. Step" in html_text
     assert 'data-xaxis="epoch"' in html_text
     assert 'data-xaxis="log_epoch"' in html_text
+    assert 'id="run-toggle-bar"' in html_text
     assert ckpt_dir.name in html_text
 
     # 8. Audit corpus coverage (OOV vs. reasoning diagnostic)

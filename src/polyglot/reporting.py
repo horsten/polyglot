@@ -88,6 +88,7 @@ class RunSummary:
     steps_per_epoch: float | None = None
     latest_epoch: float | None = None
     max_epochs: float | None = None
+    default_visible: bool = True
     evals: dict[int, EvalRecord] = field(default_factory=dict)
     saved_checkpoints: list[SavedCheckpointResult] = field(default_factory=list)
 
@@ -240,39 +241,39 @@ _SCRATCH_RUN_PREFIXES: tuple[str, ...] = ("smoke_", "ablate_", ".")
 def discover_run_dirs(
     checkpoints_root: Path = Path("checkpoints"),
     *,
-    include_all: bool = False,
+    include_all: bool = True,
 ) -> list[Path]:
-    """Auto-discover active comparison run directories containing `metrics.jsonl`.
+    """Auto-discover comparison run directories containing `metrics.jsonl`.
 
-    By default (`include_all=False`), keeps `default_60m`, `augmented_60m`, and any newly
-    added runs while omitting superseded exploratory runs (`polar_express_60m*`) and temporary
-    `smoke_*` / `ablate_*` folders so reports stay focused and uncluttered.
+    Includes all real runs (`default_60m`, `augmented_60m`, new runs, and historical
+    `polar_express_60m*` runs—the latter marked `default_visible=False` so they start
+    toggled off in the HTML dashboard until clicked), while skipping temporary
+    `smoke_*` / `ablate_*` / `.` scratch folders.
     """
     if not checkpoints_root.exists():
         return []
     all_candidates = [
-        p for p in checkpoints_root.iterdir() if p.is_dir() and (p / "metrics.jsonl").exists()
+        p
+        for p in checkpoints_root.iterdir()
+        if p.is_dir()
+        and (p / "metrics.jsonl").exists()
+        and not p.name.startswith(_SCRATCH_RUN_PREFIXES)
     ]
-    if include_all:
-        filtered = [p for p in all_candidates if not p.name.startswith(".")]
-    else:
-        filtered = [
-            p
-            for p in all_candidates
-            if p.name not in _SUPERSEDED_RUN_NAMES
-            and not p.name.startswith(_SCRATCH_RUN_PREFIXES)
-        ]
-        if not filtered:
-            filtered = [p for p in all_candidates if not p.name.startswith(".")]
+    if not include_all:
+        filtered = [p for p in all_candidates if p.name not in _SUPERSEDED_RUN_NAMES]
+        if filtered:
+            all_candidates = filtered
 
     def _sort_key(p: Path) -> tuple[int, str]:
         if p.name == "default_60m":
             return (0, p.name)
         if p.name == "augmented_60m":
             return (1, p.name)
+        if p.name in _SUPERSEDED_RUN_NAMES:
+            return (3, p.name)
         return (2, p.name)
 
-    return sorted(filtered, key=_sort_key)
+    return sorted(all_candidates, key=_sort_key)
 
 
 def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
@@ -495,6 +496,7 @@ def _parse_single_run_logs(
         steps_per_epoch=round(steps_per_epoch, 1) if steps_per_epoch else None,
         latest_epoch=latest_epoch,
         max_epochs=max_epochs,
+        default_visible=(run_dir.name not in _SUPERSEDED_RUN_NAMES),
         evals=dict(sorted(evals_by_step.items())),
     )
     return summary, cfg, discovered_prompts
@@ -651,6 +653,10 @@ def build_comparison_bundle(
             text = item.get("text", "")
             if to_lang in ("da", "en") and text:
                 _add_pair("en->da" if to_lang == "da" else "da->en", text)
+
+    if runs and not any(r.default_visible for r in runs):
+        for r in runs:
+            r.default_visible = True
 
     prompts = [
         _classify_prompt(direction, src, idx)
@@ -911,6 +917,7 @@ def _bundle_to_json_dict(bundle: ComparisonBundle) -> dict[str, Any]:
                 "stepsPerEpoch": r.steps_per_epoch,
                 "latestEpoch": r.latest_epoch,
                 "maxEpochs": r.max_epochs,
+                "defaultVisible": r.default_visible,
                 "meanTokPerSec": r.mean_tok_per_sec,
                 "bestEvalStep": r.best_eval_step,
                 "bestValLoss": r.best_val_loss,
@@ -1229,6 +1236,33 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     .slider-bar input[type="range"] { flex: 1; accent-color: var(--accent); }
     .pt-hit { transition: fill-opacity 0.1s; cursor: crosshair; }
     .pt-hit:hover { fill-opacity: 1 !important; stroke: var(--bg); stroke-width: 1.5px; }
+    .run-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 12.5px;
+      font-weight: 550;
+      border: 1.5px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      cursor: pointer;
+      transition: opacity 0.12s, border-color 0.12s, background 0.12s;
+    }
+    .run-pill.off {
+      opacity: 0.48;
+      background: transparent;
+      border-style: dashed;
+      color: var(--muted);
+    }
+    .run-pill:hover { opacity: 1; }
+    .card-hide-btn {
+      padding: 2px 7px;
+      font-size: 11px;
+      border-radius: 5px;
+      color: var(--muted);
+    }
   </style>
 </head>
 <body>
@@ -1245,6 +1279,14 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         <button id="theme-btn" type="button">Toggle Light / Dark</button>
       </div>
     </header>
+
+    <div class="toolbar" id="run-toggle-bar" style="margin-bottom: 14px; padding: 9px 14px;">
+      <div class="btn-group" id="run-pills" style="flex: 1;"></div>
+      <div class="btn-group">
+        <button type="button" id="runs-default-btn" title="Show default_60m, augmented_60m, and new runs">Default Runs</button>
+        <button type="button" id="runs-all-btn" title="Show all runs">All Runs</button>
+      </div>
+    </div>
 
     <section class="cards-grid" id="run-cards"></section>
 
@@ -1301,6 +1343,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   <script>
     const DATA = __REPORT_JSON_PAYLOAD__;
     const RUN_COLORS = ["var(--run-0)", "var(--run-1)", "var(--run-2)", "var(--run-3)", "var(--run-4)", "var(--run-5)"];
+    DATA.runs.forEach((r, idx) => { r._idx = idx; });
+
+    function defaultVisibleNames() {
+      const pref = DATA.runs.filter(r => r.defaultVisible !== false).map(r => r.name);
+      return pref.length ? pref : DATA.runs.map(r => r.name);
+    }
 
     const state = {
       view: "timeline",
@@ -1308,8 +1356,53 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       stepFilter: "all",
       promptId: "all",
       search: "",
+      visibleRuns: new Set(defaultVisibleNames()),
       snapshotIdx: Math.max(0, (DATA.sharedSteps.length || DATA.allSteps.length) - 1),
     };
+
+    function runColor(r) {
+      return RUN_COLORS[(r._idx || 0) % RUN_COLORS.length];
+    }
+
+    function visibleRuns() {
+      return DATA.runs.filter(r => state.visibleRuns.has(r.name));
+    }
+
+    function toggleRun(name) {
+      if (state.visibleRuns.has(name)) {
+        if (state.visibleRuns.size <= 1) return; // Keep at least 1 run visible
+        state.visibleRuns.delete(name);
+      } else {
+        state.visibleRuns.add(name);
+      }
+      renderAll();
+    }
+
+    function renderRunToggles() {
+      const pillsEl = document.getElementById("run-pills");
+      pillsEl.innerHTML = `<span class="sub" style="margin-right:4px;font-weight:600;">Runs:</span>` +
+        DATA.runs.map(r => {
+          const on = state.visibleRuns.has(r.name);
+          const col = runColor(r);
+          const epTag = r.latestEpoch != null ? ` <span class="mono" style="font-size:11px;opacity:0.8;">(${fmtEpoch(r.latestEpoch)}ep)</span>` : "";
+          const dotStyle = on
+            ? `background:${col};border:1.5px solid ${col};`
+            : `background:transparent;border:1.5px solid ${col};`;
+          const pillBorder = on ? `border-color:${col};` : "";
+          return `<button type="button" class="run-pill ${on ? 'on' : 'off'}" data-rname="${esc(r.name)}" style="${pillBorder}" title="Click to toggle ${esc(r.name)}">` +
+            `<span class="run-dot" style="margin-right:0;${dotStyle}"></span>` +
+            `<span>${esc(r.name)}</span>${epTag}</button>`;
+        }).join("");
+      pillsEl.querySelectorAll("button[data-rname]").forEach(btn => {
+        btn.addEventListener("click", () => toggleRun(btn.dataset.rname));
+      });
+
+      const defNames = defaultVisibleNames();
+      const isDefault = state.visibleRuns.size === defNames.length && defNames.every(n => state.visibleRuns.has(n));
+      const isAll = state.visibleRuns.size === DATA.runs.length;
+      document.getElementById("runs-default-btn").classList.toggle("active", isDefault && !isAll);
+      document.getElementById("runs-all-btn").classList.toggle("active", isAll);
+    }
 
     function fmtEpoch(ep) {
       if (ep == null || Number.isNaN(ep)) return "—";
@@ -1334,8 +1427,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
     function renderRunCards() {
       const el = document.getElementById("run-cards");
-      el.innerHTML = DATA.runs.map((r, i) => {
-        const color = RUN_COLORS[i % RUN_COLORS.length];
+      const activeRuns = visibleRuns();
+      el.innerHTML = activeRuns.map(r => {
+        const color = runColor(r);
         const pct = Math.min(100, (100 * r.latestStep / Math.max(1, r.maxSteps))).toFixed(1);
         const bestEv = r.bestEvalStep != null ? r.evals[String(r.bestEvalStep)] : null;
         const bestEpStr = bestEv && bestEv.epoch != null ? `, ep ${fmtEpoch(bestEv.epoch)}` : "";
@@ -1352,13 +1446,19 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           const spePart = r.stepsPerEpoch ? ` (${Math.round(r.stepsPerEpoch).toLocaleString()} steps/ep)` : "";
           epLine = `<div class="mono sub" style="margin-top:2px;color:var(--accent);">Epoch ${fmtEpoch(r.latestEpoch)}${maxEpPart}${spePart}</div>`;
         }
+        const hideBtn = activeRuns.length > 1
+          ? `<button type="button" class="card-hide-btn" data-hide-run="${esc(r.name)}" title="Hide ${esc(r.name)}">Hide</button>`
+          : "";
         return `
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <div style="font-weight:700;font-size:15.5px;">
                 <span class="run-dot" style="background:${color}"></span>${esc(r.name)}
               </div>
-              <span class="mono sub">${r.latestStep.toLocaleString()} / ${r.maxSteps.toLocaleString()} (${pct}%)</span>
+              <div style="display:flex;align-items:center;gap:7px;">
+                <span class="mono sub">${r.latestStep.toLocaleString()} / ${r.maxSteps.toLocaleString()} (${pct}%)</span>
+                ${hideBtn}
+              </div>
             </div>
             <div class="mono sub" style="margin-top:4px;">${esc(r.optimizerDesc)}</div>
             ${epLine}
@@ -1381,6 +1481,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             </div>
           </div>`;
       }).join("");
+      el.querySelectorAll("button[data-hide-run]").forEach(btn => {
+        btn.addEventListener("click", () => toggleRun(btn.dataset.hideRun));
+      });
     }
 
     function renderLineChart(containerId, seriesList, yLabelFmt, opts = {}) {
@@ -1530,13 +1633,14 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       document.getElementById("bleu-chart-title").textContent =
         `Validation SacreBLEU vs. ${axisTitle} (solid: da→en, dashed: en→da)`;
 
-      const lossSeries = DATA.runs.map((r, i) => {
+      const activeRuns = visibleRuns();
+      const lossSeries = activeRuns.map(r => {
         const epSuffix = r.latestEpoch != null ? ` (${fmtEpoch(r.latestEpoch)} ep)` : "";
         const evs = Object.values(r.evals).sort((a, b) => a.step - b.step);
         return {
           label: r.name,
           legendLabel: `${r.name}${epSuffix}`,
-          color: RUN_COLORS[i % RUN_COLORS.length],
+          color: runColor(r),
           dashed: false,
           points: evs
             .filter(e => state.xAxis === "step" || e.epoch != null)
@@ -1546,8 +1650,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       renderLineChart("loss-chart", lossSeries, v => v.toFixed(2), { showEndEpoch: true });
 
       const bleuSeries = [];
-      DATA.runs.forEach((r, i) => {
-        const col = RUN_COLORS[i % RUN_COLORS.length];
+      activeRuns.forEach(r => {
+        const col = runColor(r);
         const epSuffix = r.latestEpoch != null ? ` [${fmtEpoch(r.latestEpoch)}ep]` : "";
         const evs = Object.values(r.evals)
           .sort((a, b) => a.step - b.step)
@@ -1572,9 +1676,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
     function renderSavedCheckpoints() {
       const cols = [];
-      DATA.runs.forEach((r, i) => {
+      visibleRuns().forEach(r => {
         (r.savedCheckpoints || []).forEach(sc => {
-          cols.push({ runName: r.name, color: RUN_COLORS[i % RUN_COLORS.length], sc });
+          cols.push({ runName: r.name, color: runColor(r), sc });
         });
       });
       const sec = document.getElementById("saved-section");
@@ -1582,6 +1686,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         sec.style.display = "none";
         return;
       }
+      sec.style.display = "block";
       const ths = cols.map(c => `
         <th>
           <span class="run-dot" style="background:${c.color}"></span>
@@ -1642,11 +1747,24 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     function filteredSteps() {
-      let steps = DATA.allSteps;
-      if (state.stepFilter === "shared" && DATA.sharedSteps.length) {
-        steps = DATA.sharedSteps;
+      const activeRuns = visibleRuns();
+      const stepSets = activeRuns
+        .map(r => Object.keys(r.evals).map(Number))
+        .filter(arr => arr.length > 0);
+      const unionSet = new Set(stepSets.flat());
+      const allActiveSteps = Array.from(unionSet).sort((a, b) => a - b);
+      let sharedActiveSteps = allActiveSteps;
+      if (stepSets.length >= 2) {
+        sharedActiveSteps = stepSets[0]
+          .filter(s => stepSets.every(arr => arr.includes(s)))
+          .sort((a, b) => a - b);
+      }
+
+      let steps = allActiveSteps;
+      if (state.stepFilter === "shared" && sharedActiveSteps.length) {
+        steps = sharedActiveSteps;
       } else if (state.stepFilter === "5k") {
-        steps = DATA.allSteps.filter(s => s % 5000 === 0 || s === 1000);
+        steps = allActiveSteps.filter(s => s % 5000 === 0 || s === 1000);
       }
       return steps;
     }
@@ -1657,18 +1775,19 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     function renderTimelineView() {
+      const activeRuns = visibleRuns();
       const steps = filteredSteps();
       const prompts = state.promptId === "all"
         ? DATA.prompts
         : DATA.prompts.filter(p => p.id === state.promptId);
 
       const blocks = prompts.map(p => {
-        const ths = DATA.runs.map((r, i) => `
-          <th><span class="run-dot" style="background:${RUN_COLORS[i % RUN_COLORS.length]}"></span>${esc(r.name)}</th>`).join("");
+        const ths = activeRuns.map(r => `
+          <th><span class="run-dot" style="background:${runColor(r)}"></span>${esc(r.name)}</th>`).join("");
 
         const rows = [];
         steps.forEach(step => {
-          const cells = DATA.runs.map(r => {
+          const cells = activeRuns.map(r => {
             const ev = r.evals[String(step)];
             const hyp = ev && ev.translations ? ev.translations[p.key] : "";
             const ms = ev && ev.milestones ? ev.milestones[p.key] : [];
@@ -1714,6 +1833,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     function renderSnapshotView() {
+      const activeRuns = visibleRuns();
       const steps = filteredSteps();
       const ctrl = document.getElementById("snapshot-controls");
       if (!steps.length) {
@@ -1735,21 +1855,21 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         renderSnapshotView();
       });
 
-      const ths = DATA.runs.map((r, i) => {
+      const ths = activeRuns.map(r => {
         const ev = r.evals[String(activeStep)];
         const epPart = ev && ev.epoch != null ? `ep=${fmtEpoch(ev.epoch)}, ` : "";
         const sub = ev ? ` <span class="mono">(${epPart}NLL=${ev.valLoss.toFixed(4)}, PPL=${ev.valPpl.toFixed(2)})</span>` : " (not at this step)";
-        return `<th><span class="run-dot" style="background:${RUN_COLORS[i % RUN_COLORS.length]}"></span>${esc(r.name)}${sub}</th>`;
+        return `<th><span class="run-dot" style="background:${runColor(r)}"></span>${esc(r.name)}${sub}</th>`;
       }).join("");
 
       const rows = DATA.prompts.filter(p => {
         if (!state.search) return true;
-        return matchesSearch(p.src) || DATA.runs.some(r => {
+        return matchesSearch(p.src) || activeRuns.some(r => {
           const ev = r.evals[String(activeStep)];
           return ev && matchesSearch(ev.translations[p.key]);
         });
       }).map(p => {
-        const tds = DATA.runs.map(r => {
+        const tds = activeRuns.map(r => {
           const ev = r.evals[String(activeStep)];
           const hyp = ev && ev.translations ? ev.translations[p.key] : "";
           const ms = ev && ev.milestones ? ev.milestones[p.key] : [];
@@ -1789,6 +1909,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }
     }
 
+    function renderAll() {
+      renderRunToggles();
+      renderRunCards();
+      renderCharts();
+      renderSavedCheckpoints();
+      renderPromptTabs();
+      renderMain();
+    }
+
     function init() {
       document.getElementById("gen-time").textContent = DATA.generatedAt;
       if (localStorage.getItem("polyglot_report_theme") === "light") {
@@ -1800,6 +1929,17 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           "polyglot_report_theme",
           document.documentElement.classList.contains("light") ? "light" : "dark"
         );
+      });
+
+      document.getElementById("runs-default-btn").addEventListener("click", () => {
+        state.visibleRuns = new Set(defaultVisibleNames());
+        state.snapshotIdx = 999999;
+        renderAll();
+      });
+      document.getElementById("runs-all-btn").addEventListener("click", () => {
+        state.visibleRuns = new Set(DATA.runs.map(r => r.name));
+        state.snapshotIdx = 999999;
+        renderAll();
       });
 
       document.getElementById("view-timeline").addEventListener("click", () => {
@@ -1841,11 +1981,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         renderMain();
       });
 
-      renderRunCards();
-      renderCharts();
-      renderSavedCheckpoints();
-      renderPromptTabs();
-      renderMain();
+      renderAll();
     }
 
     init();
