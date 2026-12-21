@@ -53,8 +53,9 @@ In self-attention, queries and keys belong to the same sequence, so Rotary Posit
   - The trained tokenizer JSON is embedded **directly inside every `.pt` checkpoint**, making checkpoints 100% single-file portable.
 - **Flat CSR Tensor Cache & Length-Bucketed Batching ([src/polyglot/data/collator.py](src/polyglot/data/collator.py))**:
   - Pre-tokenized corpora are stored as flat Compressed Sparse Row (`offsets: int64`, `tokens: int32`) tensors (<180 MB RAM for 1M pairs, ~50 ms load time).
-  - `LengthBucketBatchSampler` packs similar-length sentences up to `max_tokens_per_batch=16384` and rounds padded lengths to multiples of 16 so `torch.compile` hits fused FlashAttention (`F.scaled_dot_product_attention`) without dynamic-shape recompilation stalls.
-  - `resolve_device("auto")` automatically ranks multi-GPU systems by `(compute_capability, total_memory)` so training automatically targets your **RTX 5090** (`sm_120`, 32 GB).
+  - `LengthBucketBatchSampler` uses vectorized tensor sorting (`torch.randperm` + `torch.argsort`) and worker-side CSR pre-batching (`PreBatchedSeq2SeqDataset`) to pack similar-length sentences up to `max_tokens_per_batch=32768` (`grad_accum_steps=1`) while streaming asynchronously onto the GPU via a dedicated CUDA prefetch stream.
+  - `torch.compile(..., dynamic=True)` is warmed up upfront with asymmetric `(src_len != tgt_len)` dummy shapes so Dynamo never specializes `src_len == tgt_len` or stalls mid-training, while `Muon.step()` stacks equal-shape matrices into 3 batched 3D `@torch.compile` Tensor-Core GEMM groups and the training loop avoids all per-step `.item()` CPU–GPU synchronization barriers.
+  - `resolve_device("auto")` automatically ranks multi-GPU systems by `(compute_capability, total_memory)` and calls `torch.cuda.set_device` so training exclusively targets your **RTX 5090** (`sm_120`, 32 GB) without creating stray CUDA contexts on secondary GPUs.
 
 ---
 

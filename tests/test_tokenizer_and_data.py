@@ -110,5 +110,16 @@ def test_local_prepare_data_csr_cache_and_bucket_dataloader(tmp_path: Path) -> N
         assert batch.src_ids.shape[1] % 8 == 0
         assert batch.tgt_ids.shape[1] % 8 == 0
         assert batch.ntokens > 0
+        assert batch.src_ntokens == int(batch.src_mask.sum().item())
         seen_examples += batch.src_ids.shape[0]
     assert seen_examples == 72
+
+    # Direct CSR batch collation (`collate_indices`) must match item-by-item `Seq2SeqCollator`
+    sample_indices = [0, 1, 4, 7, 12]
+    direct_batch = ds.collate_indices(sample_indices, pad_id=PAD_ID, max_seq_len=64, pad_to_multiple_of=8)
+    item_batch = collator([ds[i] for i in sample_indices])
+    assert (direct_batch.src_ids == item_batch.src_ids).all()
+    assert (direct_batch.tgt_ids == item_batch.tgt_ids).all()
+    assert (direct_batch.labels == item_batch.labels).all()
+    assert direct_batch.ntokens == item_batch.ntokens
+    assert direct_batch.src_ntokens == item_batch.src_ntokens

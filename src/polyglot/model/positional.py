@@ -50,10 +50,9 @@ def apply_rotary_pos_emb(
         cos: Cosine table broadcastable to `(1, 1, seq_len, head_dim)`.
         sin: Sine table broadcastable to `(1, 1, seq_len, head_dim)`.
     """
-    orig_dtype = x.dtype
-    x_fp32 = x.float()
-    rotated = (x_fp32 * cos) + (rotate_half(x_fp32) * sin)
-    return rotated.to(orig_dtype)
+    cos_cast = cos.to(dtype=x.dtype)
+    sin_cast = sin.to(dtype=x.dtype)
+    return (x * cos_cast) + (rotate_half(x) * sin_cast)
 
 
 class RotaryEmbedding(nn.Module):

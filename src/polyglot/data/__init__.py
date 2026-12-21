@@ -3,6 +3,7 @@
 from polyglot.data.collator import (
     BidirectionalSeq2SeqDataset,
     LengthBucketBatchSampler,
+    PreBatchedSeq2SeqDataset,
     Seq2SeqBatch,
     Seq2SeqCollator,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "DATASET_PRESETS",
     "LengthBucketBatchSampler",
     "ParallelPair",
+    "PreBatchedSeq2SeqDataset",
     "PreparedDataArtifacts",
     "Seq2SeqBatch",
     "Seq2SeqCollator",

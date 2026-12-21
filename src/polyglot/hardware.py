@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import random
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any
+
+# Configure Triton & CUDA allocator defaults before compiling kernels:
+# - TRITON_DEFAULT_FP_FUSION=1 silences Triton 3.9+ deprecation warnings while keeping FP fusion
+# - expandable_segments:True prevents CUDA allocator fragmentation across dynamic batch shapes
+os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import numpy as np
 import torch
@@ -87,8 +95,9 @@ def describe_devices(selected: torch.device | None = None) -> list[dict[str, Any
 
 
 def configure_cuda_performance(device: torch.device) -> None:
-    """Enable TensorFloat-32 matmuls and cuDNN autotuning on Ampere/Ada/Blackwell GPUs."""
+    """Bind current CUDA device (avoiding stray contexts on idle GPUs) and enable TF32."""
     if device.type == "cuda":
+        torch.cuda.set_device(device)
         torch.set_float32_matmul_precision("high")
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True

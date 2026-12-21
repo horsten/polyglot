@@ -28,6 +28,15 @@ def test_newton_schulz_produces_near_semi_orthogonal_matrix(shape: tuple[int, in
     assert float(singular_values.max()) < 1.35
 
 
+def test_batched_3d_newton_schulz_matches_individual_2d() -> None:
+    """Stacked 3D `(K, M, N)` Newton-Schulz must match per-matrix 2D orthogonalization."""
+    torch.manual_seed(99)
+    g_stack = torch.randn(6, 96, 32)
+    batched_out = zeropower_via_newtonschulz5(g_stack, steps=5)
+    individual_out = torch.stack([zeropower_via_newtonschulz5(g_stack[i], steps=5) for i in range(6)])
+    torch.testing.assert_close(batched_out, individual_out, atol=1e-3, rtol=1e-3)
+
+
 def test_parameter_routing_on_flagship_60m_model() -> None:
     """Verify 100% of hidden 2D matrices go to Muon and embeddings/norms go to AdamW."""
     cfg = ModelConfig()

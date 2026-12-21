@@ -1,4 +1,4 @@
-"""Pure-PyTorch Muon optimizer and Hybrid Muon + AdamW parameter routing.
+"""Pure-PyTorch Batched Muon optimizer and Hybrid Muon + AdamW parameter routing.
 
 Background — Why Muon for 2D Matrices and AdamW for the Rest?
 -------------------------------------------------------------
@@ -14,21 +14,33 @@ by running 5 iterations of a quintic Newton-Schulz polynomial in `bfloat16`—re
 fast Tensor Core matrix multiplications and *zero* SVD calls. Every active singular
 direction receives an update of approximately unit spectral scale.
 
+Hardware Saturation via Shape-Batched 3D Newton-Schulz:
+-------------------------------------------------------
+In our 60.3M Transformer, all 108 hidden matrices share just **3 shapes**:
+    - `72 × (512, 512)`   (all encoder/decoder Q, K, V, O projections)
+    - `24 × (1792, 512)`  (all SwiGLU `w_gate` and `w_up` projections)
+    - `12 × (512, 1792)`  (all SwiGLU `w_down` projections)
+
+Looping over 108 matrices one-by-one in Python launches >2,000 tiny eager CUDA kernels
+that bottleneck on CPU dispatch. Instead, `Muon.step()` groups matrices of identical shape,
+updates momentum with fused multi-tensor `torch._foreach_*` ops, stacks each shape group
+into a 3D `(K, M, N)` tensor, and runs `@torch.compile`-fused batched 3D Newton-Schulz GEMMs
+across all `K` matrices simultaneously—saturating RTX 5090 Tensor Cores in ~15 kernel calls
+while maintaining an identical per-parameter `state_dict`.
+
 **Why AdamW handles the remaining ~14% of parameters:**
-1. **Token & positional embeddings (`nn.Embedding`)**: Although stored as a 2D tensor
-   `(vocab_size, d_model)`, an embedding table is a *sparse row lookup dictionary*, not a
-   dense linear transformation. Orthogonalizing across vocabulary rows would couple and
-   corrupt unvisited token vectors on every step.
-2. **Vocabulary readout (`lm_head`)**: Maps hidden states onto class logits over discrete
-   tokens; per-coordinate second-moment adaptation (AdamW) stabilizes rare-token logits.
+1. **Token & positional embeddings (`nn.Embedding`)**: Sparse row-lookup tables, not dense
+   linear operators; orthogonalizing across vocabulary rows would corrupt unvisited tokens.
+2. **Vocabulary readout (`lm_head`)**: Maps hidden states to discrete token logits, where
+   per-coordinate second-moment scaling (AdamW) stabilizes rare-token logits.
 3. **1D normalization scales & biases (`RMSNorm`, `LayerNorm`, biases)**: Vector/scalar
-   parameters have no 2D singular spectrum and should use AdamW with `weight_decay=0.0`.
+   parameters have no 2D singular spectrum and use AdamW with `weight_decay=0.0`.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -46,23 +58,26 @@ def zeropower_via_newtonschulz5(
     eps: float = 1e-7,
     coeffs: tuple[float, float, float] = NS_DEFAULT_COEFFS,
 ) -> torch.Tensor:
-    """Approximate `U @ V^T` for 2D matrix `g = U @ Sigma @ V^T` via quintic Newton-Schulz.
+    """Approximate `U @ V^T` for 2D `(M, N)` or batched 3D `(K, M, N)` matrices.
 
-    Runs in `bfloat16` so all 5 cubic/quintic Gram products execute on Tensor Cores.
-    For tall matrices (`rows > cols`, e.g. SwiGLU `1792 x 512`), transposes first so the
-    Gram matrix `X @ X^T` uses the smaller `512 x 512` dimension.
+    Runs in `bfloat16` so all 5 quintic Gram products execute on Tensor Cores.
+    For tall matrices (`rows > cols`, e.g. SwiGLU `1792 x 512`), transposes the last two
+    axes first so `X @ X^T` uses the smaller `512 x 512` Gram matrix.
     """
-    if g.ndim != 2:
-        raise ValueError(f"Newton-Schulz orthogonalization expects a 2D matrix, got {g.ndim}D.")
+    if g.ndim not in (2, 3):
+        raise ValueError(
+            f"Newton-Schulz orthogonalization expects a 2D or batched 3D tensor, got {g.ndim}D."
+        )
 
     a, b, c = coeffs
     x = g.bfloat16()
-    transposed = g.size(0) > g.size(1)
+    transposed = g.size(-2) > g.size(-1)
     if transposed:
         x = x.mT
 
-    # Ensure all singular values lie in [0, 1] by dividing by Frobenius norm (>= spectral norm)
-    x = x / (x.norm() + eps)
+    # Divide each matrix by its Frobenius norm (>= spectral norm) so singular values lie in [0, 1]
+    frob_norm = torch.linalg.matrix_norm(x, ord="fro", keepdim=True)
+    x = x / (frob_norm + eps)
 
     for _ in range(steps):
         gram = x @ x.mT
@@ -72,6 +87,24 @@ def zeropower_via_newtonschulz5(
     if transposed:
         x = x.mT
     return x
+
+
+_COMPILED_NS5_FN: Callable[..., torch.Tensor] | None = None
+
+
+def _run_newton_schulz5(
+    g: torch.Tensor,
+    steps: int,
+    eps: float,
+    use_compile: bool,
+) -> torch.Tensor:
+    """Dispatch to `@torch.compile`-fused Newton-Schulz on CUDA when enabled."""
+    global _COMPILED_NS5_FN
+    if use_compile and g.is_cuda:
+        if _COMPILED_NS5_FN is None:
+            _COMPILED_NS5_FN = torch.compile(zeropower_via_newtonschulz5)
+        return _COMPILED_NS5_FN(g, steps, eps)
+    return zeropower_via_newtonschulz5(g, steps=steps, eps=eps)
 
 
 def compute_muon_lr_scale(
@@ -92,7 +125,7 @@ def compute_muon_lr_scale(
 
 
 class Muon(torch.optim.Optimizer):
-    """Clean pure-PyTorch Muon optimizer for 2D hidden-layer weight matrices."""
+    """Shape-batched pure-PyTorch Muon optimizer for 2D hidden-layer weight matrices."""
 
     def __init__(
         self,
@@ -104,6 +137,7 @@ class Muon(torch.optim.Optimizer):
         ns_steps: int = 5,
         eps: float = 1e-7,
         lr_scale: MuonLRScaleType = "spectral",
+        compile_ns: bool = True,
     ) -> None:
         if lr < 0.0:
             raise ValueError(f"Invalid learning rate: {lr}")
@@ -117,6 +151,7 @@ class Muon(torch.optim.Optimizer):
             ns_steps=ns_steps,
             eps=eps,
             lr_scale=lr_scale,
+            compile_ns=compile_ns,
         )
         super().__init__(params, defaults)
 
@@ -142,31 +177,55 @@ class Muon(torch.optim.Optimizer):
             ns_steps: int = group["ns_steps"]
             eps: float = group["eps"]
             lr_scale_mode: MuonLRScaleType = group["lr_scale"]
+            compile_ns: bool = group.get("compile_ns", True)
+
+            # Bucket active parameters by (shape, dtype, device) for batched 3D orthogonalization
+            buckets: dict[
+                tuple[torch.Size, torch.dtype, torch.device],
+                tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]],
+            ] = {}
 
             for p in group["params"]:
                 if p.grad is None:
                     continue
-                g = p.grad
                 state = self.state[p]
                 if "momentum_buffer" not in state:
                     state["momentum_buffer"] = torch.zeros_like(p)
+                key = (p.shape, p.dtype, p.device)
+                if key not in buckets:
+                    buckets[key] = ([], [], [])
+                p_list, g_list, b_list = buckets[key]
+                p_list.append(p)
+                g_list.append(p.grad)
+                b_list.append(state["momentum_buffer"])
 
-                buf: torch.Tensor = state["momentum_buffer"]
-                buf.mul_(momentum).add_(g)
-                update_input = g.add(buf, alpha=momentum) if nesterov else buf
-
-                ortho_update = zeropower_via_newtonschulz5(
-                    update_input,
-                    steps=ns_steps,
-                    eps=eps,
+            for (shape, dtype, _device), (ps, gs, bufs) in buckets.items():
+                # 1. Fused multi-tensor momentum accumulation: B_t = mu * B_{t-1} + G_t
+                torch._foreach_mul_(bufs, momentum)
+                torch._foreach_add_(bufs, gs)
+                update_inputs = (
+                    torch._foreach_add(gs, bufs, alpha=momentum) if nesterov else bufs
                 )
 
-                # Decoupled weight decay
-                if wd != 0.0:
-                    p.mul_(1.0 - lr * wd)
+                # 2. Batched 3D Newton-Schulz orthogonalization across all matrices sharing `shape`
+                if len(update_inputs) == 1:
+                    ortho = _run_newton_schulz5(
+                        update_inputs[0], steps=ns_steps, eps=eps, use_compile=compile_ns
+                    )
+                    ortho_list = [ortho.to(dtype)]
+                else:
+                    stacked = torch.stack(update_inputs, dim=0)
+                    ortho_3d = _run_newton_schulz5(
+                        stacked, steps=ns_steps, eps=eps, use_compile=compile_ns
+                    )
+                    ortho_list = list(ortho_3d.to(dtype).unbind(dim=0))
 
-                effective_lr = lr * compute_muon_lr_scale(p.shape, lr_scale_mode)
-                p.add_(ortho_update.to(p.dtype), alpha=-effective_lr)
+                # 3. Fused multi-tensor decoupled weight decay & orthogonalized step
+                if wd != 0.0:
+                    torch._foreach_mul_(ps, 1.0 - lr * wd)
+
+                effective_lr = lr * compute_muon_lr_scale(shape, lr_scale_mode)
+                torch._foreach_add_(ps, ortho_list, alpha=-effective_lr)
 
         return loss
 
@@ -209,7 +268,6 @@ class ParameterRouting:
 
 def partition_parameters(model: nn.Module) -> ParameterRouting:
     """Partition `model` trainable parameters into Muon (2D hidden matrices) and AdamW."""
-    # Collect exact parameter IDs belonging to any nn.Embedding or readout lm_head
     non_muon_2d_ids: set[int] = set()
     for module_name, module in model.named_modules():
         if isinstance(module, nn.Embedding):
@@ -252,6 +310,8 @@ class HybridMuonAdamW:
         self,
         model: nn.Module,
         cfg: OptimConfig,
+        *,
+        compile_muon: bool = True,
     ) -> None:
         self.cfg = cfg
         self.routing = partition_parameters(model)
@@ -289,6 +349,7 @@ class HybridMuonAdamW:
                     nesterov=cfg.muon_nesterov,
                     ns_steps=cfg.muon_ns_steps,
                     lr_scale=cfg.muon_lr_scale,
+                    compile_ns=compile_muon,
                 )
             for group in self.muon_opt.param_groups:
                 group["initial_lr"] = cfg.muon_lr

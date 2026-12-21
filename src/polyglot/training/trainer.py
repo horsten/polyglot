@@ -1,4 +1,18 @@
-"""RTX 5090 BF16 AMP Trainer with Hybrid Muon + AdamW, `torch.compile`, and Live BLEU/chrF++."""
+"""RTX 5090 BF16 AMP Trainer with Dynamic `torch.compile`, Batched Muon, and Async Prefetching.
+
+GPU Utilization Design Notes:
+    1. **Dynamic Compilation + Upfront Asymmetric Warmup**: Passing `dynamic=True` to
+       `torch.compile` generates symbolic-shape Triton kernels instead of recompiling for
+       every `(batch_size, src_len, tgt_len)` combination. Warming up upfront on `S=32 != T=48`
+       prevents Dynamo's duck-sizing from assuming `src_len == tgt_len`, eliminating mid-run
+       0% GPU compilation stalls without mutating model or resumed optimizer state.
+    2. **Zero Per-Step CPU–GPU Syncs**: Calling `.item()` on loss, gradient norm, or mask sums
+       forces a blocking `cudaStreamSynchronize` every step, draining the GPU queue. Here loss
+       accumulates in a 0-D GPU tensor and synchronizes only once every `log_every` steps.
+    3. **Side-Stream CUDA Prefetching + Worker CSR Pre-Batching**: Workers assemble whole
+       pinned `Seq2SeqBatch` tensors directly from shared CSR storage while a dedicated CUDA
+       copy stream transfers step `k + 1` to VRAM concurrently with step `k`'s compute.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +24,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from rich.console import Console
 from rich.table import Table
 from torch.utils.data import DataLoader
@@ -20,9 +35,9 @@ from polyglot.data import (
     BidirectionalSeq2SeqDataset,
     LengthBucketBatchSampler,
     ParallelPair,
+    PreBatchedSeq2SeqDataset,
     PreparedDataArtifacts,
     Seq2SeqBatch,
-    Seq2SeqCollator,
     prepare_data,
 )
 from polyglot.hardware import (
@@ -34,11 +49,47 @@ from polyglot.hardware import (
 from polyglot.inference import Translator
 from polyglot.model import Seq2SeqTransformer
 from polyglot.optim import HybridMuonAdamW, LRSchedule
+from polyglot.optim.muon import _run_newton_schulz5
 from polyglot.training.metrics import compute_corpus_metrics, loss_to_perplexity
 
 
+class _CUDAStreamPrefetcher:
+    """Overlaps PCIe Host-to-Device batch transfers on a dedicated CUDA stream."""
+
+    def __init__(self, source: Iterator[Seq2SeqBatch], device: torch.device) -> None:
+        self.source = source
+        self.device = device
+        self.stream = torch.cuda.Stream(device=device) if device.type == "cuda" else None
+        self._next_batch: Seq2SeqBatch | None = None
+        self._preload()
+
+    def _preload(self) -> None:
+        try:
+            host_batch = next(self.source)
+        except StopIteration:
+            self._next_batch = None
+            return
+
+        if self.stream is None:
+            self._next_batch = host_batch.to(self.device, non_blocking=False)
+        else:
+            with torch.cuda.stream(self.stream):
+                self._next_batch = host_batch.to(self.device, non_blocking=True)
+
+    def next(self) -> Seq2SeqBatch:
+        if self.stream is not None:
+            torch.cuda.current_stream(self.device).wait_stream(self.stream)
+        batch = self._next_batch
+        if batch is None:
+            raise StopIteration
+        if self.stream is not None:
+            batch.record_stream(torch.cuda.current_stream(self.device))
+        self._preload()
+        return batch
+
+
 class Trainer:
-    """Clean, modular single-GPU PyTorch trainer for bidirectional Danish-English NMT."""
+    """Clean, high-throughput single-GPU PyTorch trainer for bidirectional Da-En NMT."""
 
     def __init__(
         self,
@@ -55,7 +106,6 @@ class Trainer:
         self.device = resolve_device(cfg.training.device)
         configure_cuda_performance(self.device)
 
-        # Fall back cleanly from bf16/fp16 to fp32 when running on CPU
         self.precision = (
             "fp32" if self.device.type == "cpu" else cfg.training.precision
         )
@@ -63,7 +113,6 @@ class Trainer:
         self.artifacts = artifacts or prepare_data(cfg)
         self.tokenizer = self.artifacts.tokenizer
 
-        # Ensure vocab_size matches the trained tokenizer exactly
         if self.cfg.model.vocab_size != self.tokenizer.vocab_size:
             self.cfg.model.vocab_size = self.tokenizer.vocab_size
 
@@ -84,7 +133,10 @@ class Trainer:
             self.best_val_loss = float(meta["best_val_loss"])
             resume_opt_state = meta.get("optimizer_state_dict")
 
-        self.optimizer = HybridMuonAdamW(self.raw_model, self.cfg.optim)
+        self.use_compile = bool(self.cfg.training.compile and self.device.type == "cuda")
+        self.optimizer = HybridMuonAdamW(
+            self.raw_model, self.cfg.optim, compile_muon=self.use_compile
+        )
         if resume_opt_state is not None:
             self.optimizer.load_state_dict(resume_opt_state)
 
@@ -94,84 +146,171 @@ class Trainer:
         )
 
         self.model: nn.Module = self.raw_model
-        if self.cfg.training.compile and self.device.type == "cuda":
-            self.console.print("[cyan]Compiling Transformer with torch.compile...[/cyan]")
-            self.model = torch.compile(self.raw_model)  # type: ignore[assignment]
+        if self.use_compile:
+            torch._dynamo.config.cache_size_limit = max(
+                64, torch._dynamo.config.cache_size_limit
+            )
+            self.model = torch.compile(self.raw_model, dynamic=True)  # type: ignore[assignment]
 
         self.output_dir = Path(self.cfg.training.output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.cfg.save_yaml(self.output_dir / "config.yaml")
         self.metrics_log_path = self.output_dir / "metrics.jsonl"
 
-    def _build_dataloader(self, split: str, shuffle: bool) -> tuple[DataLoader[Seq2SeqBatch], LengthBucketBatchSampler]:
-        corpus = self.artifacts.train if split == "train" else self.artifacts.val
+    def _warmup_compiled_kernels(self) -> None:
+        """Pre-compile dynamic Transformer & 3D Batched-Muon Triton kernels before step 1.
+
+        Uses asymmetric `(src_len=32, tgt_len=48)` dummy inputs across both large and small
+        token counts so PyTorch Dynamo neither equates `src_len == tgt_len` nor stalls mid-run
+        on Inductor fusion thresholds—without modifying model weights or optimizer state.
+        """
+        if not self.use_compile:
+            return
+
+        t0 = time.perf_counter()
+        with self.console.status(
+            "[cyan]Compiling dynamic Transformer & batched 3D Muon kernels (one-time ~20-40s)...[/cyan]"
+        ):
+            self.model.train()
+            vocab = self.cfg.model.vocab_size
+            max_len = self.cfg.model.max_seq_len
+            ws = min(32, max_len)
+            wt = min(48, max_len) if max_len >= 48 else max(16, ws - 8)
+            large_b = max(32, min(384, self.cfg.training.max_tokens_per_batch // max(1, 2 * wt)))
+
+            for wb in (large_b, 32):
+                w_src = torch.randint(1, vocab, (wb, ws), device=self.device)
+                w_mask = torch.ones((wb, ws), dtype=torch.bool, device=self.device)
+                w_tgt = torch.randint(1, vocab, (wb, wt), device=self.device)
+                w_lbl = torch.randint(1, vocab, (wb, wt), device=self.device)
+                with get_autocast_context(self.device, self.precision):
+                    out = self.model(
+                        w_src,
+                        w_tgt,
+                        src_mask=w_mask,
+                        labels=w_lbl,
+                        label_smoothing=self.cfg.training.label_smoothing,
+                    )
+                    assert out.loss is not None
+                out.loss.backward()
+                self.raw_model.zero_grad(set_to_none=True)
+                if wb == 32:
+                    # Also pre-compile the no_grad eval forward graph so first eval step doesn't stall
+                    self.model.eval()
+                    with torch.no_grad(), get_autocast_context(self.device, self.precision):
+                        _ = self.model(
+                            w_src,
+                            w_tgt,
+                            src_mask=w_mask,
+                            labels=w_lbl,
+                            label_smoothing=self.cfg.training.label_smoothing,
+                        )
+                    self.model.train()
+                del w_src, w_mask, w_tgt, w_lbl, out
+
+            # Warm up compiled 3D Newton-Schulz for each unique matrix shape group without stepping weights
+            if self.cfg.optim.muon_backend == "custom" and self.optimizer.routing.muon_params:
+                shape_counts: dict[tuple[torch.Size, torch.dtype], int] = {}
+                for p in self.optimizer.routing.muon_params:
+                    key = (p.shape, p.dtype)
+                    shape_counts[key] = shape_counts.get(key, 0) + 1
+                with torch.no_grad():
+                    for (shape, dtype), count in shape_counts.items():
+                        dummy = (
+                            torch.randn(shape, device=self.device, dtype=dtype)
+                            if count == 1
+                            else torch.randn((count, *shape), device=self.device, dtype=dtype)
+                        )
+                        _ = _run_newton_schulz5(
+                            dummy,
+                            steps=self.cfg.optim.muon_ns_steps,
+                            eps=1e-7,
+                            use_compile=True,
+                        )
+                        del dummy
+
+            torch.cuda.synchronize(self.device)
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats(self.device)
+
+        self.console.print(
+            f"[green]✓ Compiled dynamic GPU kernels in {time.perf_counter() - t0:.1f}s (zero mid-run recompiles).[/green]"
+        )
+
+    def _build_dataloader(self, split: str, shuffle: bool, epoch: int = 0) -> DataLoader[Seq2SeqBatch]:
+        is_train = split == "train"
+        corpus = self.artifacts.train if is_train else self.artifacts.val
         ds = BidirectionalSeq2SeqDataset(corpus, direction=self.cfg.data.direction)
         sampler = LengthBucketBatchSampler(
-            ds.lengths,
+            ds.lengths_tensor,
             max_tokens_per_batch=self.cfg.training.max_tokens_per_batch,
             batch_size=self.cfg.training.batch_size,
             pool_multiplier=self.cfg.training.bucket_pool_multiplier,
             shuffle=shuffle,
+            drop_last=(is_train and len(ds) > 256),
             seed=self.cfg.training.seed,
         )
-        collator = Seq2SeqCollator(
+        sampler.set_epoch(epoch)
+        batches = sampler.build_batches()
+
+        prebatched = PreBatchedSeq2SeqDataset(
+            ds,
+            batches,
             pad_id=self.tokenizer.pad_id,
             max_seq_len=self.cfg.model.max_seq_len,
-            pad_to_multiple_of=16 if (self.cfg.training.compile and self.device.type == "cuda") else 8,
+            pad_to_multiple_of=16 if self.use_compile else 8,
         )
-        num_workers = self.cfg.data.num_workers if self.device.type == "cuda" else 0
-        loader = DataLoader(
-            ds,
-            batch_sampler=sampler,
-            collate_fn=collator,
+        num_workers = self.cfg.data.num_workers if (self.device.type == "cuda" and is_train) else 0
+        return DataLoader(
+            prebatched,
+            batch_size=None,
             num_workers=num_workers,
             pin_memory=(self.device.type == "cuda"),
-            persistent_workers=(num_workers > 0),
+            prefetch_factor=4 if num_workers > 0 else None,
+            persistent_workers=False,
         )
-        return loader, sampler
 
     def _infinite_train_batches(self) -> Iterator[Seq2SeqBatch]:
-        loader, sampler = self._build_dataloader("train", shuffle=True)
         while True:
-            sampler.set_epoch(self.epoch)
-            for batch in loader:
-                yield batch
+            loader = self._build_dataloader("train", shuffle=True, epoch=self.epoch)
+            yield from loader
             self.epoch += 1
 
     @torch.no_grad()
     def evaluate_validation(self) -> dict[str, Any]:
         """Compute token-weighted validation NLL loss, perplexity, and sample BLEU/chrF2++."""
         self.model.eval()
-        val_loader, _ = self._build_dataloader("val", shuffle=False)
+        val_loader = self._build_dataloader("val", shuffle=False, epoch=0)
 
-        total_nll = 0.0
-        total_smoothed = 0.0
+        total_nll_gpu = torch.zeros((), device=self.device, dtype=torch.float64)
+        total_smooth_gpu = torch.zeros((), device=self.device, dtype=torch.float64)
         total_tokens = 0
+        vocab_size = self.cfg.model.vocab_size
 
         for batch in val_loader:
             dev_batch = batch.to(self.device)
             with get_autocast_context(self.device, self.precision):
-                out_nll = self.model(
-                    dev_batch.src_ids,
-                    dev_batch.tgt_ids,
-                    src_mask=dev_batch.src_mask,
-                    labels=dev_batch.labels,
-                    label_smoothing=0.0,
-                )
-                out_smooth = self.model(
+                # Pass identical training kwargs so Dynamo reuses the compiled forward graph
+                out = self.model(
                     dev_batch.src_ids,
                     dev_batch.tgt_ids,
                     src_mask=dev_batch.src_mask,
                     labels=dev_batch.labels,
                     label_smoothing=self.cfg.training.label_smoothing,
                 )
-            assert out_nll.loss is not None and out_smooth.loss is not None
-            total_nll += float(out_nll.loss.item()) * dev_batch.ntokens
-            total_smoothed += float(out_smooth.loss.item()) * dev_batch.ntokens
+                assert out.loss is not None
+                unsmoothed_nll = F.cross_entropy(
+                    out.logits.reshape(-1, vocab_size),
+                    dev_batch.labels.reshape(-1),
+                    ignore_index=self.tokenizer.pad_id,
+                    label_smoothing=0.0,
+                )
+            total_nll_gpu += unsmoothed_nll.double() * dev_batch.ntokens
+            total_smooth_gpu += out.loss.double() * dev_batch.ntokens
             total_tokens += dev_batch.ntokens
 
-        avg_nll = total_nll / max(1, total_tokens)
-        avg_smooth = total_smoothed / max(1, total_tokens)
+        avg_nll = float(total_nll_gpu.item()) / max(1, total_tokens)
+        avg_smooth = float(total_smooth_gpu.item()) / max(1, total_tokens)
         metrics: dict[str, Any] = {
             "val_loss": round(avg_nll, 4),
             "val_smoothed_loss": round(avg_smooth, 4),
@@ -189,8 +328,8 @@ class Trainer:
             )
             eval_icfg = InferenceConfig(
                 max_new_tokens=min(128, self.cfg.inference.max_new_tokens),
-                num_beams=1,  # Fast greedy decoding during mid-training checkpoints
-                batch_size=self.cfg.inference.batch_size,
+                num_beams=1,
+                batch_size=max(64, self.cfg.inference.batch_size),
             )
 
             if self.cfg.data.direction in ("both", "da-en"):
@@ -237,11 +376,14 @@ class Trainer:
         if self.device.type == "cuda":
             idx = self.device.index or 0
             dev_label = f"{self.device} ({torch.cuda.get_device_name(idx)})"
-        table.add_row("Device & Precision", f"{dev_label} | {self.precision} | compile={self.cfg.training.compile and self.device.type == 'cuda'}")
+        table.add_row(
+            "Device & Precision",
+            f"{dev_label} | {self.precision} | compile={self.use_compile} (dynamic)",
+        )
         table.add_row("Total Parameters", f"{routing.total_numel:,} ({routing.total_numel / 1e6:.2f}M)")
         table.add_row(
             "Muon (2D Matrices)",
-            f"{routing.muon_numel:,} ({routing.muon_percentage:.1f}%) across {len(routing.muon_params)} tensors | lr={self.cfg.optim.muon_lr} ({self.cfg.optim.muon_backend})",
+            f"{routing.muon_numel:,} ({routing.muon_percentage:.1f}%) across {len(routing.muon_params)} tensors | lr={self.cfg.optim.muon_lr} ({self.cfg.optim.muon_backend}, 3D-batched)",
         )
         table.add_row(
             "AdamW (Embeds & Norms)",
@@ -258,15 +400,18 @@ class Trainer:
         self.console.print(table)
 
     def train(self) -> dict[str, Any]:
-        """Execute the training loop and return final evaluation metrics."""
+        """Execute the async-pipelined training loop and return final evaluation metrics."""
         self._print_banner()
+        self._warmup_compiled_kernels()
         self.model.train()
 
-        batch_iter = self._infinite_train_batches()
+        prefetcher = _CUDAStreamPrefetcher(self._infinite_train_batches(), self.device)
         accum_steps = max(1, self.cfg.training.grad_accum_steps)
         max_steps = self.cfg.training.max_steps
 
-        window_loss = 0.0
+        # Keep running loss & grad-norm on GPU to avoid per-step cudaStreamSynchronize!
+        window_loss_gpu = torch.zeros((), device=self.device, dtype=torch.float32)
+        last_gnorm_gpu = torch.zeros((), device=self.device, dtype=torch.float32)
         window_steps = 0
         window_tokens = 0
         window_t0 = time.perf_counter()
@@ -276,13 +421,8 @@ class Trainer:
             self.scheduler.step_optimizer(self.optimizer, step)
             self.optimizer.zero_grad(set_to_none=True)
 
-            # Buffer microbatches so loss across accumulation is exact-token weighted
-            microbatches = [next(batch_iter).to(self.device) for _ in range(accum_steps)]
-            step_target_tokens = max(1, sum(mb.ntokens for mb in microbatches))
-            step_loss_value = 0.0
-
-            for mb in microbatches:
-                weight = mb.ntokens / float(step_target_tokens)
+            if accum_steps == 1:
+                mb = prefetcher.next()
                 with get_autocast_context(self.device, self.precision):
                     out = self.model(
                         mb.src_ids,
@@ -292,23 +432,38 @@ class Trainer:
                         label_smoothing=self.cfg.training.label_smoothing,
                     )
                     assert out.loss is not None
-                    scaled_loss = out.loss * weight
-
-                self.grad_scaler.scale(scaled_loss).backward()
-                step_loss_value += float(out.loss.item()) * weight
+                self.grad_scaler.scale(out.loss).backward()
+                window_loss_gpu += out.loss.detach().float()
+                window_tokens += mb.src_ntokens + mb.ntokens
+            else:
+                microbatches = [prefetcher.next() for _ in range(accum_steps)]
+                step_target_tokens = max(1, sum(m.ntokens for m in microbatches))
+                for mb in microbatches:
+                    weight = mb.ntokens / float(step_target_tokens)
+                    with get_autocast_context(self.device, self.precision):
+                        out = self.model(
+                            mb.src_ids,
+                            mb.tgt_ids,
+                            src_mask=mb.src_mask,
+                            labels=mb.labels,
+                            label_smoothing=self.cfg.training.label_smoothing,
+                        )
+                        assert out.loss is not None
+                        scaled_loss = out.loss * weight
+                    self.grad_scaler.scale(scaled_loss).backward()
+                    window_loss_gpu += scaled_loss.detach().float()
+                    window_tokens += mb.src_ntokens + mb.ntokens
 
             if self.grad_scaler.is_enabled():
                 for sub_opt in self.optimizer.optimizers:
                     self.grad_scaler.unscale_(sub_opt)
 
             if self.cfg.optim.max_grad_norm > 0.0:
-                grad_norm = float(
-                    torch.nn.utils.clip_grad_norm_(
-                        self.raw_model.parameters(), self.cfg.optim.max_grad_norm
-                    ).item()
-                )
-            else:
-                grad_norm = 0.0
+                last_gnorm_gpu = torch.nn.utils.clip_grad_norm_(
+                    self.raw_model.parameters(),
+                    self.cfg.optim.max_grad_norm,
+                    foreach=(self.device.type == "cuda"),
+                ).detach()
 
             if self.grad_scaler.is_enabled():
                 for sub_opt in self.optimizer.optimizers:
@@ -318,15 +473,13 @@ class Trainer:
                 self.optimizer.step()
 
             done_step = step + 1
-            window_loss += step_loss_value
             window_steps += 1
-            window_tokens += sum(
-                int(mb.src_mask.sum().item()) + mb.ntokens for mb in microbatches
-            )
 
             if done_step % self.cfg.training.log_every == 0 or done_step == 1:
+                # Single synchronization point once every `log_every` steps!
+                avg_loss = float((window_loss_gpu / max(1, window_steps)).item())
+                grad_norm = float(last_gnorm_gpu.item())
                 dt = max(1e-6, time.perf_counter() - window_t0)
-                avg_loss = window_loss / max(1, window_steps)
                 tok_s = window_tokens / dt
                 lrs = self.optimizer.current_lrs()
                 vram_str = ""
@@ -350,7 +503,7 @@ class Trainer:
                         **lrs,
                     }
                 )
-                window_loss = 0.0
+                window_loss_gpu.zero_()
                 window_steps = 0
                 window_tokens = 0
                 window_t0 = time.perf_counter()

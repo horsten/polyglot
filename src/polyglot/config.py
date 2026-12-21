@@ -156,10 +156,10 @@ class TrainingConfig:
     precision: PrecisionType = "bf16"
     compile: bool = True
     max_steps: int = 50_000
-    max_tokens_per_batch: int = 16_384
+    max_tokens_per_batch: int = 32_768
     batch_size: int | None = None  # If set, uses fixed sentence count instead of token budget
     bucket_pool_multiplier: int = 32  # Number of batches pooled together for length sorting
-    grad_accum_steps: int = 2
+    grad_accum_steps: int = 1
     label_smoothing: float = 0.1
     log_every: int = 50
     eval_every: int = 1_000
