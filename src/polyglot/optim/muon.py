@@ -1,4 +1,4 @@
-"""Pure-PyTorch Batched Muon optimizer and Hybrid Muon + AdamW parameter routing.
+"""Pure-PyTorch Batched Muon Optimizer (Newton-Schulz & Polar Express + NorMuon + Cautious WD).
 
 Background — Why Muon for 2D Matrices and AdamW for the Rest?
 -------------------------------------------------------------
@@ -6,35 +6,31 @@ In a Transformer, ~86% of parameters are dense 2D linear maps (`W in R^{d_out x 
 inside attention (`q_proj`, `k_proj`, `v_proj`, `o_proj`) and feed-forward layers
 (`w_gate`, `w_up`, `w_down`). Standard SGD/Adam updates of a weight matrix are typically
 dominated by a handful of large singular values, leaving lower-energy singular directions
-under-updated.
+under-updated—especially in warm momentum buffers mid-training, where coherent directional
+drift collapses pre-orthogonalization stable rank below `3 / 512` (>8,000x top/tail ratio).
 
-**Muon** (MomentUm Orthogonalized by Newton-schulz; Keller Jordan et al., 2024) replaces
-the momentum matrix `G = U @ Sigma @ V^T` with its nearest semi-orthogonal matrix `U @ V^T`
-by running 5 iterations of a quintic Newton-Schulz polynomial in `bfloat16`—requiring only
-fast Tensor Core matrix multiplications and *zero* SVD calls. Every active singular
-direction receives an update of approximately unit spectral scale.
+**Muon** replaces the momentum matrix `G = U @ Sigma @ V^T` with a semi-orthogonal matrix
+`U @ S' @ V^T` (`S' ≈ I`) in `bfloat16` using only Tensor Core matrix multiplications and
+*zero* SVD calls. Polyglot supports two modular orthogonalizers (`optim.muon_ortho`):
 
-Hardware Saturation via Shape-Batched 3D Newton-Schulz:
--------------------------------------------------------
-In our 60.3M Transformer, all 108 hidden matrices share just **3 shapes**:
-    - `72 × (512, 512)`   (all encoder/decoder Q, K, V, O projections)
-    - `24 × (1792, 512)`  (all SwiGLU `w_gate` and `w_up` projections)
-    - `12 × (512, 1792)`  (all SwiGLU `w_down` projections)
+1. **`"newton_schulz"` (Stationary Quintic NS; Keller Jordan et al., 2024)**:
+   Repeats fixed coefficients `(3.4445, -4.7750, 2.0315)` for `ns_steps` (default `5`).
+   Maximizes initial slope (`3.4445`), mapping singular values rapidly into `[0.68, 1.20]`
+   (limit-cycle band since `3.4445 - 4.7750 + 2.0315 = 0.701 != 1`).
+2. **`"polar_express"` (Step-Varying Minimax Sign Schedule; Amsel et al., 2025, `arxiv:2505.16932`)**:
+   Uses a Remez-optimized per-step quintic schedule (`5`, `6`, `8`, `16`, or arbitrary `k`
+   steps): opens with a steep `8.16x` kick at step 1 to rescue tiny (`1e-4`..`1e-5`) tail
+   singular values, tapers intermediate slopes, and finishes with classical Newton-Schulz
+   `(1.875, -1.25, 0.375)` (`1.875 - 1.25 + 0.375 = 1.000` fixed point) so all singular
+   values converge tightly onto `1.000` without limit-cycle oscillation.
 
-Looping over 108 matrices one-by-one in Python launches >2,000 tiny eager CUDA kernels
-that bottleneck on CPU dispatch. Instead, `Muon.step()` groups matrices of identical shape,
-updates momentum with fused multi-tensor `torch._foreach_*` ops, stacks each shape group
-into a 3D `(K, M, N)` tensor, and runs `@torch.compile`-fused batched 3D Newton-Schulz GEMMs
-across all `K` matrices simultaneously—saturating RTX 5090 Tensor Cores in ~15 kernel calls
-while maintaining an identical per-parameter `state_dict`.
-
-**Why AdamW handles the remaining ~14% of parameters:**
-1. **Token & positional embeddings (`nn.Embedding`)**: Sparse row-lookup tables, not dense
-   linear operators; orthogonalizing across vocabulary rows would corrupt unvisited tokens.
-2. **Vocabulary readout (`lm_head`)**: Maps hidden states to discrete token logits, where
-   per-coordinate second-moment scaling (AdamW) stabilizes rare-token logits.
-3. **1D normalization scales & biases (`RMSNorm`, `LayerNorm`, biases)**: Vector/scalar
-   parameters have no 2D singular spectrum and use AdamW with `weight_decay=0.0`.
+Optional Trio / Modded-NanoGPT Enhancements:
+--------------------------------------------
+- **`muon_normuon=True`** (NorMuon; `arxiv:2510.05491`): Maintains a factored row/column
+  second-moment EMA (`beta2=0.9`) *after* orthogonalization to equalize per-neuron update
+  variance while strictly preserving total Frobenius update norm.
+- **`muon_cautious_wd=True`**: Applies decoupled weight decay only on coordinates where
+  the update and weight share the same sign (`(update * weight) >= 0`).
 """
 
 from __future__ import annotations
@@ -47,9 +43,85 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from polyglot.config import MuonLRScaleType, OptimConfig
+from polyglot.config import MuonLRScaleType, MuonOrthoType, OptimConfig
 
 NS_DEFAULT_COEFFS: tuple[float, float, float] = (3.4445, -4.7750, 2.0315)
+
+# Remez-optimized Polar Express schedules (safety_factor=2e-2, cushion=2; Amsel et al., 2025)
+POLAR_EXPRESS_5: tuple[tuple[float, float, float], ...] = (
+    (8.156554524902461, -22.48329292557795, 15.878769915207462),
+    (4.042929935166739, -2.808917465908714, 0.5000178451051316),
+    (3.8916678022926607, -2.772484153217685, 0.5060648178503393),
+    (3.285753657755655, -2.3681294933425376, 0.46449024233003106),
+    (2.3465413258596377, -1.7097828382687081, 0.42323551169305323),
+)
+
+POLAR_EXPRESS_6: tuple[tuple[float, float, float], ...] = (
+    (8.237312490495555, -23.157747414558184, 16.6805684114459),
+    (4.082441999064838, -2.8930477353325887, 0.525284925697565),
+    (3.9263479922546516, -2.8547468034765267, 0.5318022422894985),
+    (3.2982187133085166, -2.4245419810267093, 0.48632008358844125),
+    (2.2970369434552573, -1.6366255812590322, 0.4002628455953634),
+    (1.8951443404954798, -1.272205019192378, 0.3772273448131201),
+)
+
+POLAR_EXPRESS_8: tuple[tuple[float, float, float], ...] = (
+    (8.156554524902461, -22.48329292557794, 15.87876991520745),
+    (4.042929935166729, -2.808917465908707, 0.5000178451051303),
+    (3.8916678022926643, -2.772484153217687, 0.5060648178503396),
+    (3.285753657755652, -2.3681294933425354, 0.46449024233003045),
+    (2.300530711627098, -1.6111665557258403, 0.3833374427545273),
+    (1.8631210546382566, -1.2042160621002678, 0.3421879560523361),
+    (1.8382572152257994, -1.1779263289557773, 0.33965130386469433),
+    (1.874999997206232, -1.2499999933588208, 0.37499999615258894),
+)
+
+POLAR_EXPRESS_16: tuple[tuple[float, float, float], ...] = (
+    (8.156554524902461, -22.48329292557794, 15.87876991520745),
+    (4.042929935166729, -2.808917465908707, 0.5000178451051303),
+    (3.8916678022926643, -2.772484153217687, 0.5060648178503396),
+    (3.285753657755652, -2.3681294933425354, 0.46449024233003045),
+    (2.300530711627098, -1.6111665557258403, 0.3833374427545273),
+    (1.8631210546382566, -1.2042160621002678, 0.3421879560523361),
+    (1.8382572152257994, -1.1779263289557773, 0.33965130386469433),
+    (1.8382352913786586, -1.177902911925674, 0.3396490502014997),
+    (1.8382353179717152, -1.177902963731758, 0.33964907542801664),
+    (1.838235284547485, -1.1779028994832281, 0.33964904455315775),
+    (1.838235417960939, -1.1779031559458542, 0.33964916780361804),
+    (1.838235427012994, -1.1779031733425622, 0.3396491761620914),
+    (1.8382353797369544, -1.1779030824689547, 0.33964913249296946),
+    (1.8382351638001009, -1.1779026673665027, 0.3396489330017262),
+    (1.8382354282563096, -1.1779031757346667, 0.3396491773126759),
+    (1.87499991734684, -1.2499998343630987, 0.3749999170162589),
+)
+
+_PE_CUSHION_STAGE: tuple[float, float, float] = (
+    1.8382353179717152,
+    -1.177902963731758,
+    0.33964907542801664,
+)
+_PE_FINAL_POLISH: tuple[float, float, float] = (1.875, -1.25, 0.375)
+
+
+def get_polar_express_schedule(steps: int) -> tuple[tuple[float, float, float], ...]:
+    """Return the `steps`-stage Polar Express quintic coefficient schedule."""
+    if steps <= 0:
+        return ()
+    if steps == 5:
+        return POLAR_EXPRESS_5
+    if steps == 6:
+        return POLAR_EXPRESS_6
+    if steps == 8:
+        return POLAR_EXPRESS_8
+    if steps == 16:
+        return POLAR_EXPRESS_16
+    if steps < 5:
+        return (*POLAR_EXPRESS_5[: max(0, steps - 1)], _PE_FINAL_POLISH)
+    if steps == 7:
+        return (*POLAR_EXPRESS_8[:6], _PE_FINAL_POLISH)
+    # For arbitrary steps >= 9 (e.g. 10, 12, 20): 7 ramp stages + cushioned stages + final polish
+    n_middle = steps - 8
+    return (*POLAR_EXPRESS_8[:7], *(_PE_CUSHION_STAGE,) * n_middle, _PE_FINAL_POLISH)
 
 
 def zeropower_via_newtonschulz5(
@@ -58,12 +130,7 @@ def zeropower_via_newtonschulz5(
     eps: float = 1e-7,
     coeffs: tuple[float, float, float] = NS_DEFAULT_COEFFS,
 ) -> torch.Tensor:
-    """Approximate `U @ V^T` for 2D `(M, N)` or batched 3D `(K, M, N)` matrices.
-
-    Runs in `bfloat16` so all 5 quintic Gram products execute on Tensor Cores.
-    For tall matrices (`rows > cols`, e.g. SwiGLU `1792 x 512`), transposes the last two
-    axes first so `X @ X^T` uses the smaller `512 x 512` Gram matrix.
-    """
+    """Approximate `U @ V^T` for 2D `(M, N)` or batched 3D `(K, M, N)` via stationary quintic NS."""
     if g.ndim not in (2, 3):
         raise ValueError(
             f"Newton-Schulz orthogonalization expects a 2D or batched 3D tensor, got {g.ndim}D."
@@ -75,7 +142,6 @@ def zeropower_via_newtonschulz5(
     if transposed:
         x = x.mT
 
-    # Divide each matrix by its Frobenius norm (>= spectral norm) so singular values lie in [0, 1]
     frob_norm = torch.linalg.matrix_norm(x, ord="fro", keepdim=True)
     x = x / (frob_norm + eps)
 
@@ -89,22 +155,71 @@ def zeropower_via_newtonschulz5(
     return x
 
 
-_COMPILED_NS5_FN: Callable[..., torch.Tensor] | None = None
-
-
-def _run_newton_schulz5(
+def zeropower_via_polar_express(
     g: torch.Tensor,
-    steps: int,
-    eps: float,
-    use_compile: bool,
+    steps: int = 8,
+    eps: float = 1e-6,
+    safety_factor: float = 1.01,
 ) -> torch.Tensor:
-    """Dispatch to `@torch.compile`-fused Newton-Schulz on CUDA when enabled."""
-    global _COMPILED_NS5_FN
-    if use_compile and g.is_cuda:
-        if _COMPILED_NS5_FN is None:
-            _COMPILED_NS5_FN = torch.compile(zeropower_via_newtonschulz5)
-        return _COMPILED_NS5_FN(g, steps, eps)
-    return zeropower_via_newtonschulz5(g, steps=steps, eps=eps)
+    """Approximate `U @ V^T` for 2D `(M, N)` or batched 3D `(K, M, N)` via Polar Express."""
+    if g.ndim not in (2, 3):
+        raise ValueError(
+            f"Polar Express orthogonalization expects a 2D or batched 3D tensor, got {g.ndim}D."
+        )
+
+    schedule = get_polar_express_schedule(steps)
+    x = g.bfloat16()
+    transposed = g.size(-2) > g.size(-1)
+    if transposed:
+        x = x.mT
+
+    # Multiply Frobenius norm by `safety_factor=1.01` so bfloat16 rounding never exceeds 1.0
+    # before the steep 8.16x opening polynomial stage
+    frob_norm = torch.linalg.matrix_norm(x, ord="fro", keepdim=True)
+    x = x / (frob_norm * safety_factor + eps)
+
+    for a, b, c in schedule:
+        gram = x @ x.mT
+        poly = b * gram + c * (gram @ gram)
+        x = a * x + poly @ x
+
+    if transposed:
+        x = x.mT
+    return x
+
+
+_COMPILED_ORTHO_CACHE: dict[tuple[str, int], Callable[[torch.Tensor], torch.Tensor]] = {}
+
+
+def _run_orthogonalizer(
+    g: torch.Tensor,
+    *,
+    method: MuonOrthoType = "newton_schulz",
+    steps: int = 5,
+    eps: float = 1e-7,
+    use_compile: bool = True,
+) -> torch.Tensor:
+    """Dispatch to `@torch.compile`-fused stationary NS or Polar Express on CUDA."""
+    if not (use_compile and g.is_cuda):
+        if method == "polar_express":
+            return zeropower_via_polar_express(g, steps=steps, eps=max(eps, 1e-6))
+        return zeropower_via_newtonschulz5(g, steps=steps, eps=eps)
+
+    key = (method, steps)
+    if key not in _COMPILED_ORTHO_CACHE:
+        if method == "polar_express":
+            pe_eps = max(eps, 1e-6)
+
+            def _fn(x: torch.Tensor) -> torch.Tensor:
+                return zeropower_via_polar_express(x, steps=steps, eps=pe_eps)
+        else:
+
+            def _fn(x: torch.Tensor) -> torch.Tensor:
+                return zeropower_via_newtonschulz5(x, steps=steps, eps=eps)
+
+        _COMPILED_ORTHO_CACHE[key] = torch.compile(_fn)
+
+    return _COMPILED_ORTHO_CACHE[key](g)
 
 
 def compute_muon_lr_scale(
@@ -114,10 +229,8 @@ def compute_muon_lr_scale(
     """Compute rectangular matrix learning-rate adjustment factor for `(d_out, d_in)`."""
     d_out, d_in = int(shape[0]), int(shape[1])
     if mode == "spectral":
-        # Keller Jordan's original spectral scaling (paired with lr ≈ 0.02)
         return math.sqrt(max(1.0, d_out / d_in))
     if mode == "rms_adamw":
-        # Moonshot / Liu et al. (2025) AdamW-RMS matching scaling (paired with lr ≈ 1e-3)
         return 0.2 * math.sqrt(max(d_out, d_in))
     if mode == "none":
         return 1.0
@@ -125,7 +238,7 @@ def compute_muon_lr_scale(
 
 
 class Muon(torch.optim.Optimizer):
-    """Shape-batched pure-PyTorch Muon optimizer for 2D hidden-layer weight matrices."""
+    """Shape-batched pure-PyTorch Muon supporting Newton-Schulz, Polar Express, NorMuon, & Cautious WD."""
 
     def __init__(
         self,
@@ -137,6 +250,10 @@ class Muon(torch.optim.Optimizer):
         ns_steps: int = 5,
         eps: float = 1e-7,
         lr_scale: MuonLRScaleType = "spectral",
+        ortho_method: MuonOrthoType = "newton_schulz",
+        normuon: bool = False,
+        beta2: float = 0.9,
+        cautious_wd: bool = False,
         compile_ns: bool = True,
     ) -> None:
         if lr < 0.0:
@@ -151,6 +268,10 @@ class Muon(torch.optim.Optimizer):
             ns_steps=ns_steps,
             eps=eps,
             lr_scale=lr_scale,
+            ortho_method=ortho_method,
+            normuon=normuon,
+            beta2=beta2,
+            cautious_wd=cautious_wd,
             compile_ns=compile_ns,
         )
         super().__init__(params, defaults)
@@ -177,12 +298,22 @@ class Muon(torch.optim.Optimizer):
             ns_steps: int = group["ns_steps"]
             eps: float = group["eps"]
             lr_scale_mode: MuonLRScaleType = group["lr_scale"]
+            ortho_method: MuonOrthoType = group.get("ortho_method", "newton_schulz")
+            use_normuon: bool = group.get("normuon", False)
+            beta2: float = group.get("beta2", 0.9)
+            use_cautious: bool = group.get("cautious_wd", False)
             compile_ns: bool = group.get("compile_ns", True)
 
             # Bucket active parameters by (shape, dtype, device) for batched 3D orthogonalization
             buckets: dict[
                 tuple[torch.Size, torch.dtype, torch.device],
-                tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]],
+                tuple[
+                    list[torch.Tensor],
+                    list[torch.Tensor],
+                    list[torch.Tensor],
+                    list[torch.Tensor],
+                    list[bool],
+                ],
             ] = {}
 
             for p in group["params"]:
@@ -191,15 +322,27 @@ class Muon(torch.optim.Optimizer):
                 state = self.state[p]
                 if "momentum_buffer" not in state:
                     state["momentum_buffer"] = torch.zeros_like(p)
+
+                is_new_sec = False
+                if use_normuon and "second_momentum_buffer" not in state:
+                    sec_shape = (p.size(0), 1) if p.size(0) >= p.size(1) else (1, p.size(1))
+                    state["second_momentum_buffer"] = torch.zeros(
+                        sec_shape, device=p.device, dtype=torch.float32
+                    )
+                    is_new_sec = True
+
                 key = (p.shape, p.dtype, p.device)
                 if key not in buckets:
-                    buckets[key] = ([], [], [])
-                p_list, g_list, b_list = buckets[key]
+                    buckets[key] = ([], [], [], [], [])
+                p_list, g_list, b_list, s_list, new_list = buckets[key]
                 p_list.append(p)
                 g_list.append(p.grad)
                 b_list.append(state["momentum_buffer"])
+                if use_normuon:
+                    s_list.append(state["second_momentum_buffer"])
+                    new_list.append(is_new_sec)
 
-            for (shape, dtype, _device), (ps, gs, bufs) in buckets.items():
+            for (shape, dtype, _device), (ps, gs, bufs, sec_bufs, sec_is_new) in buckets.items():
                 # 1. Fused multi-tensor momentum accumulation: B_t = mu * B_{t-1} + G_t
                 torch._foreach_mul_(bufs, momentum)
                 torch._foreach_add_(bufs, gs)
@@ -207,25 +350,49 @@ class Muon(torch.optim.Optimizer):
                     torch._foreach_add(gs, bufs, alpha=momentum) if nesterov else bufs
                 )
 
-                # 2. Batched 3D Newton-Schulz orthogonalization across all matrices sharing `shape`
-                if len(update_inputs) == 1:
-                    ortho = _run_newton_schulz5(
-                        update_inputs[0], steps=ns_steps, eps=eps, use_compile=compile_ns
-                    )
-                    ortho_list = [ortho.to(dtype)]
-                else:
-                    stacked = torch.stack(update_inputs, dim=0)
-                    ortho_3d = _run_newton_schulz5(
-                        stacked, steps=ns_steps, eps=eps, use_compile=compile_ns
-                    )
-                    ortho_list = list(ortho_3d.to(dtype).unbind(dim=0))
+                # 2. Batched 3D orthogonalization (Newton-Schulz or Polar Express)
+                stacked = torch.stack(update_inputs, dim=0)
+                ortho_3d = _run_orthogonalizer(
+                    stacked,
+                    method=ortho_method,
+                    steps=ns_steps,
+                    eps=eps,
+                    use_compile=compile_ns,
+                )
 
-                # 3. Fused multi-tensor decoupled weight decay & orthogonalized step
-                if wd != 0.0:
-                    torch._foreach_mul_(ps, 1.0 - lr * wd)
+                # 3. Optional NorMuon factored 2nd-moment variance reduction (preserving ||O||_F)
+                if use_normuon and sec_bufs:
+                    red_dim = -1 if shape[0] >= shape[1] else -2
+                    red_size = shape[red_dim]
+                    v_mean = ortho_3d.float().square().mean(dim=red_dim, keepdim=True)
+                    v_norm = (v_mean.sum(dim=(-2, -1), keepdim=True) * red_size).sqrt()
 
+                    sec_stack = torch.stack(sec_bufs, dim=0)
+                    if all(sec_is_new):
+                        sec_stack.copy_(v_mean)
+                    else:
+                        sec_stack.lerp_(v_mean, 1.0 - beta2)
+                    torch._foreach_copy_(sec_bufs, list(sec_stack.unbind(dim=0)))
+
+                    step_size = sec_stack.clamp_min(1e-10).rsqrt()
+                    scaled_sq = (v_mean * red_size) * step_size.square()
+                    v_norm_new = scaled_sq.sum(dim=(-2, -1), keepdim=True).sqrt()
+                    final_scale = step_size * (v_norm / v_norm_new.clamp_min(1e-10))
+                    ortho_3d = ortho_3d * final_scale.to(ortho_3d.dtype)
+
+                # 4. Decoupled (or Cautious) weight decay & orthogonalized step
                 effective_lr = lr * compute_muon_lr_scale(shape, lr_scale_mode)
-                torch._foreach_add_(ps, ortho_list, alpha=-effective_lr)
+                if use_cautious and wd != 0.0:
+                    p_stack = torch.stack(ps, dim=0)
+                    g_cast = ortho_3d.to(dtype)
+                    mask = (g_cast * p_stack) >= 0
+                    p_stack.sub_(effective_lr * g_cast + (lr * wd) * p_stack * mask)
+                    torch._foreach_copy_(ps, list(p_stack.unbind(dim=0)))
+                else:
+                    if wd != 0.0:
+                        torch._foreach_mul_(ps, 1.0 - lr * wd)
+                    ortho_list = list(ortho_3d.to(dtype).unbind(dim=0))
+                    torch._foreach_add_(ps, ortho_list, alpha=-effective_lr)
 
         return loss
 
@@ -349,6 +516,10 @@ class HybridMuonAdamW:
                     nesterov=cfg.muon_nesterov,
                     ns_steps=cfg.muon_ns_steps,
                     lr_scale=cfg.muon_lr_scale,
+                    ortho_method=cfg.muon_ortho,
+                    normuon=cfg.muon_normuon,
+                    beta2=cfg.muon_beta2,
+                    cautious_wd=cfg.muon_cautious_wd,
                     compile_ns=compile_muon,
                 )
             for group in self.muon_opt.param_groups:

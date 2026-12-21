@@ -20,6 +20,7 @@ NormType = Literal["rmsnorm", "layernorm"]
 PosEncodingType = Literal["rope", "sinusoidal", "learned"]
 DirectionType = Literal["both", "da-en", "en-da"]
 MuonBackendType = Literal["custom", "torch"]
+MuonOrthoType = Literal["newton_schulz", "polar_express"]
 MuonLRScaleType = Literal["spectral", "rms_adamw", "none"]
 SchedulerType = Literal["wsd", "cosine", "constant"]
 PrecisionType = Literal["bf16", "fp16", "fp32"]
@@ -117,12 +118,16 @@ class OptimConfig:
     """
 
     muon_backend: MuonBackendType = "custom"
+    muon_ortho: MuonOrthoType = "newton_schulz"
     muon_lr: float = 0.02
     muon_momentum: float = 0.95
     muon_nesterov: bool = True
     muon_ns_steps: int = 5
     muon_weight_decay: float = 0.01
     muon_lr_scale: MuonLRScaleType = "spectral"
+    muon_normuon: bool = False
+    muon_beta2: float = 0.9
+    muon_cautious_wd: bool = False
 
     adamw_lr: float = 6e-4
     adamw_betas: tuple[float, float] = (0.9, 0.95)
@@ -140,6 +145,8 @@ class OptimConfig:
             self.adamw_betas = (float(self.adamw_betas[0]), float(self.adamw_betas[1]))
         if self.muon_backend not in ("custom", "torch"):
             raise ValueError(f"Unsupported muon_backend: {self.muon_backend!r}")
+        if self.muon_ortho not in ("newton_schulz", "polar_express"):
+            raise ValueError(f"Unsupported muon_ortho: {self.muon_ortho!r}")
         if self.muon_lr_scale not in ("spectral", "rms_adamw", "none"):
             raise ValueError(f"Unsupported muon_lr_scale: {self.muon_lr_scale!r}")
         if self.scheduler not in ("wsd", "cosine", "constant"):

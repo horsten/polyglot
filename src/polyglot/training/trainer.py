@@ -49,7 +49,7 @@ from polyglot.hardware import (
 from polyglot.inference import Translator
 from polyglot.model import Seq2SeqTransformer
 from polyglot.optim import HybridMuonAdamW, LRSchedule
-from polyglot.optim.muon import _run_newton_schulz5
+from polyglot.optim.muon import _run_orthogonalizer
 from polyglot.training.metrics import compute_corpus_metrics, loss_to_perplexity
 
 
@@ -212,7 +212,7 @@ class Trainer:
             self.model.train()
             del w_src, w_mask, w_tgt, w_lbl, out
 
-            # Warm up compiled 3D Newton-Schulz for each unique matrix shape group without stepping weights
+            # Warm up compiled 3D orthogonalizer for each unique matrix shape group without stepping weights
             if self.cfg.optim.muon_backend == "custom" and self.optimizer.routing.muon_params:
                 shape_counts: dict[tuple[torch.Size, torch.dtype], int] = {}
                 for p in self.optimizer.routing.muon_params:
@@ -220,13 +220,10 @@ class Trainer:
                     shape_counts[key] = shape_counts.get(key, 0) + 1
                 with torch.no_grad():
                     for (shape, dtype), count in shape_counts.items():
-                        dummy = (
-                            torch.randn(shape, device=self.device, dtype=dtype)
-                            if count == 1
-                            else torch.randn((count, *shape), device=self.device, dtype=dtype)
-                        )
-                        _ = _run_newton_schulz5(
+                        dummy = torch.randn((count, *shape), device=self.device, dtype=dtype)
+                        _ = _run_orthogonalizer(
                             dummy,
+                            method=self.cfg.optim.muon_ortho,
                             steps=self.cfg.optim.muon_ns_steps,
                             eps=1e-7,
                             use_compile=True,
@@ -412,9 +409,17 @@ class Trainer:
             f"{dev_label} | {self.precision} | compile={self.use_compile} (dynamic)",
         )
         table.add_row("Total Parameters", f"{routing.total_numel:,} ({routing.total_numel / 1e6:.2f}M)")
+        muon_tags = [
+            self.cfg.optim.muon_ortho if self.cfg.optim.muon_backend == "custom" else "torch.optim.Muon",
+            f"ns={self.cfg.optim.muon_ns_steps}",
+        ]
+        if self.cfg.optim.muon_normuon:
+            muon_tags.append(f"normuon(b2={self.cfg.optim.muon_beta2})")
+        if self.cfg.optim.muon_cautious_wd:
+            muon_tags.append("cautious_wd")
         table.add_row(
             "Muon (2D Matrices)",
-            f"{routing.muon_numel:,} ({routing.muon_percentage:.1f}%) across {len(routing.muon_params)} tensors | lr={self.cfg.optim.muon_lr} ({self.cfg.optim.muon_backend}, 3D-batched)",
+            f"{routing.muon_numel:,} ({routing.muon_percentage:.1f}%) across {len(routing.muon_params)} tensors | lr={self.cfg.optim.muon_lr} ({', '.join(muon_tags)})",
         )
         table.add_row(
             "AdamW (Embeds & Norms)",

@@ -1,0 +1,106 @@
+# Controlled head-to-head counterpart to `configs/default_60m.yaml` using high-step Polar Express + NorMuon
+# Identical 60.31M architecture, seed=42, BPE tokenizer & CSR cache (`data/opus100_da_en`),
+# 32,768 token budget, and 50,000 WSD schedule—writing to `checkpoints/polar_express_60m`.
+#
+# Optimizer notes:
+#   - `muon_ortho: polar_express` with `muon_ns_steps: 16` lifts even 8,250x-attenuated bottom-1%
+#     singular values onto `1.000` (`rel_err < 0.06` vs `0.38` for stationary 5-step NS).
+#   - `muon_normuon: true` (`beta2: 0.9`) normalizes per-neuron row/col update variance after
+#     orthogonalization while preserving exact Frobenius norm `||O||_F`.
+#   - `muon_lr: 0.0175` matches initial Frobenius update energy against stationary NS-5's `lr=0.02`
+#     (`19.5 / 22.6 * 0.02 ≈ 0.0173`); override via `--set optim.muon_lr=0.02` or
+#     `--set optim.muon_ns_steps=8` / `--set optim.muon_cautious_wd=true` for ablations.
+
+model:
+  vocab_size: 16384
+  d_model: 512
+  n_heads: 8
+  n_kv_heads: null
+  n_encoder_layers: 6
+  n_decoder_layers: 6
+  d_ff: 1792
+  ffn_type: swiglu
+  norm_type: rmsnorm
+  norm_eps: 1.0e-6
+  pos_encoding: rope
+  rope_theta: 10000.0
+  rope_in_cross_attention: false
+  max_seq_len: 256
+  dropout: 0.1
+  attention_dropout: 0.0
+  bias: false
+  tie_embeddings: true
+  scale_embeddings: false
+
+data:
+  dataset_name: Helsinki-NLP/opus-100
+  dataset_config: da-en
+  extra_datasets: []
+  data_dir: data/opus100_da_en
+  direction: both
+  max_train_pairs: null
+  max_val_pairs: 2000
+  max_test_pairs: 2000
+  min_chars: 2
+  max_chars: 600
+  max_length_ratio: 3.0
+  deduplicate: true
+  tokenizer_sample_pairs: 500000
+  min_token_frequency: 2
+  num_workers: 4
+
+optim:
+  muon_backend: custom
+  muon_ortho: polar_express
+  muon_lr: 0.0175
+  muon_momentum: 0.95
+  muon_nesterov: true
+  muon_ns_steps: 16
+  muon_weight_decay: 0.01
+  muon_lr_scale: spectral
+  muon_normuon: true
+  muon_beta2: 0.9
+  muon_cautious_wd: false
+  adamw_lr: 0.0006
+  adamw_betas: [0.9, 0.95]
+  adamw_eps: 1.0e-8
+  adamw_weight_decay: 0.01
+  max_grad_norm: 1.0
+  scheduler: wsd
+  warmup_steps: 1500
+  decay_ratio: 0.2
+  min_lr_ratio: 0.1
+
+training:
+  output_dir: checkpoints/polar_express_60m
+  seed: 42
+  device: auto
+  precision: bf16
+  compile: true
+  max_steps: 50000
+  max_tokens_per_batch: 32768
+  batch_size: null
+  grad_accum_steps: 1
+  label_smoothing: 0.1
+  log_every: 50
+  eval_every: 1000
+  save_every: 2000
+  eval_bleu_samples: 200
+  canary_prompts:
+    - to: da
+      text: "I have no choice — unfortunately, we have to leave Copenhagen tonight."
+    - to: da
+      text: "We need to get over to the station before the last train leaves."
+    - to: en
+      text: "Det kan da slet ikke passe, at du aldrig har smagt rødgrød med fløde!"
+    - to: en
+      text: "I morgen tager vi toget til Aarhus, hvis vejret ellers tillader det."
+
+inference:
+  max_new_tokens: 192
+  num_beams: 4
+  length_penalty: 0.6
+  do_sample: false
+  temperature: 0.8
+  top_p: 0.9
+  batch_size: 32

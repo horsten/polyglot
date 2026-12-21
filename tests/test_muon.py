@@ -12,6 +12,7 @@ from polyglot.optim import (
     LRSchedule,
     partition_parameters,
     zeropower_via_newtonschulz5,
+    zeropower_via_polar_express,
 )
 
 
@@ -144,3 +145,66 @@ def test_optimizer_state_dict_roundtrip_and_wsd_schedule() -> None:
     state = opt.state_dict()
     opt2 = HybridMuonAdamW(model, optim_cfg)
     opt2.load_state_dict(state)
+
+
+@pytest.mark.parametrize("steps", [8, 12, 16])
+@pytest.mark.parametrize("shape", [(64, 64), (192, 64), (4, 64, 192)])
+def test_polar_express_converges_singular_values_tightly_to_one(
+    steps: int, shape: tuple[int, ...]
+) -> None:
+    torch.manual_seed(17)
+    g = torch.randn(*shape)
+    ortho = zeropower_via_polar_express(g, steps=steps).float()
+    assert ortho.shape == shape
+    sv = torch.linalg.svdvals(ortho)
+    # Top 90% of singular values converge tightly around 1.00 within 8 steps;
+    # by 12+ steps even extreme square-matrix Marchenko-Pastur min singular values exceed 0.96
+    p10_idx = int(0.90 * (sv.size(-1) - 1))
+    assert float(sv[..., p10_idx].min()) > 0.98
+    assert float(sv.max()) < 1.03
+    if steps >= 12:
+        assert float(sv.min()) > 0.96
+
+
+def test_polar_express_normuon_and_cautious_wd_step_and_state_roundtrip() -> None:
+    torch.manual_seed(23)
+    cfg = ModelConfig(
+        vocab_size=64,
+        d_model=32,
+        n_heads=4,
+        n_encoder_layers=1,
+        n_decoder_layers=1,
+        d_ff=64,
+        dropout=0.0,
+    )
+    model = Seq2SeqTransformer(cfg)
+    optim_cfg = OptimConfig(
+        muon_ortho="polar_express",
+        muon_ns_steps=8,
+        muon_lr=0.0175,
+        muon_normuon=True,
+        muon_beta2=0.9,
+        muon_cautious_wd=True,
+    )
+    opt = HybridMuonAdamW(model, optim_cfg, compile_muon=False)
+
+    src = torch.randint(1, 64, (4, 8))
+    tgt = torch.randint(1, 64, (4, 8))
+    labels = torch.randint(1, 64, (4, 8))
+
+    loss0 = None
+    loss_last = None
+    for _ in range(5):
+        opt.zero_grad()
+        out = model(src, tgt, labels=labels)
+        assert out.loss is not None
+        if loss0 is None:
+            loss0 = out.loss.item()
+        out.loss.backward()
+        opt.step()
+        loss_last = out.loss.item()
+
+    assert loss0 is not None and loss_last is not None and loss_last < loss0
+    saved = opt.state_dict()
+    opt_reloaded = HybridMuonAdamW(model, optim_cfg, compile_muon=False)
+    opt_reloaded.load_state_dict(saved)

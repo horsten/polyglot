@@ -5,8 +5,10 @@ from polyglot.optim.muon import (
     Muon,
     ParameterRouting,
     compute_muon_lr_scale,
+    get_polar_express_schedule,
     partition_parameters,
     zeropower_via_newtonschulz5,
+    zeropower_via_polar_express,
 )
 from polyglot.optim.scheduler import LRSchedule
 
@@ -16,6 +18,8 @@ __all__ = [
     "Muon",
     "ParameterRouting",
     "compute_muon_lr_scale",
+    "get_polar_express_schedule",
     "partition_parameters",
     "zeropower_via_newtonschulz5",
+    "zeropower_via_polar_express",
 ]

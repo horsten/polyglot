@@ -158,12 +158,20 @@ def inspect_cmd(
     opt_table.add_column("Share", justify="right")
     opt_table.add_column("Hyperparameters")
 
+    muon_desc = (
+        f"lr={cfg.optim.muon_lr}, mom={cfg.optim.muon_momentum}, wd={cfg.optim.muon_weight_decay}, "
+        f"{cfg.optim.muon_ortho}({cfg.optim.muon_ns_steps})"
+    )
+    if cfg.optim.muon_normuon:
+        muon_desc += f", normuon(b2={cfg.optim.muon_beta2})"
+    if cfg.optim.muon_cautious_wd:
+        muon_desc += ", cautious_wd"
     opt_table.add_row(
         "[bold magenta]Muon[/bold magenta] (2D Hidden Matrices)",
         str(len(routing.muon_params)),
         f"{routing.muon_numel:,}",
         f"{routing.muon_percentage:.1f}%",
-        f"lr={cfg.optim.muon_lr}, mom={cfg.optim.muon_momentum}, wd={cfg.optim.muon_weight_decay}, ns={cfg.optim.muon_ns_steps} ({cfg.optim.muon_backend})",
+        muon_desc,
     )
     opt_table.add_row(
         "[bold cyan]AdamW[/bold cyan] (Embeddings / Readout)",
@@ -470,7 +478,11 @@ def chat_cmd(
 def evaluate_cmd(
     checkpoint: Annotated[
         Path | None,
-        typer.Option("--checkpoint", "-k", help="Path to trained .pt checkpoint."),
+        typer.Option("--checkpoint", "-k", help="Path to primary trained .pt checkpoint."),
+    ] = None,
+    compare: Annotated[
+        Path | None,
+        typer.Option("--compare", help="Optional second .pt checkpoint for head-to-head comparison."),
     ] = None,
     split: Annotated[
         str,
@@ -493,24 +505,28 @@ def evaluate_cmd(
         typer.Option("--device", help="Evaluation device ('auto', '5090', 'cuda:0', 'cpu')."),
     ] = "auto",
 ) -> None:
-    """Evaluate a checkpoint on validation/test splits using SacreBLEU and chrF2++."""
+    """Evaluate one (or `--compare` two) checkpoints on SacreBLEU, chrF2++, and canary prompts."""
     if split not in ("val", "test"):
         console.print("[red]--split must be either 'val' or 'test'.[/red]")
         raise typer.Exit(code=1)
 
     ckpt_path = _resolve_checkpoint_path(checkpoint)
+    if compare is not None and not compare.exists():
+        console.print(f"[bold red]Comparison checkpoint not found:[/bold red] {compare}")
+        raise typer.Exit(code=1)
+
     resolved_dev = resolve_device(device)
-    model, tokenizer, cfg, meta = load_checkpoint(ckpt_path, device=resolved_dev)
+    model_a, tok_a, cfg_a, meta_a = load_checkpoint(ckpt_path, device=resolved_dev)
 
     if data_dir is not None:
-        cfg.data.data_dir = str(data_dir)
+        cfg_a.data.data_dir = str(data_dir)
 
-    cache_dir = Path(cfg.data.data_dir) / f"v{cfg.model.vocab_size}_len{cfg.model.max_seq_len}"
+    cache_dir = Path(cfg_a.data.data_dir) / f"v{cfg_a.model.vocab_size}_len{cfg_a.model.max_seq_len}"
     pairs_file = cache_dir / f"{split}_pairs.jsonl"
     if pairs_file.exists():
         pairs = load_jsonl_pairs(pairs_file)
     else:
-        artifacts = prepare_data(cfg)
+        artifacts = prepare_data(cfg_a)
         pairs = artifacts.val_pairs if split == "val" else artifacts.test_pairs
 
     if max_samples is not None:
@@ -520,60 +536,116 @@ def evaluate_cmd(
         raise typer.Exit(code=1)
 
     icfg = InferenceConfig(
-        max_new_tokens=cfg.inference.max_new_tokens,
-        num_beams=beams if beams is not None else cfg.inference.num_beams,
-        length_penalty=cfg.inference.length_penalty,
-        batch_size=cfg.inference.batch_size,
+        max_new_tokens=cfg_a.inference.max_new_tokens,
+        num_beams=beams if beams is not None else cfg_a.inference.num_beams,
+        length_penalty=cfg_a.inference.length_penalty,
+        batch_size=cfg_a.inference.batch_size,
     )
-    precision = "fp32" if resolved_dev.type == "cpu" else cfg.training.precision
-    translator = Translator(model, tokenizer, device=resolved_dev, precision=precision)
+    precision = "fp32" if resolved_dev.type == "cpu" else cfg_a.training.precision
+    trans_a = Translator(model_a, tok_a, device=resolved_dev, precision=precision)
 
-    score_table = Table(
-        title=f"Evaluation on {split.upper()} ({len(pairs):,} pairs | step={meta['step']:,} | beams={icfg.num_beams})",
-        border_style="green",
+    if compare is None:
+        score_table = Table(
+            title=f"Evaluation on {split.upper()} ({len(pairs):,} pairs | step={meta_a['step']:,} | beams={icfg.num_beams})",
+            border_style="green",
+        )
+        score_table.add_column("Direction", style="bold")
+        score_table.add_column("SacreBLEU", justify="right")
+        score_table.add_column("chrF2++", justify="right")
+        score_table.add_column("Speed (tok/s)", justify="right")
+
+        examples: list[tuple[str, str, str, str]] = []
+
+        if cfg_a.data.direction in ("both", "da-en"):
+            da_srcs = [p[0] for p in pairs]
+            en_refs = [p[1] for p in pairs]
+            res_en = trans_a.translate_batch(da_srcs, target_lang="en", cfg=icfg)
+            m_en = compute_corpus_metrics(res_en.translations, en_refs)
+            score_table.add_row(
+                "Danish -> English (da->en)",
+                f"{m_en['bleu']:.2f}",
+                f"{m_en['chrf2pp']:.2f}",
+                f"{res_en.tokens_per_sec:,.1f}",
+            )
+            for s, r, h in zip(da_srcs[:2], en_refs[:2], res_en.translations[:2], strict=True):
+                examples.append(("da->en", s, r, h))
+
+        if cfg_a.data.direction in ("both", "en-da"):
+            en_srcs = [p[1] for p in pairs]
+            da_refs = [p[0] for p in pairs]
+            res_da = trans_a.translate_batch(en_srcs, target_lang="da", cfg=icfg)
+            m_da = compute_corpus_metrics(res_da.translations, da_refs)
+            score_table.add_row(
+                "English -> Danish (en->da)",
+                f"{m_da['bleu']:.2f}",
+                f"{m_da['chrf2pp']:.2f}",
+                f"{res_da.tokens_per_sec:,.1f}",
+            )
+            for s, r, h in zip(en_srcs[:2], da_refs[:2], res_da.translations[:2], strict=True):
+                examples.append(("en->da", s, r, h))
+
+        console.print(score_table)
+        for direction_tag, src_s, ref_s, hyp_s in examples:
+            console.print(
+                f"[cyan][{direction_tag}][/cyan] [dim]SRC:[/dim] {src_s}\n"
+                f"         [dim]REF:[/dim] {ref_s}\n"
+                f"         [dim]HYP:[/dim] [yellow]{hyp_s}[/yellow]"
+            )
+        return
+
+    # Head-to-head comparison mode (`--compare`)
+    model_b, tok_b, cfg_b, meta_b = load_checkpoint(compare, device=resolved_dev)
+    trans_b = Translator(model_b, tok_b, device=resolved_dev, precision=precision)
+    label_a = f"A: {ckpt_path.parent.name}/{ckpt_path.name} (s={meta_a['step']:,})"
+    label_b = f"B: {compare.parent.name}/{compare.name} (s={meta_b['step']:,})"
+
+    cmp_table = Table(
+        title=f"Head-to-Head Evaluation on {split.upper()} ({len(pairs):,} pairs | beams={icfg.num_beams})",
+        border_style="magenta",
     )
-    score_table.add_column("Direction", style="bold")
-    score_table.add_column("SacreBLEU", justify="right")
-    score_table.add_column("chrF2++", justify="right")
-    score_table.add_column("Speed (tok/s)", justify="right")
+    cmp_table.add_column("Direction & Metric", style="bold")
+    cmp_table.add_column(label_a, justify="right")
+    cmp_table.add_column(label_b, justify="right")
+    cmp_table.add_column("Delta (B - A)", justify="right")
 
-    examples: list[tuple[str, str, str, str]] = []
+    da_srcs = [p[0] for p in pairs]
+    en_refs = [p[1] for p in pairs]
+    for dir_title, srcs, refs, tgt_lang in (
+        ("da->en", da_srcs, en_refs, "en"),
+        ("en->da", en_refs, da_srcs, "da"),
+    ):
+        hyps_a = trans_a.translate_batch(srcs, target_lang=tgt_lang, cfg=icfg).translations  # type: ignore[arg-type]
+        hyps_b = trans_b.translate_batch(srcs, target_lang=tgt_lang, cfg=icfg).translations  # type: ignore[arg-type]
+        ma = compute_corpus_metrics(hyps_a, refs)
+        mb = compute_corpus_metrics(hyps_b, refs)
+        for mkey, mlabel in (("bleu", "SacreBLEU"), ("chrf2pp", "chrF2++")):
+            diff = mb[mkey] - ma[mkey]
+            color = "green" if diff > 0.05 else ("red" if diff < -0.05 else "dim")
+            cmp_table.add_row(
+                f"{dir_title} {mlabel}",
+                f"{ma[mkey]:.2f}",
+                f"{mb[mkey]:.2f}",
+                f"[{color}]{diff:+.2f}[/{color}]",
+            )
+    console.print(cmp_table)
 
-    if cfg.data.direction in ("both", "da-en"):
-        da_srcs = [p[0] for p in pairs]
-        en_refs = [p[1] for p in pairs]
-        res_en = translator.translate_batch(da_srcs, target_lang="en", cfg=icfg)
-        m_en = compute_corpus_metrics(res_en.translations, en_refs)
-        score_table.add_row(
-            "Danish -> English (da->en)",
-            f"{m_en['bleu']:.2f}",
-            f"{m_en['chrf2pp']:.2f}",
-            f"{res_en.tokens_per_sec:,.1f}",
-        )
-        for s, r, h in zip(da_srcs[:2], en_refs[:2], res_en.translations[:2], strict=True):
-            examples.append(("da->en", s, r, h))
+    # Side-by-side translations on val/test pair 0 + curated canary prompts
+    canary_items: list[tuple[str, str]] = []
+    if pairs:
+        canary_items.append(("da", pairs[0][1]))
+        canary_items.append(("en", pairs[0][0]))
+    for item in cfg_a.training.canary_prompts or cfg_b.training.canary_prompts:
+        if item.get("to") in ("da", "en") and item.get("text"):
+            canary_items.append((item["to"], item["text"]))
 
-    if cfg.data.direction in ("both", "en-da"):
-        en_srcs = [p[1] for p in pairs]
-        da_refs = [p[0] for p in pairs]
-        res_da = translator.translate_batch(en_srcs, target_lang="da", cfg=icfg)
-        m_da = compute_corpus_metrics(res_da.translations, da_refs)
-        score_table.add_row(
-            "English -> Danish (en->da)",
-            f"{m_da['bleu']:.2f}",
-            f"{m_da['chrf2pp']:.2f}",
-            f"{res_da.tokens_per_sec:,.1f}",
-        )
-        for s, r, h in zip(en_srcs[:2], da_refs[:2], res_da.translations[:2], strict=True):
-            examples.append(("en->da", s, r, h))
-
-    console.print(score_table)
-
-    for direction_tag, src_s, ref_s, hyp_s in examples:
+    for tgt_lang, prompt_text in canary_items:
+        dir_str = "en->da" if tgt_lang == "da" else "da->en"
+        ha = trans_a.translate_batch([prompt_text], target_lang=tgt_lang, cfg=icfg).translations[0]  # type: ignore[arg-type]
+        hb = trans_b.translate_batch([prompt_text], target_lang=tgt_lang, cfg=icfg).translations[0]  # type: ignore[arg-type]
         console.print(
-            f"[cyan][{direction_tag}][/cyan] [dim]SRC:[/dim] {src_s}\n"
-            f"         [dim]REF:[/dim] {ref_s}\n"
-            f"         [dim]HYP:[/dim] [yellow]{hyp_s}[/yellow]"
+            f"[cyan][{dir_str}][/cyan] [dim]SRC:[/dim] {prompt_text}\n"
+            f"         [dim]A  :[/dim] [yellow]{ha}[/yellow]\n"
+            f"         [dim]B  :[/dim] [bold green]{hb}[/bold green]"
         )
 
 

@@ -17,6 +17,11 @@ def test_cli_inspect_default_60m_and_overrides() -> None:
     assert "Muon" in res.stdout
     assert "AdamW" in res.stdout
 
+    res_pe = runner.invoke(app, ["inspect", "--config", "configs/polar_express_60m.yaml"])
+    assert res_pe.exit_code == 0, res_pe.stdout
+    assert "polar_express(16)" in res_pe.stdout
+    assert "normuon" in res_pe.stdout
+
     res_override = runner.invoke(
         app,
         ["inspect", "--set", "model.ffn_type=gelu", "--set", "model.norm_type=layernorm"],
@@ -130,3 +135,18 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
     assert res_eval.exit_code == 0, res_eval.stdout
     assert "SacreBLEU" in res_eval.stdout
     assert "chrF2++" in res_eval.stdout
+
+    # 6. Head-to-head `--compare` evaluation against latest.pt
+    res_cmp = runner.invoke(
+        app,
+        [
+            "evaluate",
+            "--checkpoint", str(best_pt),
+            "--compare", str(ckpt_dir / "latest.pt"),
+            "--split", "test",
+            "--beams", "1",
+            "--device", "cpu",
+        ],
+    )
+    assert res_cmp.exit_code == 0, res_cmp.stdout
+    assert "Delta (B - A)" in res_cmp.stdout
