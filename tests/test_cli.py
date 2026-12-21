@@ -150,3 +150,27 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
     )
     assert res_cmp.exit_code == 0, res_cmp.stdout
     assert "Delta (B - A)" in res_cmp.stdout
+
+    # 7. Export side-by-side HTML & Markdown canary comparison report
+    html_report = tmp_path / "report.html"
+    md_report = tmp_path / "report.md"
+    res_rep = runner.invoke(
+        app,
+        [
+            "report",
+            str(ckpt_dir),
+            "--html", str(html_report),
+            "--markdown", str(md_report),
+            "--beams", "1",
+            "--device", "cpu",
+        ],
+    )
+    assert res_rep.exit_code == 0, res_rep.stdout
+    assert html_report.exists()
+    assert md_report.exists()
+    md_text = md_report.read_text(encoding="utf-8")
+    assert "Side-by-Side Canary" in md_text
+    assert "Saved Checkpoints Head-to-Head" in md_text
+    html_text = html_report.read_text(encoding="utf-8")
+    assert "Validation NLL Loss vs. Step" in html_text
+    assert ckpt_dir.name in html_text

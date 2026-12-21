@@ -16,6 +16,7 @@ build/
 /data/
 /artifacts/
 /checkpoints/
+/reports/
 /runs/
 *.pt
 *.safetensors

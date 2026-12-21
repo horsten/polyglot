@@ -7,6 +7,7 @@ Subcommands:
     - `polyglot translate` : Translate single strings, files, or stdin (`da->en` / `en->da` / auto).
     - `polyglot chat`      : Interactive translation REPL keeping the model resident on GPU.
     - `polyglot evaluate`  : Compute corpus SacreBLEU & chrF2++ on validation or test splits.
+    - `polyglot report`    : Export side-by-side per-checkpoint canary & metric HTML/Markdown reports.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from polyglot.hardware import describe_devices, resolve_device
 from polyglot.inference import Translator, infer_target_language
 from polyglot.model import Seq2SeqTransformer
 from polyglot.optim import partition_parameters
+from polyglot.reporting import discover_run_dirs, write_comparison_reports
 from polyglot.training import Trainer, compute_corpus_metrics
 
 app = typer.Typer(
@@ -647,6 +649,102 @@ def evaluate_cmd(
             f"         [dim]A  :[/dim] [yellow]{ha}[/yellow]\n"
             f"         [dim]B  :[/dim] [bold green]{hb}[/bold green]"
         )
+
+
+@app.command("report")
+def report_cmd(
+    runs: Annotated[
+        list[Path] | None,
+        typer.Argument(
+            help="Run directories containing metrics.jsonl (auto-discovers checkpoints/* if omitted)."
+        ),
+    ] = None,
+    html_out: Annotated[
+        Path,
+        typer.Option("--html", help="Output path for standalone interactive HTML report."),
+    ] = Path("reports/canary_comparison.html"),
+    markdown_out: Annotated[
+        Path,
+        typer.Option("--markdown", "--md", help="Output path for Markdown comparison report."),
+    ] = Path("reports/canary_comparison.md"),
+    eval_saved: Annotated[
+        bool,
+        typer.Option(
+            "--eval-saved/--no-eval-saved",
+            help="Also decode all canary prompts on saved best.pt/latest.pt checkpoints with beam search.",
+        ),
+    ] = True,
+    beams: Annotated[
+        int,
+        typer.Option("--beams", "-b", help="Beam width when evaluating saved .pt checkpoints."),
+    ] = 4,
+    device: Annotated[
+        str,
+        typer.Option(
+            "--device",
+            help="Device for evaluating saved .pt checkpoints (defaults to 'cpu' to avoid disturbing live GPU runs).",
+        ),
+    ] = "cpu",
+) -> None:
+    """Export side-by-side per-checkpoint canary translations & metrics to HTML and Markdown."""
+    run_dirs = list(runs) if runs else discover_run_dirs(Path("checkpoints"))
+    if not run_dirs:
+        console.print(
+            "[bold red]No training run directories with metrics.jsonl found.[/bold red]\n"
+            "Pass explicit run folders, e.g. [cyan]polyglot report checkpoints/default_60m checkpoints/polar_express_60m[/cyan]."
+        )
+        raise typer.Exit(code=1)
+
+    for rdir in run_dirs:
+        if not rdir.exists():
+            console.print(f"[bold red]Run directory not found:[/bold red] {rdir}")
+            raise typer.Exit(code=1)
+
+    bundle = write_comparison_reports(
+        run_dirs,
+        html_out=html_out,
+        markdown_out=markdown_out,
+        eval_saved=eval_saved,
+        beams=beams,
+        device=device,
+    )
+
+    summary = Table(
+        title=(
+            f"Polyglot Canary & Checkpoint Report ({len(bundle.prompts)} prompts | "
+            f"{len(bundle.all_steps)} unique eval steps | {len(bundle.shared_steps)} shared)"
+        ),
+        border_style="cyan",
+    )
+    summary.add_column("Run", style="bold")
+    summary.add_column("Muon Config")
+    summary.add_column("Latest Step", justify="right")
+    summary.add_column("Logged Evals", justify="right")
+    summary.add_column("Best Val NLL", justify="right")
+    summary.add_column("Best BLEU (da->en / en->da)", justify="right")
+
+    for r in bundle.runs:
+        best_nll = (
+            f"{r.best_val_loss:.4f} (s={r.best_eval_step:,})"
+            if r.best_val_loss is not None and r.best_eval_step is not None
+            else "—"
+        )
+        b_da = f"{r.best_da_en_bleu:.1f}" if r.best_da_en_bleu is not None else "—"
+        b_en = f"{r.best_en_da_bleu:.1f}" if r.best_en_da_bleu is not None else "—"
+        summary.add_row(
+            r.name,
+            r.optimizer_desc,
+            f"{r.latest_step:,} / {r.max_steps:,}",
+            str(len(r.evals)),
+            best_nll,
+            f"{b_da} / {b_en}",
+        )
+
+    console.print(summary)
+    console.print(
+        f"[bold green]✓ HTML report:[/bold green]     {html_out.resolve()}\n"
+        f"[bold green]✓ Markdown report:[/bold green] {markdown_out.resolve()}"
+    )
 
 
 if __name__ == "__main__":
