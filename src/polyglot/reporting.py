@@ -890,7 +890,12 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
     if cfg is None:
         return "Muon + AdamW"
     o = cfg.optim
-    ortho = "torch.Muon" if o.muon_backend == "torch" else f"{o.muon_ortho}({o.muon_ns_steps})"
+    fp64_tag = ",fp64" if getattr(o, "muon_fp64", False) else ""
+    ortho = (
+        "torch.Muon"
+        if o.muon_backend == "torch"
+        else f"{o.muon_ortho}({o.muon_ns_steps}{fp64_tag})"
+    )
     parts = [ortho, f"lr={o.muon_lr:g}"]
     if o.muon_weight_decay != 0.01 or o.muon_wd_schedule != "constant":
         wd_tag = f"wd={o.muon_weight_decay:g}"

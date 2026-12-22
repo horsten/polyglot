@@ -95,6 +95,45 @@ POLAR_EXPRESS_16: tuple[tuple[float, float, float], ...] = (
     (1.87499991734684, -1.2499998343630987, 0.3749999170162589),
 )
 
+# 200-decimal-digit (`~664`-bit mpmath) Chebyshev-equioscillation schedule rounded once to IEEE-754
+# float64 (see `scripts/generate_polar_express.py --steps 32 --dps 200`). Eliminates the O(2.5e-7)
+# FP64 radical-cancellation noise seen in 16-step literature tables and maps all singular values in
+# `[1e-8, 1.0]` onto `1.0` within `4.11e-15` in FP64 (`1.381e10x` composite near-zero slope).
+POLAR_EXPRESS_32: tuple[tuple[float, float, float], ...] = (
+    (8.156554524902461, -22.483292925577945, 15.878769915207455),
+    (4.042929935166728, -2.808917465908707, 0.5000178451051303),
+    (3.8916678022926634, -2.772484153217686, 0.5060648178503394),
+    (3.285753657755655, -2.368129493342538, 0.4644902423300309),
+    (2.300530711627097, -1.61116655572584, 0.3833374427545273),
+    (1.8631210546382584, -1.2042160621002702, 0.342187956052337),
+    (1.8382572152253895, -1.1779263289550062, 0.3396513038643317),
+    (1.8382352952799559, -1.1779029194251112, 0.33964905380552884),
+    (1.838235294477816, -1.1779029185684535, 0.33964905372318965),
+    (1.8382352944762246, -1.177902918566754, 0.3396490537230263),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8750000003657445, -1.250000000406383, 0.37500000004063827),
+)
+
 _PE_CUSHION_STAGE: tuple[float, float, float] = (
     1.8382353179717152,
     -1.177902963731758,
@@ -115,6 +154,8 @@ def get_polar_express_schedule(steps: int) -> tuple[tuple[float, float, float], 
         return POLAR_EXPRESS_8
     if steps == 16:
         return POLAR_EXPRESS_16
+    if steps == 32:
+        return POLAR_EXPRESS_32
     if steps < 5:
         return (*POLAR_EXPRESS_5[: max(0, steps - 1)], _PE_FINAL_POLISH)
     if steps == 7:
@@ -129,6 +170,8 @@ def zeropower_via_newtonschulz5(
     steps: int = 5,
     eps: float = 1e-7,
     coeffs: tuple[float, float, float] = NS_DEFAULT_COEFFS,
+    *,
+    dtype: torch.dtype = torch.bfloat16,
 ) -> torch.Tensor:
     """Approximate `U @ V^T` for 2D `(M, N)` or batched 3D `(K, M, N)` via stationary quintic NS."""
     if g.ndim not in (2, 3):
@@ -137,7 +180,7 @@ def zeropower_via_newtonschulz5(
         )
 
     a, b, c = coeffs
-    x = g.bfloat16()
+    x = g.to(dtype=dtype)
     transposed = g.size(-2) > g.size(-1)
     if transposed:
         x = x.mT
@@ -158,8 +201,10 @@ def zeropower_via_newtonschulz5(
 def zeropower_via_polar_express(
     g: torch.Tensor,
     steps: int = 8,
-    eps: float = 1e-6,
+    eps: float | None = None,
     safety_factor: float = 1.01,
+    *,
+    dtype: torch.dtype = torch.bfloat16,
 ) -> torch.Tensor:
     """Approximate `U @ V^T` for 2D `(M, N)` or batched 3D `(K, M, N)` via Polar Express."""
     if g.ndim not in (2, 3):
@@ -167,16 +212,26 @@ def zeropower_via_polar_express(
             f"Polar Express orthogonalization expects a 2D or batched 3D tensor, got {g.ndim}D."
         )
 
+    if eps is None:
+        if dtype == torch.float64:
+            eff_eps = 1e-16
+        elif dtype == torch.float32:
+            eff_eps = 1e-12
+        else:
+            eff_eps = 1e-6
+    else:
+        eff_eps = eps
+
     schedule = get_polar_express_schedule(steps)
-    x = g.bfloat16()
+    x = g.to(dtype=dtype)
     transposed = g.size(-2) > g.size(-1)
     if transposed:
         x = x.mT
 
-    # Multiply Frobenius norm by `safety_factor=1.01` so bfloat16 rounding never exceeds 1.0
+    # Multiply Frobenius norm by `safety_factor=1.01` so rounding never exceeds 1.0
     # before the steep 8.16x opening polynomial stage
     frob_norm = torch.linalg.matrix_norm(x, ord="fro", keepdim=True)
-    x = x / (frob_norm * safety_factor + eps)
+    x = x / (frob_norm * safety_factor + eff_eps)
 
     for a, b, c in schedule:
         gram = x @ x.mT
@@ -188,7 +243,9 @@ def zeropower_via_polar_express(
     return x
 
 
-_COMPILED_ORTHO_CACHE: dict[tuple[str, int], Callable[[torch.Tensor], torch.Tensor]] = {}
+_COMPILED_ORTHO_CACHE: dict[
+    tuple[str, int, torch.dtype], Callable[[torch.Tensor], torch.Tensor]
+] = {}
 
 
 def _run_orthogonalizer(
@@ -197,25 +254,30 @@ def _run_orthogonalizer(
     method: MuonOrthoType = "newton_schulz",
     steps: int = 5,
     eps: float = 1e-7,
+    dtype: torch.dtype = torch.bfloat16,
     use_compile: bool = True,
 ) -> torch.Tensor:
     """Dispatch to `@torch.compile`-fused stationary NS or Polar Express on CUDA."""
+    pe_eps = (
+        max(eps, 1e-16)
+        if dtype == torch.float64
+        else (max(eps, 1e-12) if dtype == torch.float32 else max(eps, 1e-6))
+    )
     if not (use_compile and g.is_cuda):
         if method == "polar_express":
-            return zeropower_via_polar_express(g, steps=steps, eps=max(eps, 1e-6))
-        return zeropower_via_newtonschulz5(g, steps=steps, eps=eps)
+            return zeropower_via_polar_express(g, steps=steps, eps=pe_eps, dtype=dtype)
+        return zeropower_via_newtonschulz5(g, steps=steps, eps=eps, dtype=dtype)
 
-    key = (method, steps)
+    key = (method, steps, dtype)
     if key not in _COMPILED_ORTHO_CACHE:
         if method == "polar_express":
-            pe_eps = max(eps, 1e-6)
 
             def _fn(x: torch.Tensor) -> torch.Tensor:
-                return zeropower_via_polar_express(x, steps=steps, eps=pe_eps)
+                return zeropower_via_polar_express(x, steps=steps, eps=pe_eps, dtype=dtype)
         else:
 
             def _fn(x: torch.Tensor) -> torch.Tensor:
-                return zeropower_via_newtonschulz5(x, steps=steps, eps=eps)
+                return zeropower_via_newtonschulz5(x, steps=steps, eps=eps, dtype=dtype)
 
         _COMPILED_ORTHO_CACHE[key] = torch.compile(_fn)
 
@@ -254,6 +316,7 @@ class Muon(torch.optim.Optimizer):
         normuon: bool = False,
         beta2: float = 0.9,
         cautious_wd: bool = False,
+        fp64: bool = False,
         compile_ns: bool = True,
     ) -> None:
         if lr < 0.0:
@@ -272,6 +335,7 @@ class Muon(torch.optim.Optimizer):
             normuon=normuon,
             beta2=beta2,
             cautious_wd=cautious_wd,
+            fp64=fp64,
             compile_ns=compile_ns,
         )
         super().__init__(params, defaults)
@@ -302,7 +366,11 @@ class Muon(torch.optim.Optimizer):
             use_normuon: bool = group.get("normuon", False)
             beta2: float = group.get("beta2", 0.9)
             use_cautious: bool = group.get("cautious_wd", False)
+            use_fp64: bool = bool(group.get("fp64", False))
             compile_ns: bool = group.get("compile_ns", True)
+            ortho_dtype = torch.float64 if use_fp64 else torch.bfloat16
+            sec_dtype = torch.float64 if use_fp64 else torch.float32
+            eff_eps = min(eps, 1e-16) if use_fp64 else eps
 
             # Bucket active parameters by (shape, dtype, device) for batched 3D orthogonalization
             buckets: dict[
@@ -320,16 +388,24 @@ class Muon(torch.optim.Optimizer):
                 if p.grad is None:
                     continue
                 state = self.state[p]
+                buf_dtype = torch.float64 if use_fp64 else p.dtype
                 if "momentum_buffer" not in state:
-                    state["momentum_buffer"] = torch.zeros_like(p)
+                    state["momentum_buffer"] = torch.zeros_like(p, dtype=buf_dtype)
+                elif state["momentum_buffer"].dtype != buf_dtype:
+                    state["momentum_buffer"] = state["momentum_buffer"].to(dtype=buf_dtype)
 
                 is_new_sec = False
-                if use_normuon and "second_momentum_buffer" not in state:
-                    sec_shape = (p.size(0), 1) if p.size(0) >= p.size(1) else (1, p.size(1))
-                    state["second_momentum_buffer"] = torch.zeros(
-                        sec_shape, device=p.device, dtype=torch.float32
-                    )
-                    is_new_sec = True
+                if use_normuon:
+                    if "second_momentum_buffer" not in state:
+                        sec_shape = (p.size(0), 1) if p.size(0) >= p.size(1) else (1, p.size(1))
+                        state["second_momentum_buffer"] = torch.zeros(
+                            sec_shape, device=p.device, dtype=sec_dtype
+                        )
+                        is_new_sec = True
+                    elif state["second_momentum_buffer"].dtype != sec_dtype:
+                        state["second_momentum_buffer"] = state["second_momentum_buffer"].to(
+                            dtype=sec_dtype
+                        )
 
                 key = (p.shape, p.dtype, p.device)
                 if key not in buckets:
@@ -344,10 +420,12 @@ class Muon(torch.optim.Optimizer):
 
             for (shape, dtype, _device), (ps, gs, bufs, sec_bufs, sec_is_new) in buckets.items():
                 # 1. Fused multi-tensor momentum accumulation: B_t = mu * B_{t-1} + G_t
+                buf_dtype = torch.float64 if use_fp64 else dtype
+                gs_acc = [g.to(dtype=buf_dtype) if g.dtype != buf_dtype else g for g in gs]
                 torch._foreach_mul_(bufs, momentum)
-                torch._foreach_add_(bufs, gs)
+                torch._foreach_add_(bufs, gs_acc)
                 update_inputs = (
-                    torch._foreach_add(gs, bufs, alpha=momentum) if nesterov else bufs
+                    torch._foreach_add(gs_acc, bufs, alpha=momentum) if nesterov else bufs
                 )
 
                 # 2. Batched 3D orthogonalization (Newton-Schulz or Polar Express)
@@ -356,7 +434,8 @@ class Muon(torch.optim.Optimizer):
                     stacked,
                     method=ortho_method,
                     steps=ns_steps,
-                    eps=eps,
+                    eps=eff_eps,
+                    dtype=ortho_dtype,
                     use_compile=compile_ns,
                 )
 
@@ -364,7 +443,8 @@ class Muon(torch.optim.Optimizer):
                 if use_normuon and sec_bufs:
                     red_dim = -1 if shape[0] >= shape[1] else -2
                     red_size = shape[red_dim]
-                    v_mean = ortho_3d.float().square().mean(dim=red_dim, keepdim=True)
+                    clamp_floor = 1e-20 if use_fp64 else 1e-10
+                    v_mean = ortho_3d.to(sec_dtype).square().mean(dim=red_dim, keepdim=True)
                     v_norm = (v_mean.sum(dim=(-2, -1), keepdim=True) * red_size).sqrt()
 
                     sec_stack = torch.stack(sec_bufs, dim=0)
@@ -374,15 +454,26 @@ class Muon(torch.optim.Optimizer):
                         sec_stack.lerp_(v_mean, 1.0 - beta2)
                     torch._foreach_copy_(sec_bufs, list(sec_stack.unbind(dim=0)))
 
-                    step_size = sec_stack.clamp_min(1e-10).rsqrt()
+                    step_size = sec_stack.clamp_min(clamp_floor).rsqrt()
                     scaled_sq = (v_mean * red_size) * step_size.square()
                     v_norm_new = scaled_sq.sum(dim=(-2, -1), keepdim=True).sqrt()
-                    final_scale = step_size * (v_norm / v_norm_new.clamp_min(1e-10))
+                    final_scale = step_size * (v_norm / v_norm_new.clamp_min(clamp_floor))
                     ortho_3d = ortho_3d * final_scale.to(ortho_3d.dtype)
 
                 # 4. Decoupled (or Cautious) weight decay & orthogonalized step
                 effective_lr = lr * compute_muon_lr_scale(shape, lr_scale_mode)
-                if use_cautious and wd != 0.0:
+                if use_fp64 and dtype != torch.float64:
+                    p_stack = torch.stack(ps, dim=0).to(torch.float64)
+                    g_cast = ortho_3d.to(torch.float64)
+                    if use_cautious and wd != 0.0:
+                        mask = (g_cast * p_stack) >= 0
+                        p_stack.sub_(effective_lr * g_cast + (lr * wd) * p_stack * mask)
+                    else:
+                        if wd != 0.0:
+                            p_stack.mul_(1.0 - lr * wd)
+                        p_stack.add_(g_cast, alpha=-effective_lr)
+                    torch._foreach_copy_(ps, list(p_stack.to(dtype).unbind(dim=0)))
+                elif use_cautious and wd != 0.0:
                     p_stack = torch.stack(ps, dim=0)
                     g_cast = ortho_3d.to(dtype)
                     mask = (g_cast * p_stack) >= 0
@@ -520,6 +611,7 @@ class HybridMuonAdamW:
                     normuon=cfg.muon_normuon,
                     beta2=cfg.muon_beta2,
                     cautious_wd=cfg.muon_cautious_wd,
+                    fp64=cfg.muon_fp64,
                     compile_ns=compile_muon,
                 )
             for group in self.muon_opt.param_groups:
@@ -627,6 +719,17 @@ class HybridMuonAdamW:
                     group["beta2"] = self.cfg.muon_beta2
                 if "cautious_wd" in group:
                     group["cautious_wd"] = self.cfg.muon_cautious_wd
+                if "fp64" in group or self.cfg.muon_fp64:
+                    group["fp64"] = self.cfg.muon_fp64
+            target_sec_dtype = torch.float64 if self.cfg.muon_fp64 else torch.float32
+            for param, p_state in self.muon_opt.state.items():
+                target_buf_dtype = torch.float64 if self.cfg.muon_fp64 else param.dtype
+                mbuf = p_state.get("momentum_buffer")
+                if isinstance(mbuf, torch.Tensor) and mbuf.dtype != target_buf_dtype:
+                    p_state["momentum_buffer"] = mbuf.to(dtype=target_buf_dtype)
+                sbuf = p_state.get("second_momentum_buffer")
+                if isinstance(sbuf, torch.Tensor) and sbuf.dtype != target_sec_dtype:
+                    p_state["second_momentum_buffer"] = sbuf.to(dtype=target_sec_dtype)
         if self.adamw_opt is not None and state.get("adamw") is not None:
             self.adamw_opt.load_state_dict(state["adamw"])
             for group in self.adamw_opt.param_groups:

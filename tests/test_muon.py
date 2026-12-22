@@ -5,11 +5,13 @@ import copy
 import pytest
 import torch
 
-from polyglot.config import ModelConfig, OptimConfig
+from polyglot.config import ModelConfig, OptimConfig, load_config
 from polyglot.model import Seq2SeqTransformer
 from polyglot.optim import (
+    POLAR_EXPRESS_32,
     HybridMuonAdamW,
     LRSchedule,
+    get_polar_express_schedule,
     partition_parameters,
     zeropower_via_newtonschulz5,
     zeropower_via_polar_express,
@@ -379,6 +381,120 @@ def test_wsd_hybrid_c1_continuity_monotonicity_and_validation() -> None:
             hybrid_knee_ratio=0.5,
             hybrid_knee_lr_ratio=0.6,
         )
+
+
+def test_polar_express_32_fp64_machine_precision_and_muon_fp64_resume() -> None:
+    from dataclasses import asdict
+    from pathlib import Path
+
+    sched32 = get_polar_express_schedule(32)
+    assert sched32 is POLAR_EXPRESS_32
+    assert len(POLAR_EXPRESS_32) == 32
+
+    # 1. Verify FP64 Polar Express(32) recovers exact SVD polar factor U @ V^T on ill-conditioned
+    #    matrices (cond = 1e6) down to near IEEE-754 float64 precision (vs ~3e-2 in bfloat16)
+    torch.manual_seed(314)
+    u, _ = torch.linalg.qr(torch.randn(48, 48, dtype=torch.float64))
+    v, _ = torch.linalg.qr(torch.randn(48, 48, dtype=torch.float64))
+    s = torch.logspace(-6, 0, 48, dtype=torch.float64)
+    mat = u @ torch.diag(s) @ v.T
+    true_polar = u @ v.T
+
+    ortho64 = zeropower_via_polar_express(mat, steps=32, dtype=torch.float64)
+    assert ortho64.dtype == torch.float64
+    sv64 = torch.linalg.svdvals(ortho64)
+    assert float(torch.max(torch.abs(1.0 - sv64))) < 1e-13
+    rel_polar_err = float(
+        torch.linalg.matrix_norm(ortho64 - true_polar, ord="fro") / (48**0.5)
+    )
+    assert rel_polar_err < 1e-11
+
+    # Also verify rectangular batched 3D (transposed & non-transposed) in FP64
+    g3d = torch.randn(3, 64, 24, dtype=torch.float64)
+    o3d = zeropower_via_polar_express(g3d, steps=32, dtype=torch.float64)
+    assert o3d.shape == (3, 64, 24) and o3d.dtype == torch.float64
+    assert float(torch.max(torch.abs(1.0 - torch.linalg.svdvals(o3d)))) < 1e-13
+
+    # 2. Verify OptimConfig rejects muon_fp64=True when muon_backend='torch'
+    with pytest.raises(ValueError, match="muon_fp64"):
+        OptimConfig(muon_backend="torch", muon_fp64=True)
+
+    # 3. Verify resuming an FP32/BF16 Muon checkpoint (e.g. s2_quad_lr@20k) into muon_fp64=True + ns=32
+    #    promotes all momentum & NorMuon 2nd-moment buffers to torch.float64 and reduces loss cleanly
+    mcfg = ModelConfig(
+        vocab_size=64,
+        d_model=32,
+        n_heads=4,
+        n_encoder_layers=1,
+        n_decoder_layers=1,
+        d_ff=64,
+        dropout=0.0,
+    )
+    model = Seq2SeqTransformer(mcfg)
+    base_opt = HybridMuonAdamW(
+        model,
+        OptimConfig(
+            muon_ortho="polar_express",
+            muon_ns_steps=8,
+            muon_normuon=True,
+            muon_fp64=False,
+        ),
+        compile_muon=False,
+    )
+    src = torch.randint(1, 64, (4, 8))
+    tgt = torch.randint(1, 64, (4, 8))
+    labels = torch.randint(1, 64, (4, 8))
+
+    out0 = model(src, tgt, labels=labels)
+    assert out0.loss is not None
+    out0.loss.backward()
+    base_opt.step()
+    base_state = base_opt.state_dict()
+    assert base_opt.muon_opt is not None
+    for st in base_opt.muon_opt.state.values():
+        assert st["momentum_buffer"].dtype == torch.float32
+        assert st["second_momentum_buffer"].dtype == torch.float32
+
+    fp64_cfg = OptimConfig(
+        muon_ortho="polar_express",
+        muon_ns_steps=32,
+        muon_normuon=True,
+        muon_fp64=True,
+    )
+    fp64_opt = HybridMuonAdamW(model, fp64_cfg, compile_muon=False)
+    fp64_opt.load_state_dict(base_state)
+    assert fp64_opt.muon_opt is not None
+    assert fp64_opt.muon_opt.param_groups[0]["ns_steps"] == 32
+    assert fp64_opt.muon_opt.param_groups[0]["fp64"] is True
+    for st in fp64_opt.muon_opt.state.values():
+        assert st["momentum_buffer"].dtype == torch.float64
+        assert st["second_momentum_buffer"].dtype == torch.float64
+
+    loss_before = None
+    loss_after = None
+    for _ in range(4):
+        fp64_opt.zero_grad()
+        out = model(src, tgt, labels=labels)
+        assert out.loss is not None
+        if loss_before is None:
+            loss_before = out.loss.item()
+        out.loss.backward()
+        fp64_opt.step()
+        loss_after = out.loss.item()
+    assert loss_before is not None and loss_after is not None and loss_after < loss_before
+
+    # 4. Verify probe_s2_pe32_fp64_60k.yaml matches probe_s2_pe20_60k.yaml on 100% of fields
+    #    except muon_ns_steps (32 vs 20), muon_fp64 (True vs False), and output_dir
+    repo_root = Path(__file__).resolve().parents[1]
+    c20 = asdict(load_config(repo_root / "configs" / "probe_s2_pe20_60k.yaml"))
+    c32 = asdict(load_config(repo_root / "configs" / "probe_s2_pe32_fp64_60k.yaml"))
+    assert c32["optim"].pop("muon_ns_steps") == 32 and c20["optim"].pop("muon_ns_steps") == 20
+    assert c32["optim"].pop("muon_fp64") is True and c20["optim"].pop("muon_fp64") is False
+    assert (
+        c32["training"].pop("output_dir") == "checkpoints/probe_s2_pe32_fp64_60k"
+        and c20["training"].pop("output_dir") == "checkpoints/probe_s2_pe20_60k"
+    )
+    assert c32 == c20
 
 
 

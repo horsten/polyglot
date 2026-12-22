@@ -140,6 +140,7 @@ class OptimConfig:
     muon_normuon: bool = False
     muon_beta2: float = 0.9
     muon_cautious_wd: bool = False
+    muon_fp64: bool = False
 
     adamw_lr: float = 6e-4
     adamw_betas: tuple[float, float] = (0.9, 0.95)
@@ -183,6 +184,13 @@ class OptimConfig:
             raise ValueError(f"Unsupported muon_backend: {self.muon_backend!r}")
         if self.muon_ortho not in ("newton_schulz", "polar_express"):
             raise ValueError(f"Unsupported muon_ortho: {self.muon_ortho!r}")
+        if not isinstance(self.muon_fp64, bool):
+            raise ValueError(f"muon_fp64 must be a bool, got {self.muon_fp64!r}")
+        if self.muon_fp64 and self.muon_backend == "torch":
+            raise ValueError(
+                "optim.muon_fp64=True requires optim.muon_backend='custom' "
+                "(native torch.optim.Muon hardcodes bfloat16 orthogonalization)."
+            )
         if self.muon_lr_scale not in ("spectral", "rms_adamw", "none"):
             raise ValueError(f"Unsupported muon_lr_scale: {self.muon_lr_scale!r}")
         if self.muon_wd_schedule not in ("constant", "coupled_lr"):

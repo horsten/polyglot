@@ -1,6 +1,7 @@
 """Optimizers and learning-rate schedules package."""
 
 from polyglot.optim.muon import (
+    POLAR_EXPRESS_32,
     HybridMuonAdamW,
     Muon,
     ParameterRouting,
@@ -16,6 +17,7 @@ __all__ = [
     "HybridMuonAdamW",
     "LRSchedule",
     "Muon",
+    "POLAR_EXPRESS_32",
     "ParameterRouting",
     "compute_muon_lr_scale",
     "get_polar_express_schedule",
