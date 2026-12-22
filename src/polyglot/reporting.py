@@ -1516,12 +1516,22 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
     .tabs {
       display: flex;
+      flex-wrap: wrap;
+      align-items: center;
       gap: 6px;
-      overflow-x: auto;
-      padding-bottom: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 9px 12px;
       margin-bottom: 14px;
     }
-    .tabs button { white-space: nowrap; }
+    .tabs button {
+      font-size: 12px;
+      padding: 5px 9px;
+      line-height: 1.25;
+      white-space: normal;
+      text-align: left;
+    }
     .prompt-block {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -3503,6 +3513,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       bindTimelineJumpButtons(sec);
     }
 
+    function compactPromptLabel(p, idxNum) {
+      let clean = String(p.title || "").replace(/\\s*\\((?:da→en|en→da|da->en|en->da)\\)/gi, "");
+      if (clean.length > 28 && clean.includes(":")) {
+        const [lhs, rhs] = clean.split(":", 2).map(s => s.trim());
+        clean = (lhs.includes("'") || lhs.length <= 24) ? lhs : rhs;
+      }
+      const tgt = p.direction === "da->en" ? "→en" : "→da";
+      return `<span class="mono" style="opacity:0.65;margin-right:3px;">#${idxNum}</span>${esc(clean)}<span class="mono" style="opacity:0.68;font-size:10.5px;margin-left:4px;">${tgt}</span>`;
+    }
+
     function renderPromptTabs() {
       const el = document.getElementById("prompt-tabs");
       if (state.module !== "timeline" && state.module !== "all") {
@@ -3511,17 +3531,49 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }
       el.style.display = "flex";
       const base = filteredPromptsBase();
-      const items = [{ id: "all", title: `All Filtered (${base.length})` }, ...base];
       const activeId = (state.promptId === "all" || base.some(p => p.id === state.promptId))
         ? state.promptId
         : "all";
-      el.innerHTML = items.map(p => `
-        <button type="button" data-pid="${esc(p.id)}" class="${activeId === p.id ? 'active' : ''}">
-          ${esc(p.title)}
-        </button>`).join("");
-      el.querySelectorAll("button").forEach(btn => {
+      const curIdx = base.findIndex(p => p.id === activeId);
+
+      const navBtns = base.length > 1 ? `
+        <button type="button" class="mini-btn" data-pstep="-1" title="Previous canary prompt">◀</button>
+        <button type="button" class="mini-btn" data-pstep="1" title="Next canary prompt">▶</button>` : "";
+
+      const allBtn = `
+        <button type="button" data-pid="all" class="${activeId === 'all' ? 'active' : ''}" title="Show all ${base.length} filtered canary timelines">
+          All (${base.length})
+        </button>`;
+
+      const promptBtns = base.map((p, i) => {
+        const globalIdx = DATA.prompts.findIndex(x => x.id === p.id);
+        const num = globalIdx >= 0 ? globalIdx + 1 : i + 1;
+        const tip = `${p.title}\nSRC: ${p.src}`;
+        return `<button type="button" data-pid="${esc(p.id)}" class="${activeId === p.id ? 'active' : ''}" title="${esc(tip)}">${compactPromptLabel(p, num)}</button>`;
+      }).join("");
+
+      el.innerHTML = navBtns + allBtn + promptBtns;
+
+      el.querySelectorAll("button[data-pid]").forEach(btn => {
         btn.addEventListener("click", () => {
           state.promptId = btn.dataset.pid;
+          savePersistedState();
+          renderPromptTabs();
+          renderTimelineView();
+        });
+      });
+
+      el.querySelectorAll("button[data-pstep]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          if (!base.length) return;
+          const delta = Number(btn.dataset.pstep);
+          let nextIdx;
+          if (curIdx < 0) {
+            nextIdx = delta > 0 ? 0 : base.length - 1;
+          } else {
+            nextIdx = (curIdx + delta + base.length) % base.length;
+          }
+          state.promptId = base[nextIdx].id;
           savePersistedState();
           renderPromptTabs();
           renderTimelineView();
