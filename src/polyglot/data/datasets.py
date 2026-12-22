@@ -185,7 +185,8 @@ def _load_hf_dataset_splits(
                 for d, e in zip(split["non_english"], split["english"], strict=False)
                 if d and e
             ]
-        canonical = "val" if split_name in ("validation", "val", "dev") else split_name
+        split_key = str(split_name)
+        canonical = "val" if split_key in ("validation", "val", "dev") else split_key
         if canonical in out:
             out[canonical].extend(pairs)
         else:
@@ -200,9 +201,12 @@ def _load_parquet_extra_pairs(
 ) -> list[ParallelPair]:
     """Stream & filter specific Parquet shards from Hugging Face Hub or local paths via PyArrow."""
     import pyarrow as pa
-    import pyarrow.compute as pc
+    import pyarrow.compute as _pc
     import pyarrow.parquet as pq
     from huggingface_hub import hf_hub_download
+
+    # `pyarrow.compute` registers its C++ Acero kernel functions dynamically at import time
+    pc: Any = _pc
 
     repo_id = str(spec["name"])
     raw_files = spec.get("data_files")

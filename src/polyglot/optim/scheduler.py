@@ -12,8 +12,21 @@ Warmup-Stable-Decay (WSD; Hu et al., 2024 - MiniCPM; Hägele et al., 2024) pairs
 from __future__ import annotations
 
 import math
+from typing import Protocol, runtime_checkable
 
 from polyglot.config import OptimConfig
+
+
+@runtime_checkable
+class SupportsLRMultiplier(Protocol):
+    """Protocol for optimizers supporting decoupled Muon and AdamW LR multipliers."""
+
+    def set_lr_multiplier(
+        self,
+        multiplier: float,
+        *,
+        adamw_multiplier: float | None = None,
+    ) -> None: ...
 
 
 class LRSchedule:
@@ -155,13 +168,13 @@ class LRSchedule:
             min_lr_ratio=self.adamw_min_lr_ratio,
         )
 
-    def step_optimizer(self, optimizer: object, step: int) -> float:
+    def step_optimizer(self, optimizer: SupportsLRMultiplier | object, step: int) -> float:
         """Apply LR multiplier(s) for `step` to `HybridMuonAdamW` and return Muon's multiplier."""
         mult = self.multiplier(step)
-        if hasattr(optimizer, "set_lr_multiplier"):
+        if isinstance(optimizer, SupportsLRMultiplier):
             if self.is_decoupled_adamw:
                 adam_mult = self.adamw_multiplier(step)
-                optimizer.set_lr_multiplier(mult, adamw_multiplier=adam_mult)  # type: ignore[call-arg]
+                optimizer.set_lr_multiplier(mult, adamw_multiplier=adam_mult)
             else:
                 optimizer.set_lr_multiplier(mult)
         return mult

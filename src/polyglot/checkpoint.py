@@ -18,16 +18,24 @@ import io
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, cast
 
 import torch
+import torch._weights_only_unpickler as _weights_only_unpickler
 import torch.nn as nn
-from torch.serialization import _weights_only_unpickler
 
 from polyglot.config import PolyglotConfig
 from polyglot.hardware import resolve_device
 from polyglot.model import Seq2SeqTransformer
 from polyglot.tokenizer import PolyglotTokenizer
+
+
+class _ZipRecordReader(Protocol):
+    """Runtime interface of `torch._C.PyTorchFileReader` (whose `.pyi` omits `has_record`)."""
+
+    def has_record(self, name: str) -> bool: ...
+    def get_record(self, name: str) -> bytes: ...
+    def get_storage_from_record(self, name: str, numel: int, storage_type: Any) -> Any: ...
 
 
 def unwrap_model(model: nn.Module) -> Seq2SeqTransformer:
@@ -118,7 +126,7 @@ def _load_checkpoint_payload(
 
     fspath = os.fspath(path)
     try:
-        reader = torch._C.PyTorchFileReader(fspath)
+        reader: _ZipRecordReader = cast(Any, torch._C.PyTorchFileReader(fspath))
         byteorder_needs_swap = False
         if reader.has_record("byteorder"):
             bo = reader.get_record("byteorder")
@@ -127,26 +135,30 @@ def _load_checkpoint_payload(
 
         meta_map: dict[str, tuple[Any, torch.dtype, int]] = {}
 
-        def _persistent_load_meta(saved_id: Any) -> Any:
-            if not isinstance(saved_id, tuple) or len(saved_id) < 5:
+        def _persistent_load_meta(pid: Any) -> Any:
+            if not isinstance(pid, tuple) or len(pid) < 5:
                 raise RuntimeError("Unexpected checkpoint storage tuple")
-            storage_type, key, _location, numel = saved_id[1], saved_id[2], saved_id[3], saved_id[4]
-            dtype = torch.uint8 if storage_type is torch.UntypedStorage else storage_type.dtype
+            storage_type, key, _location, numel = pid[1], pid[2], pid[3], pid[4]
+            dtype: torch.dtype = (
+                torch.uint8 if storage_type is torch.UntypedStorage else storage_type.dtype
+            )
             entry = meta_map.get(key)
             if entry is None:
-                nbytes = int(numel) * int(torch._utils._element_size(dtype))
+                nbytes = int(numel) * int(dtype.itemsize)
                 meta_u = torch.UntypedStorage(nbytes, device="meta")
                 ts = torch.storage.TypedStorage(wrap_storage=meta_u, dtype=dtype, _internal=True)
                 meta_map[key] = (ts, dtype, nbytes)
                 return ts
             return entry[0]
 
-        unpickler = _weights_only_unpickler.Unpickler(io.BytesIO(reader.get_record("data.pkl")))
+        unpickler: Any = _weights_only_unpickler.Unpickler(
+            io.BytesIO(reader.get_record("data.pkl"))
+        )
         unpickler.persistent_load = _persistent_load_meta
         try:
             payload: dict[str, Any] = unpickler.load()
         finally:
-            unpickler.persistent_load = None  # type: ignore[assignment]
+            unpickler.persistent_load = None
         del unpickler
 
         payload.pop("optimizer_state_dict", None)
