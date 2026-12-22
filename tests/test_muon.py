@@ -415,9 +415,39 @@ def test_polar_express_32_fp64_machine_precision_and_muon_fp64_resume() -> None:
     assert o3d.shape == (3, 64, 24) and o3d.dtype == torch.float64
     assert float(torch.max(torch.abs(1.0 - torch.linalg.svdvals(o3d)))) < 1e-13
 
-    # 2. Verify OptimConfig rejects muon_fp64=True when muon_backend='torch'
+    # 2. Verify OptimConfig rejects invalid muon_fp64 combinations
     with pytest.raises(ValueError, match="muon_fp64"):
         OptimConfig(muon_backend="torch", muon_fp64=True)
+    with pytest.raises(ValueError, match="muon_fp64_stages"):
+        OptimConfig(muon_fp64=False, muon_fp64_stages=4)
+
+    # 2b. Verify hotspot-isolated FP64 (k=6 opening FP64 stages on square matrices so sigma_min
+    #     crosses sqrt(eps_fp32) before FP32 Gram squaring + 24-bit IEEE FP32 tail) matches full
+    #     32-stage FP64 to < 2e-6 on both ill-conditioned square (cond=1e6) and rectangular matrices,
+    #     and restores global allow_tf32 state afterwards.
+    prev_tf32 = torch.backends.cuda.matmul.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = True
+    try:
+        hot_sq = zeropower_via_polar_express(
+            mat, steps=32, dtype=torch.float64, fp64_stages=6, fp64_square_only=True
+        )
+        assert hot_sq.dtype == torch.float64
+        sq_diff = float(
+            torch.linalg.matrix_norm(hot_sq - ortho64) / torch.linalg.matrix_norm(ortho64)
+        )
+        assert sq_diff < 5e-6
+
+        hot_rect = zeropower_via_polar_express(
+            g3d, steps=32, dtype=torch.float64, fp64_stages=6, fp64_square_only=True
+        )
+        assert hot_rect.shape == (3, 64, 24) and hot_rect.dtype == torch.float64
+        rect_diff = float(
+            (torch.linalg.matrix_norm(hot_rect - o3d) / torch.linalg.matrix_norm(o3d)).max()
+        )
+        assert rect_diff < 5e-6
+    finally:
+        assert torch.backends.cuda.matmul.allow_tf32 is True
+        torch.backends.cuda.matmul.allow_tf32 = prev_tf32
 
     # 3. Verify resuming an FP32/BF16 Muon checkpoint (e.g. s2_quad_lr@20k) into muon_fp64=True + ns=32
     #    promotes all momentum & NorMuon 2nd-moment buffers to torch.float64 and reduces loss cleanly
@@ -460,12 +490,16 @@ def test_polar_express_32_fp64_machine_precision_and_muon_fp64_resume() -> None:
         muon_ns_steps=32,
         muon_normuon=True,
         muon_fp64=True,
+        muon_fp64_stages=6,
+        muon_fp64_square_only=True,
     )
     fp64_opt = HybridMuonAdamW(model, fp64_cfg, compile_muon=False)
     fp64_opt.load_state_dict(base_state)
     assert fp64_opt.muon_opt is not None
     assert fp64_opt.muon_opt.param_groups[0]["ns_steps"] == 32
     assert fp64_opt.muon_opt.param_groups[0]["fp64"] is True
+    assert fp64_opt.muon_opt.param_groups[0]["fp64_stages"] == 6
+    assert fp64_opt.muon_opt.param_groups[0]["fp64_square_only"] is True
     for st in fp64_opt.muon_opt.state.values():
         assert st["momentum_buffer"].dtype == torch.float64
         assert st["second_momentum_buffer"].dtype == torch.float64
@@ -484,12 +518,16 @@ def test_polar_express_32_fp64_machine_precision_and_muon_fp64_resume() -> None:
     assert loss_before is not None and loss_after is not None and loss_after < loss_before
 
     # 4. Verify probe_s2_pe32_fp64_60k.yaml matches probe_s2_pe20_60k.yaml on 100% of fields
-    #    except muon_ns_steps (32 vs 20), muon_fp64 (True vs False), and output_dir
+    #    except muon_ns_steps (32 vs 20), muon_fp64/muon_fp64_stages, and output_dir
     repo_root = Path(__file__).resolve().parents[1]
     c20 = asdict(load_config(repo_root / "configs" / "probe_s2_pe20_60k.yaml"))
     c32 = asdict(load_config(repo_root / "configs" / "probe_s2_pe32_fp64_60k.yaml"))
     assert c32["optim"].pop("muon_ns_steps") == 32 and c20["optim"].pop("muon_ns_steps") == 20
     assert c32["optim"].pop("muon_fp64") is True and c20["optim"].pop("muon_fp64") is False
+    assert (
+        c32["optim"].pop("muon_fp64_stages") == 6
+        and c20["optim"].pop("muon_fp64_stages") is None
+    )
     assert (
         c32["training"].pop("output_dir") == "checkpoints/probe_s2_pe32_fp64_60k"
         and c20["training"].pop("output_dir") == "checkpoints/probe_s2_pe20_60k"

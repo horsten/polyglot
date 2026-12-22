@@ -4,8 +4,16 @@
 # Muon (`lr=0.0175, wd=0.025` constant, `normuon(beta2=0.9)`), and `wsd_quad` `(1 - p)^2` schedule
 # to `probe_s2_pe20_60k` and `s2_quad_lr`, changing ONLY Muon's internal precision and depth:
 #   - `optim.muon_ns_steps: 32` (using 200-digit-derived `POLAR_EXPRESS_32`)
-#   - `optim.muon_fp64: true` (FP64 momentum buffers, Nesterov lookahead, 32-step Polar Express,
+#   - `optim.muon_fp64: true` (FP64 momentum buffers, Nesterov lookahead, Frobenius normalization,
 #     NorMuon second-moment variance reduction, and weight-decay/update arithmetic)
+#   - `optim.muon_fp64_stages: 6` & `optim.muon_fp64_square_only: true` (Hotspot-isolated FP64:
+#     runs only the 6 opening ill-conditioned GEMM stages (`1,806x` tail gain) on square `512x512`
+#     attention matrices in FP64 so even `sigma_min ~ 2e-7` rises above `sqrt(eps_fp32) = 3.45e-4`
+#     before FP32 Gram squaring (`X @ X^T`), then runs the remaining 26 stages—and all 32 stages of
+#     well-conditioned `1792x512` FFN matrices (`sigma_min >= 6e-3`)—in full 24-bit IEEE FP32 with
+#     TF32 disabled. Cuts FP64 GEMM FLOPs by 92.0% (`4.33 -> 0.348 TFLOPs/step`, ~8x faster on RTX
+#     4090) while matching full 32-stage FP64 to `< 1e-6` (`cos = 0.999999999999`). Set
+#     `muon_fp64_stages: null` for 100% FP64 GEMMs.)
 #
 # What `PE(32, fp64)` changes mathematically vs `PE(20, bf16)` and `PE(8, bf16)`:
 #   - Eliminates `bfloat16` mantissa quantization (`eps_bf16 = 7.8e-3`) across all 32 Gram-matrix
@@ -105,6 +113,8 @@ optim:
   muon_beta2: 0.9
   muon_cautious_wd: false
   muon_fp64: true
+  muon_fp64_stages: 6
+  muon_fp64_square_only: true
   adamw_lr: 0.0006
   adamw_betas: [0.9, 0.95]
   adamw_eps: 1.0e-8

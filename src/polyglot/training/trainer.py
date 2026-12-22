@@ -337,6 +337,8 @@ class Trainer:
                             steps=self.cfg.optim.muon_ns_steps,
                             eps=ortho_eps,
                             dtype=ortho_dtype,
+                            fp64_stages=self.cfg.optim.muon_fp64_stages,
+                            fp64_square_only=self.cfg.optim.muon_fp64_square_only,
                             use_compile=True,
                         )
                         del dummy
@@ -555,7 +557,11 @@ class Trainer:
             f"ns={self.cfg.optim.muon_ns_steps}",
         ]
         if self.cfg.optim.muon_fp64:
-            muon_tags.append("fp64")
+            if self.cfg.optim.muon_fp64_stages is None:
+                muon_tags.append("fp64")
+            else:
+                sq_tag = ",sq" if self.cfg.optim.muon_fp64_square_only else ""
+                muon_tags.append(f"fp64(k={self.cfg.optim.muon_fp64_stages}{sq_tag}+fp32)")
         if self.cfg.optim.muon_normuon:
             muon_tags.append(f"normuon(b2={self.cfg.optim.muon_beta2})")
         if self.cfg.optim.muon_cautious_wd:

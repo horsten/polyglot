@@ -141,6 +141,8 @@ class OptimConfig:
     muon_beta2: float = 0.9
     muon_cautious_wd: bool = False
     muon_fp64: bool = False
+    muon_fp64_stages: int | None = None
+    muon_fp64_square_only: bool = True
 
     adamw_lr: float = 6e-4
     adamw_betas: tuple[float, float] = (0.9, 0.95)
@@ -186,11 +188,30 @@ class OptimConfig:
             raise ValueError(f"Unsupported muon_ortho: {self.muon_ortho!r}")
         if not isinstance(self.muon_fp64, bool):
             raise ValueError(f"muon_fp64 must be a bool, got {self.muon_fp64!r}")
+        if not isinstance(self.muon_fp64_square_only, bool):
+            raise ValueError(
+                f"muon_fp64_square_only must be a bool, got {self.muon_fp64_square_only!r}"
+            )
         if self.muon_fp64 and self.muon_backend == "torch":
             raise ValueError(
                 "optim.muon_fp64=True requires optim.muon_backend='custom' "
                 "(native torch.optim.Muon hardcodes bfloat16 orthogonalization)."
             )
+        if self.muon_fp64_stages is not None:
+            if isinstance(self.muon_fp64_stages, bool) or not isinstance(
+                self.muon_fp64_stages, int
+            ):
+                raise ValueError(
+                    f"muon_fp64_stages must be an int >= 0 or None, got {self.muon_fp64_stages!r}"
+                )
+            if self.muon_fp64_stages < 0:
+                raise ValueError(
+                    f"muon_fp64_stages must be >= 0, got {self.muon_fp64_stages}"
+                )
+            if not self.muon_fp64:
+                raise ValueError(
+                    "optim.muon_fp64_stages requires optim.muon_fp64=True."
+                )
         if self.muon_lr_scale not in ("spectral", "rms_adamw", "none"):
             raise ValueError(f"Unsupported muon_lr_scale: {self.muon_lr_scale!r}")
         if self.muon_wd_schedule not in ("constant", "coupled_lr"):

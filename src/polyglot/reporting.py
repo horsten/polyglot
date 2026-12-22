@@ -890,7 +890,15 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
     if cfg is None:
         return "Muon + AdamW"
     o = cfg.optim
-    fp64_tag = ",fp64" if getattr(o, "muon_fp64", False) else ""
+    if getattr(o, "muon_fp64", False):
+        k_st = getattr(o, "muon_fp64_stages", None)
+        if k_st is None:
+            fp64_tag = ",fp64"
+        else:
+            sq_tag = "sq" if getattr(o, "muon_fp64_square_only", True) else ""
+            fp64_tag = f",fp64@{k_st}{sq_tag}+fp32"
+    else:
+        fp64_tag = ""
     ortho = (
         "torch.Muon"
         if o.muon_backend == "torch"
