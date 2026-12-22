@@ -1,0 +1,16 @@
+{
+  "stamp-agent-commit": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 hooks/stamp_commit.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
