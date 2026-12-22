@@ -57,7 +57,7 @@ class TransformerOutput:
 class Seq2SeqTransformer(nn.Module):
     """Modular Pre-Norm Encoder-Decoder Transformer in clean PyTorch."""
 
-    def __init__(self, cfg: ModelConfig, pad_id: int = 0) -> None:
+    def __init__(self, cfg: ModelConfig, pad_id: int = 0, *, _skip_init: bool = False) -> None:
         super().__init__()
         self.cfg = cfg
         self.pad_id = pad_id
@@ -99,7 +99,8 @@ class Seq2SeqTransformer(nn.Module):
         if cfg.tie_embeddings and self.shared_embedding is not None:
             self.lm_head.weight = self.shared_embedding.weight
 
-        self._init_weights()
+        if not _skip_init:
+            self._init_weights()
 
     def _init_weights(self) -> None:
         """Initialize weights with `1/sqrt(d_model)` std and residual depth scaling.

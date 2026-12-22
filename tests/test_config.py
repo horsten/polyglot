@@ -450,3 +450,80 @@ def test_atomic_latest_save_hardlinked_best_and_sigint_safety(
     _, _, _, meta_latest = load_checkpoint(latest_pt, device="cpu")
     assert meta_best["step"] == 1
     assert meta_latest["step"] == 2
+
+
+def test_load_checkpoint_releases_all_untyped_storages_without_leak(tmp_path: Path) -> None:
+    import gc
+    import torch
+    from polyglot.checkpoint import load_checkpoint, save_checkpoint
+    from polyglot.model import Seq2SeqTransformer
+    from polyglot.optim import HybridMuonAdamW
+    from polyglot.tokenizer import PolyglotTokenizer
+
+    cfg = load_config(
+        overrides=[
+            "model.vocab_size=320",
+            "model.d_model=64",
+            "model.n_heads=4",
+            "model.n_encoder_layers=1",
+            "model.n_decoder_layers=1",
+            "model.d_ff=128",
+            "model.max_seq_len=32",
+        ]
+    )
+    tok = PolyglotTokenizer.train_from_iterator(
+        ["Dansk test sætning.", "English test sentence."],
+        vocab_size=320,
+        min_frequency=1,
+    )
+    cfg.model.vocab_size = tok.vocab_size
+    ref_model = Seq2SeqTransformer(cfg.model, pad_id=tok.pad_id)
+    opt = HybridMuonAdamW(ref_model, cfg.optim, compile_muon=False)
+    src = torch.randint(1, tok.vocab_size, (2, 8))
+    tgt = torch.randint(1, tok.vocab_size, (2, 8))
+    out = ref_model(src, tgt, labels=tgt)
+    assert out.loss is not None
+    out.loss.backward()
+    opt.step()
+
+    ckpt_file = tmp_path / "leak_probe.pt"
+    save_checkpoint(
+        ckpt_file,
+        model=ref_model,
+        tokenizer=tok,
+        cfg=cfg,
+        optimizer=opt,
+        step=10,
+        epoch=1,
+        best_val_loss=2.5,
+    )
+    ref_sd = {k: v.clone() for k, v in ref_model.state_dict().items()}
+    del out, src, tgt, opt, ref_model
+    gc.collect()
+
+    def _storage_bytes() -> int:
+        return sum(
+            o.nbytes()
+            for o in gc.get_objects()
+            if type(o) is torch.UntypedStorage
+        )
+
+    baseline_bytes = _storage_bytes()
+
+    # Repeatedly load both `include_optimizer=False` (selective zip) and `include_optimizer=True`
+    for idx in range(8):
+        m, t, c, meta = load_checkpoint(
+            ckpt_file,
+            device="cpu",
+            include_optimizer=(idx % 2 == 1),
+        )
+        if idx == 0:
+            for k, v in ref_sd.items():
+                assert torch.equal(v, m.state_dict()[k])
+            assert m.lm_head.weight is m.shared_embedding.weight
+        del m, t, c, meta
+        gc.collect()
+
+    del ref_sd
+    gc.collect()
+    assert _storage_bytes() <= baseline_bytes

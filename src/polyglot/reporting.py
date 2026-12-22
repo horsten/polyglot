@@ -12,6 +12,7 @@ and exports:
 from __future__ import annotations
 
 import bisect
+import ctypes
 import datetime as dt
 import gc
 import html
@@ -1360,6 +1361,29 @@ def _evaluate_saved_checkpoints_for_run(
         except OSError:
             pass
 
+    try:
+        _libc: Any = ctypes.CDLL("libc.so.6")
+    except OSError:
+        _libc = None
+
+    def _trim_glibc_heap() -> None:
+        """Return freed multi-megabyte tensor arenas to the OS after each checkpoint unload."""
+        if _libc is not None:
+            try:
+                _libc.malloc_trim(0)
+            except (OSError, AttributeError):
+                pass
+
+    def _rss_tag() -> str:
+        try:
+            for ln in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+                if ln.startswith("VmRSS:"):
+                    mb = int(ln.split()[1]) / 1024.0
+                    return f" [dim]\\[RSS={mb:,.0f}M][/dim]"
+        except OSError:
+            pass
+        return ""
+
     def _translate_subset(
         ckpt_path: Path,
         subset: list[CanaryPrompt],
@@ -1392,8 +1416,9 @@ def _evaluate_saved_checkpoints_for_run(
             ).translations
             for prompt_obj, hyp_str in zip(group, hyps, strict=True):
                 out[prompt_obj.key] = hyp_str
-        del translator, model
+        del translator, model, tokenizer, cfg
         gc.collect()
+        _trim_glibc_heap()
         return out, meta
 
     def _fmt_missing(missing: list[CanaryPrompt]) -> str:
@@ -1479,7 +1504,7 @@ def _evaluate_saved_checkpoints_for_run(
                 )
             if verbose_log is not None:
                 verbose_log(
-                    f"[green]    ✓[/green] \\[{run.name}] {ckpt_path.name} (s={step:,}, B{beams}) decoded in {dt_s:.2f}s -> cached"
+                    f"[green]    ✓[/green] \\[{run.name}] {ckpt_path.name} (s={step:,}, B{beams}) decoded in {dt_s:.2f}s -> cached{_rss_tag()}"
                 )
         else:
             step = int(cached_entry.get("step", 0))
@@ -1613,7 +1638,7 @@ def _evaluate_saved_checkpoints_for_run(
             run.data_audit.backfilled_prompt_pairs += added_here
             if verbose_log is not None:
                 verbose_log(
-                    f"[green]      ✓[/green] {sckpt.name} (s={step:,}): +{added_here} prompts cached in {dt_s:.2f}s"
+                    f"[green]      ✓[/green] {sckpt.name} (s={step:,}): +{added_here} prompts cached in {dt_s:.2f}s{_rss_tag()}"
                 )
             step_bucket = greedy_cache.setdefault(str(step), {})
             step_changed = False

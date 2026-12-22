@@ -14,11 +14,15 @@ only `--checkpoint path/to/best.pt` with zero external metadata files.
 from __future__ import annotations
 
 from collections.abc import Callable
+import io
+import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import torch
 import torch.nn as nn
+from torch.serialization import _weights_only_unpickler
 
 from polyglot.config import PolyglotConfig
 from polyglot.hardware import resolve_device
@@ -89,6 +93,100 @@ def save_checkpoint(
     return target
 
 
+def _load_checkpoint_payload(
+    path: str | Path,
+    *,
+    include_optimizer: bool,
+) -> dict[str, Any]:
+    """Load checkpoint dict on CPU without `weights_only=False` `_pickle.Unpickler` leaks.
+
+    Note on PyTorch 2.16 + Python 3.13 memory leak:
+        `torch.load(..., weights_only=False)` subclasses C `_pickle.Unpickler` inside `_load`
+        and binds `unpickler.persistent_load = persistent_load`, creating an uncollectable
+        C-level reference cycle retaining `loaded_storages` (~590 MB of `UntypedStorage` per
+        checkpoint) across `gc.collect()`. Using `_weights_only_unpickler` (`weights_only=True`)
+        eliminates the leak completely (`0` retained storages).
+
+    Fast selective load (`include_optimizer=False`):
+        Unpickles `data.pkl` (~35 KB) against `meta` storage stubs first, drops
+        `optimizer_state_dict`, and reads ONLY the `model_state_dict` zip records (~241 MB),
+        skipping ~376 MB (61%) of optimizer buffers on external USB magnetic disks.
+    """
+    if include_optimizer:
+        payload_full: dict[str, Any] = torch.load(path, map_location="cpu", weights_only=True)
+        return payload_full
+
+    fspath = os.fspath(path)
+    try:
+        reader = torch._C.PyTorchFileReader(fspath)
+        byteorder_needs_swap = False
+        if reader.has_record("byteorder"):
+            bo = reader.get_record("byteorder")
+            if bo in (b"little", b"big") and bo.decode() != sys.byteorder:
+                byteorder_needs_swap = True
+
+        meta_map: dict[str, tuple[Any, torch.dtype, int]] = {}
+
+        def _persistent_load_meta(saved_id: Any) -> Any:
+            if not isinstance(saved_id, tuple) or len(saved_id) < 5:
+                raise RuntimeError("Unexpected checkpoint storage tuple")
+            storage_type, key, _location, numel = saved_id[1], saved_id[2], saved_id[3], saved_id[4]
+            dtype = torch.uint8 if storage_type is torch.UntypedStorage else storage_type.dtype
+            entry = meta_map.get(key)
+            if entry is None:
+                nbytes = int(numel) * int(torch._utils._element_size(dtype))
+                meta_u = torch.UntypedStorage(nbytes, device="meta")
+                ts = torch.storage.TypedStorage(wrap_storage=meta_u, dtype=dtype, _internal=True)
+                meta_map[key] = (ts, dtype, nbytes)
+                return ts
+            return entry[0]
+
+        unpickler = _weights_only_unpickler.Unpickler(io.BytesIO(reader.get_record("data.pkl")))
+        unpickler.persistent_load = _persistent_load_meta
+        try:
+            payload: dict[str, Any] = unpickler.load()
+        finally:
+            unpickler.persistent_load = None  # type: ignore[assignment]
+        del unpickler
+
+        payload.pop("optimizer_state_dict", None)
+        meta_cdata_to_spec = {
+            ts._untyped_storage._cdata: (key, dtype, nbytes)
+            for key, (ts, dtype, nbytes) in meta_map.items()
+        }
+
+        raw_msd: dict[str, torch.Tensor] = payload["model_state_dict"]
+        loaded_real: dict[str, torch.UntypedStorage] = {}
+        real_msd: dict[str, torch.Tensor] = {}
+        for name, meta_t in raw_msd.items():
+            key, dtype, nbytes = meta_cdata_to_spec[meta_t.untyped_storage()._cdata]
+            real_u = loaded_real.get(key)
+            if real_u is None:
+                real_u = (
+                    reader.get_storage_from_record(f"data/{key}", nbytes, torch.UntypedStorage)
+                    ._typed_storage()
+                    ._untyped_storage
+                )
+                if byteorder_needs_swap:
+                    real_u.byteswap(dtype)
+                loaded_real[key] = real_u
+            real_t = torch.empty((0,), dtype=meta_t.dtype, device="cpu").set_(
+                real_u,
+                meta_t.storage_offset(),
+                meta_t.size(),
+                meta_t.stride(),
+            )
+            real_msd[name] = real_t
+
+        payload["model_state_dict"] = real_msd
+        del raw_msd, loaded_real, meta_cdata_to_spec, meta_map, reader
+        return payload
+    except Exception:
+        fallback: dict[str, Any] = torch.load(path, map_location="cpu", weights_only=True)
+        fallback.pop("optimizer_state_dict", None)
+        return fallback
+
+
 def load_checkpoint(
     path: str | Path,
     *,
@@ -97,16 +195,16 @@ def load_checkpoint(
 ) -> tuple[Seq2SeqTransformer, PolyglotTokenizer, PolyglotConfig, dict[str, Any]]:
     """Load `(model, tokenizer, config, metadata)` from a single checkpoint file."""
     resolved_device = resolve_device(device) if isinstance(device, str) else device
-    payload = torch.load(path, map_location="cpu", weights_only=False)
-    if not include_optimizer:
-        payload.pop("optimizer_state_dict", None)
+    payload = _load_checkpoint_payload(path, include_optimizer=include_optimizer)
 
     cfg = PolyglotConfig.from_dict(payload["config"])
     tokenizer = PolyglotTokenizer.from_json_str(payload["tokenizer_json"])
-    model = Seq2SeqTransformer(cfg.model, pad_id=tokenizer.pad_id)
+    model = Seq2SeqTransformer(cfg.model, pad_id=tokenizer.pad_id, _skip_init=True)
     raw_sd = payload.pop("model_state_dict")
-    model.load_state_dict(clean_state_dict(raw_sd), strict=True)
+    cleaned_sd = clean_state_dict(raw_sd)
     del raw_sd
+    model.load_state_dict(cleaned_sd, strict=True)
+    del cleaned_sd
     model.to(resolved_device)
     model.eval()
 
