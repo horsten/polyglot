@@ -43,12 +43,18 @@ import json
 import math
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, overload
 
 import torch
 import torch.nn as nn
 
 from polyglot.config import MuonLRScaleType, MuonOrthoType, OptimConfig
+
+# Fused C++ ATen multi-tensor kernels (used by PyTorch's built-in optimizers; omitted from `torch.__all__`)
+_foreach_mul_ = torch._foreach_mul_  # pyright: ignore[reportPrivateImportUsage]
+_foreach_add_ = torch._foreach_add_  # pyright: ignore[reportPrivateImportUsage]
+_foreach_add = torch._foreach_add  # pyright: ignore[reportPrivateImportUsage]
+_foreach_copy_ = torch._foreach_copy_  # pyright: ignore[reportPrivateImportUsage]
 
 NS_DEFAULT_COEFFS: tuple[float, float, float] = (3.4445, -4.7750, 2.0315)
 
@@ -696,147 +702,161 @@ class Muon(torch.optim.Optimizer):
                         f"Muon only supports 2D matrix parameters; got shape {tuple(p.shape)}."
                     )
 
-    @torch.no_grad()
-    def step(self, closure: Any = None) -> torch.Tensor | None:
-        loss = None
+    @overload
+    def step(self, closure: None = None) -> None: ...
+
+    @overload
+    def step(self, closure: Callable[[], float]) -> float: ...
+
+    def step(self, closure: Callable[[], float] | None = None) -> float | None:
+        loss: float | None = None
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
 
-        for group in self.param_groups:
-            lr: float = group["lr"]
-            wd: float = group["weight_decay"]
-            momentum: float = group["momentum"]
-            nesterov: bool = group["nesterov"]
-            ns_steps: int = group["ns_steps"]
-            eps: float = group["eps"]
-            lr_scale_mode: MuonLRScaleType = group["lr_scale"]
-            ortho_method: MuonOrthoType = group.get("ortho_method", "newton_schulz")
-            use_normuon: bool = group.get("normuon", False)
-            beta2: float = group.get("beta2", 0.9)
-            use_cautious: bool = group.get("cautious_wd", False)
-            use_fp64: bool = bool(group.get("fp64", False))
-            fp64_stages: int | None = group.get("fp64_stages", None)
-            fp64_square_only: bool = bool(group.get("fp64_square_only", True))
-            compile_ns: bool = group.get("compile_ns", True)
-            ortho_dtype = torch.float64 if use_fp64 else torch.bfloat16
-            sec_dtype = torch.float64 if use_fp64 else torch.float32
-            eff_eps = min(eps, 1e-16) if use_fp64 else eps
+        with torch.no_grad():
+            for group in self.param_groups:
+                lr: float = group["lr"]
+                wd: float = group["weight_decay"]
+                momentum: float = group["momentum"]
+                nesterov: bool = group["nesterov"]
+                ns_steps: int = group["ns_steps"]
+                eps: float = group["eps"]
+                lr_scale_mode: MuonLRScaleType = group["lr_scale"]
+                ortho_method: MuonOrthoType = group.get("ortho_method", "newton_schulz")
+                use_normuon: bool = group.get("normuon", False)
+                beta2: float = group.get("beta2", 0.9)
+                use_cautious: bool = group.get("cautious_wd", False)
+                use_fp64: bool = bool(group.get("fp64", False))
+                fp64_stages: int | None = group.get("fp64_stages", None)
+                fp64_square_only: bool = bool(group.get("fp64_square_only", True))
+                compile_ns: bool = group.get("compile_ns", True)
+                ortho_dtype = torch.float64 if use_fp64 else torch.bfloat16
+                sec_dtype = torch.float64 if use_fp64 else torch.float32
+                eff_eps = min(eps, 1e-16) if use_fp64 else eps
 
-            # Bucket active parameters by (shape, dtype, device) for batched 3D orthogonalization
-            buckets: dict[
-                tuple[torch.Size, torch.dtype, torch.device],
-                tuple[
-                    list[torch.Tensor],
-                    list[torch.Tensor],
-                    list[torch.Tensor],
-                    list[torch.Tensor],
-                    list[bool],
-                ],
-            ] = {}
+                # Bucket active parameters by (shape, dtype, device) for batched 3D orthogonalization
+                buckets: dict[
+                    tuple[torch.Size, torch.dtype, torch.device],
+                    tuple[
+                        list[torch.Tensor],
+                        list[torch.Tensor],
+                        list[torch.Tensor],
+                        list[torch.Tensor],
+                        list[bool],
+                    ],
+                ] = {}
 
-            for p in group["params"]:
-                if p.grad is None:
-                    continue
-                state = self.state[p]
-                buf_dtype = torch.float64 if use_fp64 else p.dtype
-                if "momentum_buffer" not in state:
-                    state["momentum_buffer"] = torch.zeros_like(p, dtype=buf_dtype)
-                elif state["momentum_buffer"].dtype != buf_dtype:
-                    state["momentum_buffer"] = state["momentum_buffer"].to(dtype=buf_dtype)
+                for p in group["params"]:
+                    if p.grad is None:
+                        continue
+                    state = self.state[p]
+                    buf_dtype = torch.float64 if use_fp64 else p.dtype
+                    if "momentum_buffer" not in state:
+                        state["momentum_buffer"] = torch.zeros_like(p, dtype=buf_dtype)
+                    elif state["momentum_buffer"].dtype != buf_dtype:
+                        state["momentum_buffer"] = state["momentum_buffer"].to(dtype=buf_dtype)
 
-                is_new_sec = False
-                if use_normuon:
-                    if "second_momentum_buffer" not in state:
-                        sec_shape = (p.size(0), 1) if p.size(0) >= p.size(1) else (1, p.size(1))
-                        state["second_momentum_buffer"] = torch.zeros(
-                            sec_shape, device=p.device, dtype=sec_dtype
-                        )
-                        is_new_sec = True
-                    elif state["second_momentum_buffer"].dtype != sec_dtype:
-                        state["second_momentum_buffer"] = state["second_momentum_buffer"].to(
-                            dtype=sec_dtype
-                        )
+                    is_new_sec = False
+                    if use_normuon:
+                        if "second_momentum_buffer" not in state:
+                            sec_shape = (
+                                (p.size(0), 1) if p.size(0) >= p.size(1) else (1, p.size(1))
+                            )
+                            state["second_momentum_buffer"] = torch.zeros(
+                                sec_shape, device=p.device, dtype=sec_dtype
+                            )
+                            is_new_sec = True
+                        elif state["second_momentum_buffer"].dtype != sec_dtype:
+                            state["second_momentum_buffer"] = state["second_momentum_buffer"].to(
+                                dtype=sec_dtype
+                            )
 
-                key = (p.shape, p.dtype, p.device)
-                if key not in buckets:
-                    buckets[key] = ([], [], [], [], [])
-                p_list, g_list, b_list, s_list, new_list = buckets[key]
-                p_list.append(p)
-                g_list.append(p.grad)
-                b_list.append(state["momentum_buffer"])
-                if use_normuon:
-                    s_list.append(state["second_momentum_buffer"])
-                    new_list.append(is_new_sec)
+                    key = (p.shape, p.dtype, p.device)
+                    if key not in buckets:
+                        buckets[key] = ([], [], [], [], [])
+                    p_list, g_list, b_list, s_list, new_list = buckets[key]
+                    p_list.append(p)
+                    g_list.append(p.grad)
+                    b_list.append(state["momentum_buffer"])
+                    if use_normuon:
+                        s_list.append(state["second_momentum_buffer"])
+                        new_list.append(is_new_sec)
 
-            for (shape, dtype, _device), (ps, gs, bufs, sec_bufs, sec_is_new) in buckets.items():
-                # 1. Fused multi-tensor momentum accumulation: B_t = mu * B_{t-1} + G_t
-                buf_dtype = torch.float64 if use_fp64 else dtype
-                gs_acc = [g.to(dtype=buf_dtype) if g.dtype != buf_dtype else g for g in gs]
-                torch._foreach_mul_(bufs, momentum)
-                torch._foreach_add_(bufs, gs_acc)
-                update_inputs = (
-                    torch._foreach_add(gs_acc, bufs, alpha=momentum) if nesterov else bufs
-                )
+                for (shape, dtype, _device), (
+                    ps,
+                    gs,
+                    bufs,
+                    sec_bufs,
+                    sec_is_new,
+                ) in buckets.items():
+                    # 1. Fused multi-tensor momentum accumulation: B_t = mu * B_{t-1} + G_t
+                    buf_dtype = torch.float64 if use_fp64 else dtype
+                    gs_acc = [g.to(dtype=buf_dtype) if g.dtype != buf_dtype else g for g in gs]
+                    _foreach_mul_(bufs, momentum)
+                    _foreach_add_(bufs, gs_acc)
+                    update_inputs = (
+                        _foreach_add(gs_acc, bufs, alpha=momentum) if nesterov else bufs
+                    )
 
-                # 2. Batched 3D orthogonalization (Newton-Schulz or Polar Express)
-                stacked = torch.stack(update_inputs, dim=0)
-                ortho_3d = _run_orthogonalizer(
-                    stacked,
-                    method=ortho_method,
-                    steps=ns_steps,
-                    eps=eff_eps,
-                    dtype=ortho_dtype,
-                    fp64_stages=fp64_stages,
-                    fp64_square_only=fp64_square_only,
-                    use_compile=compile_ns,
-                )
+                    # 2. Batched 3D orthogonalization (Newton-Schulz or Polar Express)
+                    stacked = torch.stack(update_inputs, dim=0)
+                    ortho_3d = _run_orthogonalizer(
+                        stacked,
+                        method=ortho_method,
+                        steps=ns_steps,
+                        eps=eff_eps,
+                        dtype=ortho_dtype,
+                        fp64_stages=fp64_stages,
+                        fp64_square_only=fp64_square_only,
+                        use_compile=compile_ns,
+                    )
 
-                # 3. Optional NorMuon factored 2nd-moment variance reduction (preserving ||O||_F)
-                if use_normuon and sec_bufs:
-                    red_dim = -1 if shape[0] >= shape[1] else -2
-                    red_size = shape[red_dim]
-                    clamp_floor = 1e-20 if use_fp64 else 1e-10
-                    v_mean = ortho_3d.to(sec_dtype).square().mean(dim=red_dim, keepdim=True)
-                    v_norm = (v_mean.sum(dim=(-2, -1), keepdim=True) * red_size).sqrt()
+                    # 3. Optional NorMuon factored 2nd-moment variance reduction (preserving ||O||_F)
+                    if use_normuon and sec_bufs:
+                        red_dim = -1 if shape[0] >= shape[1] else -2
+                        red_size = shape[red_dim]
+                        clamp_floor = 1e-20 if use_fp64 else 1e-10
+                        v_mean = ortho_3d.to(sec_dtype).square().mean(dim=red_dim, keepdim=True)
+                        v_norm = (v_mean.sum(dim=(-2, -1), keepdim=True) * red_size).sqrt()
 
-                    sec_stack = torch.stack(sec_bufs, dim=0)
-                    if all(sec_is_new):
-                        sec_stack.copy_(v_mean)
-                    else:
-                        sec_stack.lerp_(v_mean, 1.0 - beta2)
-                    torch._foreach_copy_(sec_bufs, list(sec_stack.unbind(dim=0)))
+                        sec_stack = torch.stack(sec_bufs, dim=0)
+                        if all(sec_is_new):
+                            sec_stack.copy_(v_mean)
+                        else:
+                            sec_stack.lerp_(v_mean, 1.0 - beta2)
+                        _foreach_copy_(sec_bufs, list(sec_stack.unbind(dim=0)))
 
-                    step_size = sec_stack.clamp_min(clamp_floor).rsqrt()
-                    scaled_sq = (v_mean * red_size) * step_size.square()
-                    v_norm_new = scaled_sq.sum(dim=(-2, -1), keepdim=True).sqrt()
-                    final_scale = step_size * (v_norm / v_norm_new.clamp_min(clamp_floor))
-                    ortho_3d = ortho_3d * final_scale.to(ortho_3d.dtype)
+                        step_size = sec_stack.clamp_min(clamp_floor).rsqrt()
+                        scaled_sq = (v_mean * red_size) * step_size.square()
+                        v_norm_new = scaled_sq.sum(dim=(-2, -1), keepdim=True).sqrt()
+                        final_scale = step_size * (v_norm / v_norm_new.clamp_min(clamp_floor))
+                        ortho_3d = ortho_3d * final_scale.to(ortho_3d.dtype)
 
-                # 4. Decoupled (or Cautious) weight decay & orthogonalized step
-                effective_lr = lr * compute_muon_lr_scale(shape, lr_scale_mode)
-                if use_fp64 and dtype != torch.float64:
-                    p_stack = torch.stack(ps, dim=0).to(torch.float64)
-                    g_cast = ortho_3d.to(torch.float64)
-                    if use_cautious and wd != 0.0:
+                    # 4. Decoupled (or Cautious) weight decay & orthogonalized step
+                    effective_lr = lr * compute_muon_lr_scale(shape, lr_scale_mode)
+                    if use_fp64 and dtype != torch.float64:
+                        p_stack = torch.stack(ps, dim=0).to(torch.float64)
+                        g_cast = ortho_3d.to(torch.float64)
+                        if use_cautious and wd != 0.0:
+                            mask = (g_cast * p_stack) >= 0
+                            p_stack.sub_(effective_lr * g_cast + (lr * wd) * p_stack * mask)
+                        else:
+                            if wd != 0.0:
+                                p_stack.mul_(1.0 - lr * wd)
+                            p_stack.add_(g_cast, alpha=-effective_lr)
+                        _foreach_copy_(ps, list(p_stack.to(dtype).unbind(dim=0)))
+                    elif use_cautious and wd != 0.0:
+                        p_stack = torch.stack(ps, dim=0)
+                        g_cast = ortho_3d.to(dtype)
                         mask = (g_cast * p_stack) >= 0
                         p_stack.sub_(effective_lr * g_cast + (lr * wd) * p_stack * mask)
+                        _foreach_copy_(ps, list(p_stack.unbind(dim=0)))
                     else:
                         if wd != 0.0:
-                            p_stack.mul_(1.0 - lr * wd)
-                        p_stack.add_(g_cast, alpha=-effective_lr)
-                    torch._foreach_copy_(ps, list(p_stack.to(dtype).unbind(dim=0)))
-                elif use_cautious and wd != 0.0:
-                    p_stack = torch.stack(ps, dim=0)
-                    g_cast = ortho_3d.to(dtype)
-                    mask = (g_cast * p_stack) >= 0
-                    p_stack.sub_(effective_lr * g_cast + (lr * wd) * p_stack * mask)
-                    torch._foreach_copy_(ps, list(p_stack.unbind(dim=0)))
-                else:
-                    if wd != 0.0:
-                        torch._foreach_mul_(ps, 1.0 - lr * wd)
-                    ortho_list = list(ortho_3d.to(dtype).unbind(dim=0))
-                    torch._foreach_add_(ps, ortho_list, alpha=-effective_lr)
+                            _foreach_mul_(ps, 1.0 - lr * wd)
+                        ortho_list = list(ortho_3d.to(dtype).unbind(dim=0))
+                        _foreach_add_(ps, ortho_list, alpha=-effective_lr)
 
         return loss
 

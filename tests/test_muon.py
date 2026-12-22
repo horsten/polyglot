@@ -11,6 +11,7 @@ from polyglot.optim import (
     POLAR_EXPRESS_32,
     HybridMuonAdamW,
     LRSchedule,
+    Muon,
     compute_polar_express_schedule,
     get_polar_express_schedule,
     partition_parameters,
@@ -585,5 +586,32 @@ def test_polar_express_on_the_fly_generation_and_persistent_disk_cache(
     assert muon_mod._POLAR_EXPRESS_MEM_CACHE[key_24] == sched_24
 
 
+def test_muon_step_closure_and_no_grad_semantics() -> None:
+    torch.manual_seed(101)
+    w = torch.nn.Parameter(torch.randn(16, 16))
+    opt = Muon([w], lr=0.05, ortho_method="polar_express", ns_steps=5, compile_ns=False)
 
+    # 1. Standard no-closure step returns None and updates parameters without tracking autograd
+    loss0 = (w.square().sum())
+    loss0.backward()
+    w_before = w.detach().clone()
+    ret_none = opt.step()
+    assert ret_none is None
+    assert w.grad_fn is None
+    assert not torch.allclose(w, w_before)
+
+    # 2. Closure step runs closure under enable_grad() (even inside outer no_grad) and returns loss
+    def closure() -> float:
+        opt.zero_grad()
+        val = w.square().sum()
+        val.backward()
+        return float(val.item())
+
+    w_mid = w.detach().clone()
+    with torch.no_grad():
+        ret_loss = opt.step(closure)
+    assert isinstance(ret_loss, float)
+    assert ret_loss < float(loss0.item())
+    assert w.grad_fn is None
+    assert not torch.allclose(w, w_mid)
 
