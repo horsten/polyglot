@@ -194,8 +194,9 @@ class OptimConfig:
 
 
 def default_canary_prompts() -> list[dict[str, str]]:
-    """Curated diagnostic prompts probing key Danish <-> English linguistic milestones."""
+    """Curated 30-prompt diagnostic suite (+ 2 OPUS val[0] samples = 32 total 5-axis probes)."""
     return [
+        # --- Original 14 curated probes (+ 2 OPUS val[0] samples = 16 legacy probes) ---
         {
             "to": "da",
             "text": "I have no choice — unfortunately, we have to leave Copenhagen tonight.",
@@ -220,7 +221,6 @@ def default_canary_prompts() -> list[dict[str, str]]:
             "to": "da",
             "text": "Have you ever tasted traditional Danish berry pudding with cream on a summer evening?",
         },
-        # Non-isomorphic pragmatic probes (en -> da): subtle Danish particles/reflexives absent in English
         {
             "to": "da",
             "text": "I told you it wouldn't be as easy as it looked!",
@@ -237,7 +237,6 @@ def default_canary_prompts() -> list[dict[str, str]]:
             "to": "da",
             "text": "Wait a second, let me check if the back door is locked.",
         },
-        # Non-isomorphic pragmatic probes (da -> en): untranslatable Danish verbs/particles/constructions
         {
             "to": "en",
             "text": "Så slipper vi i det mindste for at køre hele vejen tilbage i mørke.",
@@ -253,6 +252,72 @@ def default_canary_prompts() -> list[dict[str, str]]:
         {
             "to": "en",
             "text": "Det var da trods alt godt, at ingen kom noget til i ulykken.",
+        },
+        # --- 8 New Linguistic & Reasoning Probes (en -> da) ---
+        {
+            "to": "da",
+            "text": "The doctor asked Thomas to take off his shirt so he could listen to his heart.",
+        },
+        {
+            "to": "da",
+            "text": "Although she had never visited the island before, she quickly found the narrow path down to the lighthouse.",
+        },
+        {
+            "to": "da",
+            "text": "Having lived in Aarhus for ten years, she knew every shortcut through the old city center.",
+        },
+        {
+            "to": "da",
+            "text": "We eventually realized that the actual price was almost twice as high as what they had advertised.",
+        },
+        {
+            "to": "da",
+            "text": "She thought her ticket was fine, but the inspector gave her a fine because her phone had no charge left.",
+        },
+        {
+            "to": "da",
+            "text": "Don't just stand out in the pouring rain — come inside and hang your wet coat in the hall.",
+        },
+        {
+            "to": "da",
+            "text": "The old summer house behind the tall trees is much too cold to live in during the winter.",
+        },
+        {
+            "to": "da",
+            "text": "Nobody could explain what had happened, or who was responsible for leaving the front door open.",
+        },
+        # --- 8 New Linguistic & Reasoning Probes (da -> en) ---
+        {
+            "to": "en",
+            "text": "Mon ikke det snart holder op med at regne, så vi kan spise aftensmad ude på terrassen?",
+        },
+        {
+            "to": "en",
+            "text": "Hvis tilbuddet ikke længere er aktuelt, kan vi eventuelt finde en anden løsning inden udgangen af måneden.",
+        },
+        {
+            "to": "en",
+            "text": "I bogen opdager politiet hurtigt, at manden kun havde været gift i få uger, før han blev myrdet med gift.",
+        },
+        {
+            "to": "en",
+            "text": "Du havde helt ret — den første ret på menuen var faktisk ret stærk, men den smagte fantastisk.",
+        },
+        {
+            "to": "en",
+            "text": "Priserne i hovedstaden er steget støt gennem de seneste fem år, selvom renten blev sat op for et år siden.",
+        },
+        {
+            "to": "en",
+            "text": "Der tales stadig meget om sagen, men indtil videre er ingen blevet sigtet af politiet.",
+        },
+        {
+            "to": "en",
+            "text": "Alle ved bordet grinede så højt af hendes historie, at hun måtte vente et øjeblik med at fortsætte.",
+        },
+        {
+            "to": "en",
+            "text": "Vi bliver nødt til at slå koldt vand i blodet og vente på, at alle tallene er kontrolleret.",
         },
     ]
 
@@ -275,7 +340,7 @@ class TrainingConfig:
     label_smoothing: float = 0.1
     log_every: int = 50
     eval_every: int = 1_000
-    save_every: int = 2_000
+    save_every: int = 1_000
     eval_bleu_samples: int = 200
     canary_prompts: list[dict[str, str]] = field(default_factory=default_canary_prompts)
 

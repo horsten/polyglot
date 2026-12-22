@@ -70,9 +70,9 @@ Internal NVMe SSD free space is limited (~90 GB), whereas an **8 TB external USB
 
 - **Archive Root**: `/run/media/th/Library/scratch/polyglot/checkpoints/<run_name>/`
 - **Automatic Zero-Stall Retirement During Training**:
-  - Set `training.archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints` in YAML presets (`configs/{default_60m,polar_express_60m,augmented_60m}.yaml`).
-  - Every `save_every` (`2,000`) steps, `Trainer` atomically renames the outgoing `latest.pt` on the local NVMe SSD (`<0.1 ms`) and moves it to `/run/media/th/Library/scratch/polyglot/checkpoints/<run_name>/step_XXXXXX.pt` on a background thread (`ThreadPoolExecutor(max_workers=1)`).
-  - Local NVMe usage stays capped at `best.pt` + `latest.pt` (`~1.2 GB` per active run), GPU training never stalls on USB magnetic disk I/O, and every 2,000-step checkpoint remains available for future canary backfilling or retrospective evaluation.
+  - Set `training.archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints` and `training.save_every: 1000` (matching `eval_every: 1000`) in YAML presets.
+  - Every `save_every` (`1,000`) steps, `Trainer` atomically renames the outgoing `latest.pt` on the local NVMe SSD (`<0.1 ms`) and moves it to `/run/media/th/Library/scratch/polyglot/checkpoints/<run_name>/step_XXXXXX.pt` on a background thread (`ThreadPoolExecutor(max_workers=1)`).
+  - Local NVMe usage stays capped at `best.pt` + `latest.pt` (`~1.2 GB` per active run), GPU training never stalls on USB magnetic disk I/O, and every 1,000-step eval checkpoint remains available for future canary backfilling or retrospective evaluation.
 - **Manual Retirement of Completed Runs**:
   - Once a run finishes, `latest.pt` can be moved to `/run/media/th/Library/scratch/polyglot/checkpoints/<run_name>/step_050000.pt` while keeping `best.pt`, `config.yaml`, and `metrics.jsonl` in `checkpoints/<run_name>/`.
   - Note for sandboxed agents: `/run/media/th/Library` is outside the workspace directory, so commands reading or writing `/run/media/th/Library/scratch` require `BypassSandbox: true`.

@@ -187,10 +187,17 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
     assert md_report.exists()
     md_text = md_report.read_text(encoding="utf-8")
     assert "Side-by-Side Canary" in md_text
+    assert "5-Axis Linguistic & Reasoning Capability Profile" in md_text
+    assert md_text.count("## 1b. 5-Axis Linguistic & Reasoning Capability Profile") == 1
     assert "Epochs (Steps/Ep)" in md_text
     assert "Saved Checkpoints Head-to-Head" in md_text
     html_text = html_report.read_text(encoding="utf-8")
     assert "Validation NLL Loss vs. Step" in html_text
+    assert 'id="reasoning-chart"' in html_text
+    assert 'id="cap-axis-group"' in html_text
+    assert 'data-capaxis="anchor_5axes"' in html_text
+    assert 'data-cat="semantic"' in html_text
+    assert 'data-cat="lexical"' in html_text
     assert 'data-xaxis="epoch"' in html_text
     assert 'data-xaxis="log_epoch"' in html_text
     assert 'id="run-toggle-bar"' in html_text
