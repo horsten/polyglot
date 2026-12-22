@@ -176,6 +176,48 @@ def default_canary_prompts() -> list[dict[str, str]]:
             "to": "en",
             "text": "I morgen tager vi toget til Aarhus, hvis vejret ellers tillader det.",
         },
+        {
+            "to": "en",
+            "text": "Vi spiste klassisk dansk smørrebrød til frokost nær Det Ægæiske Hav.",
+        },
+        {
+            "to": "da",
+            "text": "Have you ever tasted traditional Danish berry pudding with cream on a summer evening?",
+        },
+        # Non-isomorphic pragmatic probes (en -> da): subtle Danish particles/reflexives absent in English
+        {
+            "to": "da",
+            "text": "I told you it wouldn't be as easy as it looked!",
+        },
+        {
+            "to": "da",
+            "text": "You haven't forgotten our appointment tomorrow morning, have you?",
+        },
+        {
+            "to": "da",
+            "text": "I'm really looking forward to a quiet weekend at home.",
+        },
+        {
+            "to": "da",
+            "text": "Wait a second, let me check if the back door is locked.",
+        },
+        # Non-isomorphic pragmatic probes (da -> en): untranslatable Danish verbs/particles/constructions
+        {
+            "to": "en",
+            "text": "Så slipper vi i det mindste for at køre hele vejen tilbage i mørke.",
+        },
+        {
+            "to": "en",
+            "text": "Det gør vel ikke noget, hvis jeg åbner vinduet et øjeblik?",
+        },
+        {
+            "to": "en",
+            "text": "Der sad to gamle mænd på bænken nede ved havnen og spillede skak.",
+        },
+        {
+            "to": "en",
+            "text": "Det var da trods alt godt, at ingen kom noget til i ulykken.",
+        },
     ]
 
 

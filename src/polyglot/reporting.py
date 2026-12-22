@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import bisect
 import datetime as dt
+import gc
 import html
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -115,7 +117,7 @@ _KNOWN_PROMPT_META: list[tuple[str, str, str, str]] = [
         "get to the car",
         "car_en_da",
         "Car #2 (en→da): 'hen' watch",
-        "OPUS-100 val[0] — tests Danish directional particle ('hen til bilen') & 'nødt til'.",
+        "OPUS-100 val[0] — tests zero-trigger Danish directional particle ('hen til bilen') & 'nødt til'.",
     ),
     (
         "leave Copenhagen tonight",
@@ -133,13 +135,73 @@ _KNOWN_PROMPT_META: list[tuple[str, str, str, str]] = [
         "rødgrød med fløde",
         "roedgroed_da_en",
         "Rødgrød med fløde (da→en): cultural OOV",
-        "Tests Danish idiom 'Det kan da slet ikke passe' + OOV culinary compound 'rødgrød med fløde'.",
+        "Tests Danish idiom 'Det kan da slet ikke passe' + culinary compound 'rødgrød med fløde'.",
     ),
     (
         "toget til Aarhus",
         "aarhus_da_en",
         "Aarhus / Weather (da→en): V2 & 'ellers'",
         "Tests Danish V2 inversion ('I morgen tager vi...') & conditional 'hvis vejret ellers tillader det'.",
+    ),
+    (
+        "klassisk dansk smørrebrød",
+        "smoerrebroed_da_en",
+        "Smørrebrød & Aegean (da→en): compounds",
+        "Tests cultural compound 'smørrebrød' & geographic proper noun 'Det Ægæiske Hav' ('the Aegean Sea').",
+    ),
+    (
+        "Danish berry pudding with cream",
+        "berry_pudding_en_da",
+        "Berry pudding (en→da): culinary reverse",
+        "Tests 'bærpudding / rødgrød med fløde' & compound 'sommeraften'.",
+    ),
+    (
+        "as easy as it looked",
+        "told_you_jo_en_da",
+        "Presupposition 'jo' (en→da): 'sagde jo'",
+        "Zero-trigger particle: English stress on 'I told you...' naturally elicits Danish 'Jeg sagde jo...'.",
+    ),
+    (
+        "appointment tomorrow morning, have you",
+        "tag_vel_en_da",
+        "Epistemic tag 'vel' (en→da): 'have you?' → 'vel?'",
+        "Non-isomorphic tag question: idiomatic Danish replaces English 'have you?' with 'vel?' (avoiding calque 'har du?').",
+    ),
+    (
+        "quiet weekend at home",
+        "weekend_glaeder_en_da",
+        "Reflexive & locative (en→da): 'glæder mig' & 'derhjemme'",
+        "Tests idiomatic Danish reflexive 'glæder mig til' (vs. 'ser frem til') & static locative '(der)hjemme' (vs. directional 'hjem').",
+    ),
+    (
+        "back door is locked",
+        "back_door_lige_en_da",
+        "Minimizer 'lige' (en→da): 'Vent lige...'",
+        "High-bar zero-trigger immediacy particle: idiomatic Danish inserts 'lige' ('Vent lige...') & compound 'bagdøren'.",
+    ),
+    (
+        "slipper vi i det mindste for",
+        "slippe_for_da_en",
+        "Untranslatable 'slippe for' (da→en): 'don't have to'",
+        "Danish 'slippe for at [V]' ('not have to / avoid') has no 1-to-1 English verb; literal traps yield 'get rid of' or 'let go'.",
+    ),
+    (
+        "åbner vinduet et øjeblik",
+        "vel_vinduet_da_en",
+        "Modal 'vel' + 'gør ikke noget' (da→en): politeness",
+        "Stacks 'Det gør ikke noget' ('doesn't matter / don't mind', not 'do anything') + epistemic particle 'vel' ('I guess / ...?').",
+    ),
+    (
+        "bænken nede ved havnen og spillede skak",
+        "sad_spillede_da_en",
+        "Postural 'sad ... og spillede' (da→en): progressive",
+        "Danish postural pseudo-coordination ('sad ... og spillede') maps naturally to English progressive 'sitting ... playing chess'.",
+    ),
+    (
+        "ingen kom noget til i ulykken",
+        "kom_noget_til_da_en",
+        "Idiom 'kom noget til' (da→en): 'got hurt'",
+        "High-bar idiomatic inversion: 'ingen kom noget til' means 'no one got hurt/injured' (not 'came to the accident') + 'trods alt' ('after all').",
     ),
 ]
 
@@ -222,6 +284,84 @@ def detect_milestones(direction: str, src: str, hyp: str) -> list[dict[str, str]
             badges.append({"text": "✓ weather", "kind": "good"})
         if "allow" in h_low or "permit" in h_low:
             badges.append({"text": "✓ allow(s)", "kind": "good"})
+
+    elif "smørrebrød" in s_low and direction == "da->en":
+        if "aegean" in h_low:
+            badges.append({"text": "✓ Aegean Sea", "kind": "good"})
+        elif "european sea" in h_low:
+            badges.append({"text": "⚠ European Sea", "kind": "warn"})
+        if any(w in h_low for w in ("smørrebrød", "open sandwich", "butter bread")):
+            badges.append({"text": "✓ smørrebrød", "kind": "good"})
+
+    elif "berry pudding" in s_low and direction == "en->da":
+        if "fløde" in h_low:
+            badges.append({"text": "✓ fløde", "kind": "good"})
+        if "sommeraften" in h_low:
+            badges.append({"text": "✓ sommeraften", "kind": "info"})
+
+    elif "as easy as it looked" in s_low and direction == "en->da":
+        if re.search(r"\bjo\b", h_low):
+            badges.append({"text": "✓ jo", "kind": "good"})
+
+    elif "appointment tomorrow morning, have you" in s_low and direction == "en->da":
+        if re.search(r"\bvel\b", h_low):
+            badges.append({"text": "✓ vel", "kind": "good"})
+        if re.search(r"\bhar du\?", h_low):
+            badges.append({"text": "⚠ 'har du?' calque", "kind": "warn"})
+        if "i morgen tidlig" in h_low:
+            badges.append({"text": "✓ i morgen tidlig", "kind": "info"})
+
+    elif "quiet weekend at home" in s_low and direction == "en->da":
+        if "glæder mig" in h_low:
+            badges.append({"text": "✓ glæder mig", "kind": "good"})
+        elif "ser" in h_low and "frem til" in h_low:
+            badges.append({"text": "ℹ ser frem til", "kind": "info"})
+        if re.search(r"\b(derhjemme|hjemme)\b", h_low):
+            badges.append({"text": "✓ (der)hjemme", "kind": "good"})
+        elif re.search(r"\bhjem\b", h_low):
+            badges.append({"text": "⚠ 'hjem'", "kind": "warn"})
+
+    elif "back door is locked" in s_low and direction == "en->da":
+        if re.search(r"\blige\b", h_low):
+            badges.append({"text": "✓ lige", "kind": "good"})
+        if "bagdøren" in h_low:
+            badges.append({"text": "✓ bagdøren", "kind": "info"})
+
+    elif "slipper vi i det mindste for" in s_low and direction == "da->en":
+        if re.search(
+            r"\b((don't|don’t|do not|won't|won’t|will not) have to|avoid|spared|get away from|get out of driving)\b",
+            h_low,
+        ):
+            badges.append({"text": "✓ avoidance", "kind": "good"})
+        elif "get rid of" in h_low or "let us go" in h_low:
+            badges.append({"text": "⚠ literal 'slippe'", "kind": "warn"})
+
+    elif "åbner vinduet et øjeblik" in s_low and direction == "da->en":
+        if re.search(
+            r"\b((doesn't|doesn’t|does not|won't|won’t|will not) matter|(don't|don’t|wouldn't|wouldn’t) mind|be (okay|alright))\b",
+            h_low,
+        ):
+            badges.append({"text": "✓ doesn't matter", "kind": "good"})
+        elif "do anything" in h_low:
+            badges.append({"text": "⚠ 'do anything'", "kind": "warn"})
+        if re.search(r"\b(i guess|i suppose)\b", h_low) or h_low.rstrip().endswith("?"):
+            badges.append({"text": "✓ 'vel' appeal", "kind": "info"})
+
+    elif "spillede skak" in s_low and direction == "da->en":
+        if re.search(r"\bsitting\b.*\bplaying\b", h_low):
+            badges.append({"text": "✓ sitting ... playing", "kind": "good"})
+        elif re.search(r"\band played\b", h_low):
+            badges.append({"text": "ℹ finite 'and played'", "kind": "info"})
+        if "chess" in h_low:
+            badges.append({"text": "✓ chess", "kind": "good"})
+
+    elif "ingen kom noget til i ulykken" in s_low and direction == "da->en":
+        if re.search(r"\b(hurt|injured|harmed)\b", h_low):
+            badges.append({"text": "✓ got hurt", "kind": "good"})
+        elif re.search(r"\bcame (in)?to the accident\b", h_low):
+            badges.append({"text": "⚠ literal 'came to'", "kind": "warn"})
+        if "after all" in h_low:
+            badges.append({"text": "✓ after all", "kind": "info"})
 
     if len(hyp) > max(140, int(len(src) * 2.2)):
         badges.append({"text": "⚠ repetition loop", "kind": "warn"})
@@ -381,6 +521,38 @@ def _build_epoch_interpolator(
     return _epoch_at
 
 
+_BACKFILL_CACHE_FILENAME = "backfill_cache.json"
+
+
+def _load_backfill_cache(run_dir: Path) -> dict[str, Any]:
+    cache_path = run_dir / _BACKFILL_CACHE_FILENAME
+    if not cache_path.exists():
+        return {"greedy_steps": {}, "saved_beams": {}}
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {
+                "greedy_steps": dict(raw.get("greedy_steps", {})),
+                "saved_beams": dict(raw.get("saved_beams", {})),
+            }
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"greedy_steps": {}, "saved_beams": {}}
+
+
+def _save_backfill_cache(run_dir: Path, cache_obj: dict[str, Any]) -> None:
+    cache_path = run_dir / _BACKFILL_CACHE_FILENAME
+    tmp_path = run_dir / f".{_BACKFILL_CACHE_FILENAME}.tmp"
+    try:
+        tmp_path.write_text(
+            json.dumps(cache_obj, ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+        tmp_path.replace(cache_path)
+    except OSError:
+        pass
+
+
 def _parse_single_run_logs(
     run_dir: Path,
 ) -> tuple[RunSummary, PolyglotConfig | None, list[tuple[str, str]]]:
@@ -466,6 +638,28 @@ def _parse_single_run_logs(
                         translations=translations,
                     )
 
+    # Merge any previously persisted archive-backfilled greedy translations
+    backfill_cache = _load_backfill_cache(run_dir)
+    for step_str, cached_trans in backfill_cache.get("greedy_steps", {}).items():
+        if not isinstance(cached_trans, dict):
+            continue
+        try:
+            b_step = int(step_str)
+        except ValueError:
+            continue
+        if b_step <= 0:
+            continue
+        rec = evals_by_step.get(b_step)
+        if rec is None:
+            rec = EvalRecord(step=b_step, val_loss=0.0, val_ppl=0.0, translations={})
+            evals_by_step[b_step] = rec
+        for pkey, hyp in cached_trans.items():
+            if isinstance(pkey, str) and "::" in pkey and isinstance(hyp, str):
+                d_str, s_str = pkey.split("::", 1)
+                if d_str in ("da->en", "en->da") and s_str:
+                    _record_prompt(d_str, s_str)
+                    rec.translations.setdefault(pkey, hyp)
+
     steps_per_epoch = _estimate_steps_per_epoch(cfg)
     epoch_at = _build_epoch_interpolator(train_epochs_by_step, steps_per_epoch)
     for step, rec in evals_by_step.items():
@@ -524,8 +718,19 @@ def _evaluate_saved_checkpoints_for_run(
     if not prompts:
         return
 
-    resolved_dev = resolve_device(device_spec)
-    configure_cuda_performance(resolved_dev)
+    backfill_cache = _load_backfill_cache(run.run_dir)
+    greedy_cache: dict[str, dict[str, str]] = backfill_cache.setdefault("greedy_steps", {})
+    beam_cache: dict[str, dict[str, Any]] = backfill_cache.setdefault("saved_beams", {})
+    cache_dirty = False
+
+    resolved_dev: Any = None
+
+    def _get_device() -> Any:
+        nonlocal resolved_dev
+        if resolved_dev is None:
+            resolved_dev = resolve_device(device_spec)
+            configure_cuda_performance(resolved_dev)
+        return resolved_dev
 
     step_ckpt_map: dict[str, Path] = {}
     if archive_dir is not None:
@@ -538,10 +743,33 @@ def _evaluate_saved_checkpoints_for_run(
     step_ckpts = [step_ckpt_map[k] for k in sorted(step_ckpt_map)]
     named_ckpts = [p for name in ("best.pt", "latest.pt") if (p := run.run_dir / name).exists()]
 
-    def _translate_all(ckpt_path: Path, num_beams: int) -> tuple[dict[str, str], dict[str, Any]]:
-        model, tokenizer, cfg, meta = load_checkpoint(ckpt_path, device=resolved_dev)
-        precision = "fp32" if resolved_dev.type == "cpu" else cfg.training.precision
-        translator = Translator(model, tokenizer, device=resolved_dev, precision=precision)
+    def _drop_file_page_cache(ckpt_path: Path) -> None:
+        """Evict one-shot 590 MB checkpoint pages from Linux cgroup page cache after loading."""
+        if not hasattr(os, "posix_fadvise") or not hasattr(os, "POSIX_FADV_DONTNEED"):
+            return
+        try:
+            fd = os.open(ckpt_path, os.O_RDONLY)
+            try:
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+
+    def _translate_subset(
+        ckpt_path: Path,
+        subset: list[CanaryPrompt],
+        num_beams: int,
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        dev = _get_device()
+        model, tokenizer, cfg, meta = load_checkpoint(
+            ckpt_path,
+            device=dev,
+            include_optimizer=False,
+        )
+        _drop_file_page_cache(ckpt_path)
+        precision = "fp32" if dev.type == "cpu" else cfg.training.precision
+        translator = Translator(model, tokenizer, device=dev, precision=precision)
         icfg = InferenceConfig(
             max_new_tokens=min(128, cfg.inference.max_new_tokens),
             num_beams=num_beams,
@@ -550,7 +778,7 @@ def _evaluate_saved_checkpoints_for_run(
         )
         out: dict[str, str] = {}
         for tgt_lang in ("en", "da"):
-            group = [p for p in prompts if p.target_lang == tgt_lang]
+            group = [p for p in subset if p.target_lang == tgt_lang]
             if not group:
                 continue
             hyps = translator.translate_batch(
@@ -560,19 +788,24 @@ def _evaluate_saved_checkpoints_for_run(
             ).translations
             for prompt_obj, hyp_str in zip(group, hyps, strict=True):
                 out[prompt_obj.key] = hyp_str
+        del translator, model
+        gc.collect()
         return out, meta
 
     # 1. Backfill any missing greedy (`beams=1`) step logs if local or archived `step_*.pt` exist
     for sckpt in step_ckpts:
         m_step = _STEP_CKPT_RE.match(sckpt.name)
+        missing_prompts = prompts
         if m_step is not None:
             hint_step = int(m_step.group(1))
             existing = run.evals.get(hint_step)
-            if existing is not None and all(p.key in existing.translations for p in prompts):
-                # Skip reading 590MB over USB when all canary prompts are already logged!
-                continue
+            if existing is not None:
+                missing_prompts = [p for p in prompts if p.key not in existing.translations]
+                if not missing_prompts:
+                    # Skip reading 590MB over USB when all canary prompts are already logged or cached!
+                    continue
         try:
-            greedy_map, meta = _translate_all(sckpt, num_beams=1)
+            greedy_map, meta = _translate_subset(sckpt, missing_prompts, num_beams=1)
         except Exception:
             continue
         step = int(meta.get("step", 0))
@@ -584,21 +817,70 @@ def _evaluate_saved_checkpoints_for_run(
                 step=step,
                 val_loss=float(meta.get("best_val_loss", 0.0)),
                 val_ppl=0.0,
-                translations=greedy_map,
+                translations=dict(greedy_map),
             )
         else:
             for k, v in greedy_map.items():
                 rec.translations.setdefault(k, v)
+        step_bucket = greedy_cache.setdefault(str(step), {})
+        step_changed = False
+        for k, v in greedy_map.items():
+            if step_bucket.get(k) != v:
+                step_bucket[k] = v
+                step_changed = True
+                cache_dirty = True
+        if step_changed:
+            _save_backfill_cache(run.run_dir, backfill_cache)
+            cache_dirty = False
     run.evals = dict(sorted(run.evals.items()))
 
     # 2. Evaluate `best.pt` (and `latest.pt` if at a newer step than `best.pt`) with `beams`
     seen_saved_steps: set[tuple[int, int]] = set()
     for ckpt_path in named_ckpts:
         try:
-            beam_map, meta = _translate_all(ckpt_path, num_beams=beams)
-        except Exception:
+            st = ckpt_path.stat()
+            bcache_key = f"{ckpt_path.name}::{st.st_mtime_ns}::{st.st_size}::{beams}"
+        except OSError:
             continue
-        step = int(meta.get("step", 0))
+
+        cached_entry = beam_cache.get(bcache_key)
+        cached_trans: dict[str, str] = (
+            dict(cached_entry.get("translations", {}))
+            if isinstance(cached_entry, dict)
+            else {}
+        )
+        missing_beam_prompts = [p for p in prompts if p.key not in cached_trans]
+
+        if missing_beam_prompts or not isinstance(cached_entry, dict):
+            try:
+                new_beam_map, meta = _translate_subset(
+                    ckpt_path,
+                    missing_beam_prompts if cached_trans else prompts,
+                    num_beams=beams,
+                )
+            except Exception:
+                continue
+            cached_trans.update(new_beam_map)
+            step = int(meta.get("step", 0))
+            best_val_loss = (
+                float(meta["best_val_loss"])
+                if meta.get("best_val_loss") is not None
+                else None
+            )
+            beam_cache[bcache_key] = {
+                "step": step,
+                "best_val_loss": best_val_loss,
+                "translations": cached_trans,
+            }
+            cache_dirty = True
+        else:
+            step = int(cached_entry.get("step", 0))
+            best_val_loss = (
+                float(cached_entry["best_val_loss"])
+                if cached_entry.get("best_val_loss") is not None
+                else None
+            )
+
         dedup_key = (step, beams)
         if ckpt_path.name == "latest.pt" and dedup_key in seen_saved_steps:
             continue
@@ -608,24 +890,32 @@ def _evaluate_saved_checkpoints_for_run(
                 label=ckpt_path.name,
                 step=step,
                 beams=beams,
-                best_val_loss=(
-                    float(meta["best_val_loss"])
-                    if meta.get("best_val_loss") is not None
-                    else None
-                ),
-                translations=beam_map,
+                best_val_loss=best_val_loss,
+                translations={p.key: cached_trans[p.key] for p in prompts if p.key in cached_trans},
             )
         )
 
         # Also backfill greedy translations for that exact step if missing from metrics.jsonl
         rec = run.evals.get(step)
-        if rec is not None and any(p.key not in rec.translations for p in prompts):
-            if beams == 1:
-                greedy_map = beam_map
-            else:
-                greedy_map, _ = _translate_all(ckpt_path, num_beams=1)
-            for k, v in greedy_map.items():
-                rec.translations.setdefault(k, v)
+        if rec is not None:
+            missing_greedy = [p for p in prompts if p.key not in rec.translations]
+            if missing_greedy:
+                if beams == 1:
+                    g_sub = {p.key: cached_trans[p.key] for p in missing_greedy if p.key in cached_trans}
+                else:
+                    try:
+                        g_sub, _ = _translate_subset(ckpt_path, missing_greedy, num_beams=1)
+                    except Exception:
+                        g_sub = {}
+                step_bucket = greedy_cache.setdefault(str(step), {})
+                for k, v in g_sub.items():
+                    rec.translations.setdefault(k, v)
+                    if step_bucket.get(k) != v:
+                        step_bucket[k] = v
+                        cache_dirty = True
+
+    if cache_dirty:
+        _save_backfill_cache(run.run_dir, backfill_cache)
 
 
 def build_comparison_bundle(
@@ -655,9 +945,13 @@ def build_comparison_bundle(
         for direction, src in run_prompts:
             _add_pair(direction, src)
 
-    # Ensure configured / default canary prompts are included even if a run hasn't hit step 1000 yet
-    for cfg in configs:
-        plist = cfg.training.canary_prompts if cfg is not None else default_canary_prompts()
+    # Ensure both per-run configured prompts and the current canonical `default_canary_prompts()`
+    # are always unified so newly added diagnostic prompts backfill across historical runs too.
+    prompt_lists: list[list[dict[str, str]]] = [
+        cfg.training.canary_prompts for cfg in configs if cfg is not None
+    ]
+    prompt_lists.append(default_canary_prompts())
+    for plist in prompt_lists:
         for item in plist:
             to_lang = item.get("to")
             text = item.get("text", "")
@@ -1199,7 +1493,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       font-size: 12px;
       color: var(--muted);
     }
-    .table-scroll { width: 100%; overflow-x: auto; }
+    .table-scroll { width: 100%; max-height: 74vh; overflow: auto; }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -1215,7 +1509,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       font-size: 12px;
       font-weight: 600;
       color: var(--muted);
-      background: var(--surface);
+      background: var(--surface-2);
+      position: sticky;
+      top: 0;
+      z-index: 3;
+      box-shadow: 0 1px 0 var(--border);
+    }
+    thead th:first-child {
+      left: 0;
+      z-index: 4;
     }
     tr:last-child td { border-bottom: none; }
     tr:hover td { background: rgba(56, 189, 248, 0.04); }
@@ -1224,6 +1526,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
       color: var(--muted);
+      position: sticky;
+      left: 0;
+      z-index: 2;
+      background: var(--surface);
     }
     .missing { color: var(--muted); font-style: italic; font-size: 12.5px; }
     .badge {

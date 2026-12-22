@@ -80,15 +80,20 @@ def load_checkpoint(
     path: str | Path,
     *,
     device: str | torch.device = "auto",
+    include_optimizer: bool = True,
 ) -> tuple[Seq2SeqTransformer, PolyglotTokenizer, PolyglotConfig, dict[str, Any]]:
     """Load `(model, tokenizer, config, metadata)` from a single checkpoint file."""
     resolved_device = resolve_device(device) if isinstance(device, str) else device
     payload = torch.load(path, map_location="cpu", weights_only=False)
+    if not include_optimizer:
+        payload.pop("optimizer_state_dict", None)
 
     cfg = PolyglotConfig.from_dict(payload["config"])
     tokenizer = PolyglotTokenizer.from_json_str(payload["tokenizer_json"])
     model = Seq2SeqTransformer(cfg.model, pad_id=tokenizer.pad_id)
-    model.load_state_dict(clean_state_dict(payload["model_state_dict"]), strict=True)
+    raw_sd = payload.pop("model_state_dict")
+    model.load_state_dict(clean_state_dict(raw_sd), strict=True)
+    del raw_sd
     model.to(resolved_device)
     model.eval()
 
@@ -97,6 +102,7 @@ def load_checkpoint(
         "epoch": int(payload.get("epoch", 0)),
         "best_val_loss": float(payload.get("best_val_loss", float("inf"))),
         "metrics": payload.get("metrics", {}),
-        "optimizer_state_dict": payload.get("optimizer_state_dict"),
+        "optimizer_state_dict": payload.pop("optimizer_state_dict", None) if include_optimizer else None,
     }
+    del payload
     return model, tokenizer, cfg, metadata

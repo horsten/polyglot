@@ -110,6 +110,8 @@ class CorpusCoverageIndex:
         flat_tokens: torch.Tensor,
         offsets: torch.Tensor,
         anchor_word: str,
+        *,
+        whole_word: bool = True,
     ) -> torch.Tensor:
         """Use single-token and adjacent-token BPE boundary matching for ~100% recall."""
         if flat_tokens.numel() == 0:
@@ -118,12 +120,20 @@ class CorpusCoverageIndex:
         anchor_low = anchor_word.casefold()
         n_special = len(SPECIAL_TOKENS)
 
-        # 1. Any single vocabulary token containing `anchor_low`
-        single_ids = [
-            tid
-            for tid in range(n_special, len(self._vocab_low))
-            if anchor_low in self._vocab_low[tid]
-        ]
+        # 1. Any single vocabulary token containing `anchor_low` (respecting word boundaries if whole_word)
+        if whole_word:
+            tok_pat = re.compile(r"(?<!\w)" + re.escape(anchor_low) + r"(?!\w)", flags=re.UNICODE)
+            single_ids = [
+                tid
+                for tid in range(n_special, len(self._vocab_low))
+                if tok_pat.search(self._vocab_low[tid]) is not None
+            ]
+        else:
+            single_ids = [
+                tid
+                for tid in range(n_special, len(self._vocab_low))
+                if anchor_low in self._vocab_low[tid]
+            ]
 
         # 2. Adjacent BPE piece pairs `(p0, p1)` across casing & leading-space variants
         adj_pairs: set[tuple[str, str]] = set()
@@ -213,7 +223,12 @@ class CorpusCoverageIndex:
         else:
             raise ValueError(f"Unsupported language {lang!r}; expected 'da' or 'en'.")
 
-        cand_idx = self._candidate_sentence_indices(flat_tokens, offsets, anchor)
+        cand_idx = self._candidate_sentence_indices(
+            flat_tokens,
+            offsets,
+            anchor,
+            whole_word=whole_word,
+        )
         if cand_idx.numel() == 0:
             return TermCoverageResult(
                 term=cleaned,

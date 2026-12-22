@@ -186,6 +186,7 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
     assert 'id="run-toggle-bar"' in html_text
     assert "polyglot_report_ui_state_v1" in html_text
     assert ckpt_dir.name in html_text
+    assert (ckpt_dir / "backfill_cache.json").exists()
 
     # 8. Audit corpus coverage (OOV vs. reasoning diagnostic)
     res_cov = runner.invoke(
