@@ -1396,87 +1396,16 @@ def _evaluate_saved_checkpoints_for_run(
         gc.collect()
         return out, meta
 
-    # 1. Backfill any missing greedy (`beams=1`) step logs if local or archived `step_*.pt` exist
-    if backfill and step_ckpts:
-        pending_step_jobs: list[tuple[Path, list[CanaryPrompt]]] = []
-        skipped_complete_ckpts = 0
-        for sckpt in step_ckpts:
-            m_step = _STEP_CKPT_RE.match(sckpt.name)
-            missing_prompts = prompts
-            if m_step is not None:
-                hint_step = int(m_step.group(1))
-                existing = run.evals.get(hint_step)
-                if existing is not None:
-                    missing_prompts = [p for p in prompts if p.key not in existing.translations]
-                    if not missing_prompts:
-                        skipped_complete_ckpts += 1
-                        continue
-            pending_step_jobs.append((sckpt, missing_prompts))
+    def _fmt_missing(missing: list[CanaryPrompt]) -> str:
+        total = len(prompts)
+        if len(missing) >= total:
+            return f"{len(missing)}/{total} missing prompts"
+        ids = [p.id for p in missing[:4]]
+        more = f", +{len(missing) - 4} more" if len(missing) > 4 else ""
+        return f"{len(missing)}/{total} missing: {', '.join(ids)}{more}"
 
-        if verbose_log is not None:
-            if not pending_step_jobs:
-                verbose_log(
-                    f"[dim]  \\[{run.name}][/dim] Backfill scan: all {skipped_complete_ckpts} "
-                    f"step_*.pt checkpoint(s) already 100% cached/logged."
-                )
-            else:
-                verbose_log(
-                    f"[cyan]  \\[{run.name}][/cyan] Backfill scan: {len(pending_step_jobs)} step_*.pt "
-                    f"to decode ({skipped_complete_ckpts} already complete) on [bold]{device_spec}[/bold]"
-                )
-
-        for job_idx, (sckpt, missing_prompts) in enumerate(pending_step_jobs, start=1):
-            loc_tag = "local" if sckpt.parent == run.run_dir else "archive"
-            if verbose_log is not None:
-                verbose_log(
-                    f"[cyan]    \\[{job_idx}/{len(pending_step_jobs)}][/cyan] ↻ Backfilling "
-                    f"{sckpt.name} ({loc_tag}, {len(missing_prompts)}/{len(prompts)} missing prompts, greedy)..."
-                )
-            t0 = time.perf_counter()
-            try:
-                greedy_map, meta = _translate_subset(sckpt, missing_prompts, num_beams=1)
-            except Exception as exc:
-                if verbose_log is not None:
-                    verbose_log(f"[red]    ✗ Failed to backfill {sckpt}: {exc}[/red]")
-                continue
-            dt_s = time.perf_counter() - t0
-            step = int(meta.get("step", 0))
-            if step <= 0:
-                continue
-            rec = run.evals.get(step)
-            added_here = 0
-            if rec is None:
-                run.evals[step] = EvalRecord(
-                    step=step,
-                    val_loss=float(meta.get("best_val_loss", 0.0)),
-                    val_ppl=0.0,
-                    translations=dict(greedy_map),
-                )
-                added_here = len(greedy_map)
-            else:
-                for k, v in greedy_map.items():
-                    if k not in rec.translations:
-                        rec.translations[k] = v
-                        added_here += 1
-            run.data_audit.backfilled_ckpts += 1
-            run.data_audit.backfilled_prompt_pairs += added_here
-            if verbose_log is not None:
-                verbose_log(
-                    f"[green]      ✓[/green] {sckpt.name} (s={step:,}): +{added_here} prompts cached in {dt_s:.2f}s"
-                )
-            step_bucket = greedy_cache.setdefault(str(step), {})
-            step_changed = False
-            for k, v in greedy_map.items():
-                if step_bucket.get(k) != v:
-                    step_bucket[k] = v
-                    step_changed = True
-                    cache_dirty = True
-            if step_changed:
-                _save_backfill_cache(run.run_dir, backfill_cache)
-                cache_dirty = False
-    run.evals = dict(sorted(run.evals.items()))
-
-    # 2. Evaluate `best.pt` (and `latest.pt` if at a newer step than `best.pt`) with `beams`
+    # 1. Evaluate `best.pt` (and `latest.pt` if at a newer step than `best.pt`) on local NVMe first
+    #    so `--backfill` also fills that step from fast local NVMe SSD before touching USB archive `step_*.pt`
     seen_saved_steps: set[tuple[int, int]] = set()
     for ckpt_path in named_ckpts:
         try:
@@ -1508,7 +1437,7 @@ def _evaluate_saved_checkpoints_for_run(
             to_decode = missing_beam_prompts if cached_trans else prompts
             if verbose_log is not None:
                 reason = (
-                    f"partial cache {n_already_cached}/{len(prompts)} -> decoding {len(to_decode)}"
+                    f"partial cache {n_already_cached}/{len(prompts)} -> {_fmt_missing(to_decode)}"
                     if cached_trans
                     else f"cache miss -> decoding {len(to_decode)}/{len(prompts)}"
                 )
@@ -1583,7 +1512,7 @@ def _evaluate_saved_checkpoints_for_run(
             )
         )
 
-        # Also backfill greedy translations for that exact step ONLY when `--backfill` is enabled
+        # Also backfill greedy translations for that exact step from fast local NVMe SSD when `--backfill` is enabled
         if backfill:
             rec = run.evals.get(step)
             if rec is not None:
@@ -1594,8 +1523,8 @@ def _evaluate_saved_checkpoints_for_run(
                     else:
                         if verbose_log is not None:
                             verbose_log(
-                                f"[cyan]  \\[{run.name}][/cyan] ↻ Backfilling greedy s={step:,} via {ckpt_path.name} "
-                                f"({len(missing_greedy)}/{len(prompts)} missing prompts)..."
+                                f"[cyan]  \\[{run.name}][/cyan] ↻ Backfilling greedy s={step:,} via local {ckpt_path.name} "
+                                f"({_fmt_missing(missing_greedy)})..."
                             )
                         try:
                             g_sub, _ = _translate_subset(ckpt_path, missing_greedy, num_beams=1)
@@ -1613,6 +1542,90 @@ def _evaluate_saved_checkpoints_for_run(
                     if added_g > 0:
                         run.data_audit.backfilled_ckpts += 1
                         run.data_audit.backfilled_prompt_pairs += added_g
+
+    if cache_dirty:
+        _save_backfill_cache(run.run_dir, backfill_cache)
+        cache_dirty = False
+
+    # 2. Backfill any remaining missing greedy (`beams=1`) step logs from local or archived `step_*.pt`
+    if backfill and step_ckpts:
+        pending_step_jobs: list[tuple[Path, list[CanaryPrompt]]] = []
+        skipped_complete_ckpts = 0
+        for sckpt in step_ckpts:
+            m_step = _STEP_CKPT_RE.match(sckpt.name)
+            missing_prompts = prompts
+            if m_step is not None:
+                hint_step = int(m_step.group(1))
+                existing = run.evals.get(hint_step)
+                if existing is not None:
+                    missing_prompts = [p for p in prompts if p.key not in existing.translations]
+                    if not missing_prompts:
+                        skipped_complete_ckpts += 1
+                        continue
+            pending_step_jobs.append((sckpt, missing_prompts))
+
+        if verbose_log is not None:
+            if not pending_step_jobs:
+                verbose_log(
+                    f"[dim]  \\[{run.name}][/dim] Backfill scan: all {skipped_complete_ckpts} "
+                    f"step_*.pt checkpoint(s) already 100% cached/logged."
+                )
+            else:
+                verbose_log(
+                    f"[cyan]  \\[{run.name}][/cyan] Backfill scan: {len(pending_step_jobs)} step_*.pt "
+                    f"to decode ({skipped_complete_ckpts} already complete) on [bold]{device_spec}[/bold]"
+                )
+
+        for job_idx, (sckpt, missing_prompts) in enumerate(pending_step_jobs, start=1):
+            loc_tag = "local" if sckpt.parent == run.run_dir else "archive"
+            if verbose_log is not None:
+                verbose_log(
+                    f"[cyan]    \\[{job_idx}/{len(pending_step_jobs)}][/cyan] ↻ Backfilling "
+                    f"{sckpt.name} ({loc_tag}, {_fmt_missing(missing_prompts)}, greedy)..."
+                )
+            t0 = time.perf_counter()
+            try:
+                greedy_map, meta = _translate_subset(sckpt, missing_prompts, num_beams=1)
+            except Exception as exc:
+                if verbose_log is not None:
+                    verbose_log(f"[red]    ✗ Failed to backfill {sckpt}: {exc}[/red]")
+                continue
+            dt_s = time.perf_counter() - t0
+            step = int(meta.get("step", 0))
+            if step <= 0:
+                continue
+            rec = run.evals.get(step)
+            added_here = 0
+            if rec is None:
+                run.evals[step] = EvalRecord(
+                    step=step,
+                    val_loss=float(meta.get("best_val_loss", 0.0)),
+                    val_ppl=0.0,
+                    translations=dict(greedy_map),
+                )
+                added_here = len(greedy_map)
+            else:
+                for k, v in greedy_map.items():
+                    if k not in rec.translations:
+                        rec.translations[k] = v
+                        added_here += 1
+            run.data_audit.backfilled_ckpts += 1
+            run.data_audit.backfilled_prompt_pairs += added_here
+            if verbose_log is not None:
+                verbose_log(
+                    f"[green]      ✓[/green] {sckpt.name} (s={step:,}): +{added_here} prompts cached in {dt_s:.2f}s"
+                )
+            step_bucket = greedy_cache.setdefault(str(step), {})
+            step_changed = False
+            for k, v in greedy_map.items():
+                if step_bucket.get(k) != v:
+                    step_bucket[k] = v
+                    step_changed = True
+                    cache_dirty = True
+            if step_changed:
+                _save_backfill_cache(run.run_dir, backfill_cache)
+                cache_dirty = False
+    run.evals = dict(sorted(run.evals.items()))
 
     if cache_dirty:
         _save_backfill_cache(run.run_dir, backfill_cache)
