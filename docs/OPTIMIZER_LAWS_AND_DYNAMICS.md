@@ -142,6 +142,29 @@ Holding peak LR constant across steps `2k–60k` trapped Muon at peak angular te
 
 ---
 
+### Law 5: The Adiabatic-to-Frozen Phase Transition & the $C^1$ Two-Regime Hybrid Schedule (`wsd_hybrid`)
+
+Zooming into the `5,000`-step convergence velocity $-\Delta\mathcal{L}/\Delta t$ of `s2_quad_lr` (`(1 - p)^2`) vs. `s0_d2z_anchor` / `s5_fast_adamw` (`1 - p`) reveals why pure quadratic LR dominates the entire first epoch (`1.5483` at `s = 46,000`, beating `s5_fast_adamw`'s `1.6517` by **`-0.1034` NLL** even with `2.5×` slower AdamW) yet bends horizontal and stalls over the final `14,000` steps (`46k → 60k`, gaining only `-0.056` NLL vs. `s5`'s `-0.165` NLL):
+
+1. **Regime I — Adiabatic Hoop Tracking ($2\,\eta_t\,\lambda_t \gg |\dot{\eta}_t / \eta_t|$, roughly $m(p) \gtrsim 0.15$)**:
+   While per-step weight-decay contraction $\eta_t \lambda_0$ outpaces relative LR decay, $\|W_t\|_F$ tracks its instantaneous equilibrium $R^*(t) \propto \sqrt{\eta_t}$ within `2–12%`. Because the denominator shrinks alongside the numerator, actual angular velocity scales as the **square root** of LR:
+   $$\Delta\theta_{\text{actual}}(t) = \frac{\eta_t\,C}{\|W_t\|_F} \;\propto\; \frac{\eta_t}{\sqrt{\eta_t}} = \sqrt{\eta_t}$$
+   In Regime I, **quadratic LR** $m(p) = (1 - p)^2$ produces **constant-rate linear angular cooling** $\Delta\theta_{\text{actual}}(p) \propto (1 - p)$ (`~ -0.0028 rad / 5k`), plunging rapidly out of the overheated bounce zone ($\Delta\theta > 0.018\text{ rad}$) into the high-yield condensation band ($\Delta\theta \in [0.005, 0.015]\text{ rad}$).
+
+2. **Regime II — Non-Adiabatic Hoop Freeze ($2\,\eta_t\,\lambda_t \lesssim |\dot{\eta}_t / \eta_t|$, roughly $m(p) < 0.15$)**:
+   Once $\eta_t$ drops below `~15%` of peak (`s > 38,000` in `s2_quad_lr`), $\eta_t \lambda_0 \to 0$ and the sphere stops shrinking, freezing at a nonzero terminal radius $R_{\text{term}} > 0$ (`R / R*` diverges from `1.12×` at `30k` → `1.54×` at `44k` → `21.7×` at `59k`). **The instant $\|W_t\|_F \to R_{\text{term}}$ freezes, the angular scaling law flips from $\sqrt{\eta_t}$ to $\eta_t$:**
+   $$\Delta\theta_{\text{actual}}(t) \approx \frac{\eta_t\,C}{R_{\text{term}}} \;\propto\; \eta_t$$
+   Under quadratic LR, $\Delta\theta_{\text{actual}}$ suddenly collapses quadratically (`< 20 rad` total travel across `46k → 60k`), starving the tail; under **linear LR**, frozen-hoop $\Delta\theta_{\text{actual}}(p) \propto (1 - p)$ maintains constant angular cooling right into `p = 1`.
+
+3. **Closed-Form $C^1$ Quadratic-to-Linear Spline (`scheduler: wsd_hybrid`)**:
+   To achieve constant-rate angular cooling across **both** regimes—and on multi-epoch runs (`120k–200k` steps), to bank `s2_quad_lr`'s fast Epoch-1 condensation before gliding linearly across Epochs `2–5`—`wsd_hybrid` joins a convex quadratic Phase 1 on $[0, p_k]$ to a linear Decay-to-Zero glide on $[p_k, 1]$ at knee $(p_k, m_k)$ with exact $C^0$ value and $C^1$ derivative continuity ($c_{\text{lin}} = \frac{m_k}{1 - p_k} \in (0, 1]$):
+
+   $$m_{\text{hybrid}}(p) = \begin{cases} \displaystyle c_{\text{lin}}\,(1 - p) + (1 - c_{\text{lin}})\left(1 - \frac{p}{p_k}\right)^2, & 0 \le p < p_k \\[8pt] \displaystyle c_{\text{lin}}\,(1 - p), & p_k \le p \le 1 \end{cases}$$
+
+   Placing the knee just after Epoch 1 ($p_k = 0.36, m_k = 0.22$ on `120k`; $p_k = 0.25, m_k = 0.22$ on `200k`) condenses macro-syntax into the $\Delta\theta \approx 0.010\text{ rad}$ sweet spot within the first pass over the corpus and sustains active linear annealing with nonzero landing slope $-c_{\text{lin}}$ all the way to `max_steps`.
+
+---
+
 ## 4. Sub-Surface Linguistic Dynamics: The `"hen"` Case Study
 
 Once validation NLL drops below `~1.53`, final-checkpoint translations on standard clauses look nearly human-perfect across all runs (`Car #1`: `"- One of us has to find the car!"`, `Station`: `"Vi skal over til stationen, før det sidste tog går."`, `Rødgrød`: `"It can't be true that you've never tasted red porridge with cream!"`). At that point, **subtle non-isomorphic target-language nuances** become our sharpest microscope into how optimizer dynamics shape the learned distribution under the surface.

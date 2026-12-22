@@ -478,6 +478,10 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         parts.append(aw_tag)
     if o.scheduler == "wsd_power":
         parts.append(f"wsd_power(p={o.wsd_power:g},d={o.decay_ratio:g},min={o.min_lr_ratio:g})")
+    elif o.scheduler == "wsd_hybrid":
+        parts.append(
+            f"wsd_hybrid(k={o.hybrid_knee_ratio:g}@{o.hybrid_knee_lr_ratio:g},d={o.decay_ratio:g},min={o.min_lr_ratio:g})"
+        )
     elif o.scheduler != "wsd" or o.decay_ratio != 0.2 or o.min_lr_ratio != 0.1:
         parts.append(f"{o.scheduler}(d={o.decay_ratio:g},min={o.min_lr_ratio:g})")
     return ", ".join(parts)

@@ -329,4 +329,57 @@ def test_wsd_power_and_tempered_coupled_wd_floor() -> None:
     assert opt.muon_opt.param_groups[0]["weight_decay"] == pytest.approx(0.025 * 0.35)
 
 
+def test_wsd_hybrid_c1_continuity_monotonicity_and_validation() -> None:
+    cfg = OptimConfig(
+        scheduler="wsd_hybrid",
+        hybrid_knee_ratio=0.36,
+        hybrid_knee_lr_ratio=0.22,
+        warmup_steps=100,
+        decay_ratio=1.0,
+        min_lr_ratio=0.0,
+    )
+    sched = LRSchedule(cfg, max_steps=10_100)  # 10,000 decay steps; knee at step 3,700
+    assert sched.multiplier(100) == pytest.approx(1.0)
+    assert sched.multiplier(3_700) == pytest.approx(0.22)
+    assert sched.multiplier(10_100) == pytest.approx(0.0)
+
+    # Strictly monotonically decreasing across the entire warmdown (no flat tail)
+    vals = [sched.multiplier(s) for s in range(100, 10_101)]
+    assert all(vals[i] > vals[i + 1] for i in range(len(vals) - 1))
+
+    # C1 tangent continuity across the knee at step 3,700:
+    # Left discrete slope (3699 -> 3700) matches right linear slope (3700 -> 3701) up to O(1/N) curvature
+    slope_left = sched.multiplier(3_700) - sched.multiplier(3_699)
+    slope_right = sched.multiplier(3_701) - sched.multiplier(3_700)
+    expected_linear_slope = -0.22 / (0.64 * 10_000)
+    assert slope_right == pytest.approx(expected_linear_slope, rel=1e-9)
+    assert slope_left == pytest.approx(slope_right, rel=2e-3)
+
+    # Nonzero linear terminal slope in the final step (no quadratic dead zone)
+    slope_end = sched.multiplier(10_100) - sched.multiplier(10_099)
+    assert slope_end == pytest.approx(expected_linear_slope, rel=1e-9)
+
+    # Degenerate boundary m_k == 1 - p_k reduces identically to wsd_linear
+    cfg_deg = OptimConfig(
+        scheduler="wsd_hybrid",
+        hybrid_knee_ratio=0.4,
+        hybrid_knee_lr_ratio=0.6,
+        warmup_steps=0,
+        decay_ratio=1.0,
+        min_lr_ratio=0.0,
+    )
+    sched_deg = LRSchedule(cfg_deg, max_steps=100)
+    for s in (0, 20, 40, 75, 100):
+        assert sched_deg.multiplier(s) == pytest.approx(1.0 - s / 100.0)
+
+    # Invalid m_k > 1 - p_k is rejected by OptimConfig validation
+    with pytest.raises(ValueError, match="hybrid_knee_lr_ratio"):
+        OptimConfig(
+            scheduler="wsd_hybrid",
+            hybrid_knee_ratio=0.5,
+            hybrid_knee_lr_ratio=0.6,
+        )
+
+
+
 

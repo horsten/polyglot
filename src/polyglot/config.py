@@ -24,7 +24,14 @@ MuonOrthoType = Literal["newton_schulz", "polar_express"]
 MuonLRScaleType = Literal["spectral", "rms_adamw", "none"]
 MuonWDScheduleType = Literal["constant", "coupled_lr"]
 SchedulerType = Literal[
-    "wsd", "wsd_linear", "wsd_sqrt", "wsd_quad", "wsd_power", "cosine", "constant"
+    "wsd",
+    "wsd_linear",
+    "wsd_sqrt",
+    "wsd_quad",
+    "wsd_power",
+    "wsd_hybrid",
+    "cosine",
+    "constant",
 ]
 PrecisionType = Literal["bf16", "fp16", "fp32"]
 
@@ -142,6 +149,8 @@ class OptimConfig:
     max_grad_norm: float = 1.0
     scheduler: SchedulerType = "wsd"
     wsd_power: float = 1.5  # Exponent q in (1 - progress)^q when scheduler == 'wsd_power'
+    hybrid_knee_ratio: float = 0.36  # Progress p_k in (0, 1) where wsd_hybrid hands off quad -> linear
+    hybrid_knee_lr_ratio: float = 0.22  # Multiplier m_k in (0, 1 - p_k] at p = p_k for C1 hand-off
     warmup_steps: int = 1_500
     decay_ratio: float = 0.2
     min_lr_ratio: float = 0.1
@@ -165,12 +174,23 @@ class OptimConfig:
             "wsd_sqrt",
             "wsd_quad",
             "wsd_power",
+            "wsd_hybrid",
             "cosine",
             "constant",
         ):
             raise ValueError(f"Unsupported scheduler: {self.scheduler!r}")
         if self.wsd_power <= 0.0:
             raise ValueError(f"wsd_power must be > 0, got {self.wsd_power}")
+        if not (0.0 < self.hybrid_knee_ratio < 1.0):
+            raise ValueError(
+                f"hybrid_knee_ratio must be in (0, 1), got {self.hybrid_knee_ratio}"
+            )
+        max_knee_lr = 1.0 - self.hybrid_knee_ratio
+        if not (0.0 < self.hybrid_knee_lr_ratio <= max_knee_lr + 1e-9):
+            raise ValueError(
+                f"hybrid_knee_lr_ratio must be in (0, 1 - hybrid_knee_ratio={max_knee_lr:.4f}], "
+                f"got {self.hybrid_knee_lr_ratio}"
+            )
 
 
 def default_canary_prompts() -> list[dict[str, str]]:
