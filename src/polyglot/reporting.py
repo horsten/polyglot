@@ -2130,6 +2130,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --run-17: #d97706;
       --run-18: #e879f9;
       --run-19: #06b6d4;
+      --run-star: #ffe600;
       --good-bg: rgba(16, 185, 129, 0.16);
       --good-fg: #34d399;
       --warn-bg: rgba(245, 158, 11, 0.18);
@@ -2166,6 +2167,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --run-17: #9a3412;
       --run-18: #c026d3;
       --run-19: #0e7490;
+      --run-star: #ca8a04;
       --good-bg: rgba(5, 150, 105, 0.12);
       --good-fg: #047857;
       --warn-bg: rgba(217, 119, 6, 0.14);
@@ -2563,9 +2565,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       color: var(--muted);
     }
     .star-btn.is-anchor {
-      color: #facc15;
-      background: rgba(250, 204, 21, 0.12);
-      border-color: rgba(250, 204, 21, 0.35);
+      color: var(--run-star);
+      background: rgba(255, 230, 0, 0.13);
+      border-color: rgba(255, 230, 0, 0.42);
     }
     .delta-good { color: var(--good-fg); font-weight: 650; }
     .delta-bad { color: var(--warn-fg); }
@@ -2861,22 +2863,30 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       [45, 212, 191],  [129, 140, 248], [251, 113, 133], [192, 132, 252],
       [74, 222, 128],  [217, 119, 6],   [232, 121, 249], [6, 182, 212]
     ];
+    const STAR_RUN_COLOR = "var(--run-star)";
+    const STAR_COLOR_RGB = [255, 230, 0];
     const PREFERRED_RUN_SLOTS = {
       default_60m: 0,
       s0_d2z_anchor: 1,
       augmented_d2z_60m: 2,
       flagship_hybrid_120k: 3,
+      probe_h3_decoupled_adamw_120k: 3,
       s5_fast_adamw: 4,
-      flagship_hybrid_200k: 5,
+      flagship_hybrid_200k: 18,
       flagship_synth_120k: 6,
-      flagship_tempered_120k: 7,
+      flagship_tempered_120k: 14,
+      flagship_tempered_200k: 7,
       flagship_linear_tempered_120k: 8,
       s1_isoradius_wd: 8,
       augmented_wsd50_60m: 9,
       s2_quad_lr: 10,
+      probe_s2_pe20_60k: 11,
+      probe_s2_pe32_fp64_60k: 2,
       s3_stiff_hoop: 11,
       augmented_60m: 12,
+      probe_p6_cooldown_adamw_96k: 12,
       s6_slow_adamw: 13,
+      probe_p5_fast_adamw_96k: 16,
       s4_hot_ram_iso: 7,
       polar_express_60m_cooldown: 15,
       polar_express_60m: 16
@@ -3046,9 +3056,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       return hashRunNameSlot(r.name);
     }
 
-    function slotPerceptualDist(i, j) {
-      const a = RUN_COLOR_RGB[i];
-      const b = RUN_COLOR_RGB[j];
+    function rgbPerceptualDist(a, b) {
       const rmean = 0.5 * (a[0] + b[0]);
       const dr = a[0] - b[0];
       const dg = a[1] - b[1];
@@ -3060,32 +3068,43 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       );
     }
 
+    function slotPerceptualDist(i, j) {
+      return rgbPerceptualDist(RUN_COLOR_RGB[i], RUN_COLOR_RGB[j]);
+    }
+
     let _cachedColorKey = "";
     let _cachedColorSlots = {};
 
     function getActiveRunColorSlots() {
       const visList = DATA.runs.filter(r => state.visibleRuns.has(r.name));
-      const key = visList.map(r => r.name).join("|");
+      const key = `${state.anchorRun || ""}::${visList.map(r => r.name).join("|")}`;
       if (key === _cachedColorKey) return _cachedColorSlots;
 
+      const anchorVisible = Boolean(state.anchorRun && state.visibleRuns.has(state.anchorRun));
       const thresh = visList.length <= 10 ? 115.0 : (visList.length <= 14 ? 85.0 : 55.0);
+      const starThresh = visList.length <= 12 ? 200.0 : (visList.length <= 16 ? 140.0 : 65.0);
       const usedSlots = [];
       const slotMap = {};
 
-      // Allocate distinct perceptual slots across all currently visible runs
-      const orderedVis = [...visList].sort((a, b) => {
-        if (Boolean(a.isActive) !== Boolean(b.isActive)) return a.isActive ? -1 : 1;
-        return (a._idx || 0) - (b._idx || 0);
-      });
+      // Allocate distinct perceptual slots across non-starred visible runs while repelling from STAR_COLOR_RGB
+      const orderedVis = visList
+        .filter(r => r.name !== state.anchorRun)
+        .sort((a, b) => {
+          if (Boolean(a.isActive) !== Boolean(b.isActive)) return a.isActive ? -1 : 1;
+          return (a._idx || 0) - (b._idx || 0);
+        });
       orderedVis.forEach(r => {
         const pref = preferredRunSlot(r);
-        const ok = !usedSlots.includes(pref) && usedSlots.every(u => slotPerceptualDist(pref, u) >= thresh);
+        const farFromStar = !anchorVisible || rgbPerceptualDist(RUN_COLOR_RGB[pref], STAR_COLOR_RGB) >= starThresh;
+        const ok = farFromStar && !usedSlots.includes(pref) && usedSlots.every(u => slotPerceptualDist(pref, u) >= thresh);
         let chosen = pref;
         if (!ok) {
           let bestScore = -1;
           for (let s = 0; s < RUN_COLORS.length; s++) {
             if (usedSlots.includes(s) && usedSlots.length < RUN_COLORS.length) continue;
-            let minD = 9999.0;
+            const dStar = anchorVisible ? rgbPerceptualDist(RUN_COLOR_RGB[s], STAR_COLOR_RGB) : 9999.0;
+            if (anchorVisible && dStar < starThresh && usedSlots.length < RUN_COLORS.length - 2) continue;
+            let minD = dStar;
             for (let k = 0; k < usedSlots.length; k++) {
               const d = slotPerceptualDist(s, usedSlots[k]);
               if (d < minD) minD = d;
@@ -3100,7 +3119,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         slotMap[r.name] = chosen;
       });
 
-      // Hidden runs show their preferred slot on dimmed pills
+      // Hidden runs show their preferred slot on dimmed pills (repelling yellow if starred)
       DATA.runs.forEach(r => {
         if (!Object.prototype.hasOwnProperty.call(slotMap, r.name)) {
           slotMap[r.name] = preferredRunSlot(r);
@@ -3113,6 +3132,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     function runColor(r) {
+      if (r && state.anchorRun && r.name === state.anchorRun) return STAR_RUN_COLOR;
       const slots = getActiveRunColorSlots();
       const s = Object.prototype.hasOwnProperty.call(slots, r.name) ? slots[r.name] : preferredRunSlot(r);
       return RUN_COLORS[s % RUN_COLORS.length];
@@ -3347,7 +3367,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         const col = runColor(r);
         const epTag = r.latestEpoch != null ? ` <span class="mono" style="font-size:11px;opacity:0.8;">(${fmtEpoch(r.latestEpoch)}ep)</span>` : "";
         const liveTag = r.isActive ? ` <span class="live-badge">● LIVE</span>` : "";
-        const starTag = r.name === state.anchorRun ? ` <span style="color:#facc15;" title="Δ Anchor">★</span>` : "";
+        const starTag = r.name === state.anchorRun ? ` <span style="color:var(--run-star);" title="Δ Anchor">★</span>` : "";
         const dotStyle = on
           ? `background:${col};border:1.5px solid ${col};`
           : `background:transparent;border:1.5px solid ${col};`;
@@ -3846,7 +3866,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
       if (opts.zeroLine && minY < 0 && maxY > 0) {
         const py0 = sy(0).toFixed(1);
-        grid += `<line x1="${padL}" y1="${py0}" x2="${W - padR}" y2="${py0}" stroke="#facc15" stroke-dasharray="5,3" stroke-opacity="0.7" stroke-width="1.3"/>`;
+        grid += `<line x1="${padL}" y1="${py0}" x2="${W - padR}" y2="${py0}" stroke="var(--run-star)" stroke-dasharray="5,3" stroke-opacity="0.72" stroke-width="1.2"/>`;
       }
 
       if (mode === "log_epoch") {
@@ -3887,13 +3907,48 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         }
       }
 
+      const fullSpanX = Math.max(1e-9, dataMaxX - dataMinX);
+      const allY = ptsAll.map(p => p.y);
+      const fullSpanY = Math.max(1e-9, Math.max(...allY) - Math.min(...allY));
+      const isZoomed = Boolean(state.zoomX || activeZoomY || opts.yCap != null);
+      let effZoomRatio = 1.0;
+      if (isZoomed) {
+        const relX = state.zoomX
+          ? Math.min(spanX / fullSpanX, mode === "step" ? spanX / 120000 : 1.0)
+          : 1.0;
+        const relY = (activeZoomY || opts.yCap != null)
+          ? Math.min(1.0, spanY / fullSpanY)
+          : 1.0;
+        effZoomRatio = Math.max(0.01, Math.min(1.0, Math.min(relX, relY)));
+      }
+      const strokeScale = opts.strokeScale || 1.0;
+      const zT = isZoomed ? Math.pow(effZoomRatio, 0.48) : 1.0;
+      const baseStrokeW = (0.78 + 0.87 * zT) * strokeScale;
+      const starStrokeW = (1.18 + 0.97 * zT) * strokeScale;
+      const baseDotR = (1.25 + 0.90 * zT) * strokeScale;
+      const starDotR = (1.60 + 0.95 * zT) * strokeScale;
+      const ringR = (1.95 + 0.95 * zT) * strokeScale;
+      const ringStrokeW = (1.05 + 0.60 * zT) * strokeScale;
+      const xhairDotR = (2.55 + 1.35 * zT) * strokeScale;
+      const xhairStarR = (3.15 + 1.40 * zT) * strokeScale;
+
       const milestoneTargets = [1, 5, 10, 15, 20];
       const endLabels = [];
+      const orderedSeries = [
+        ...seriesList.filter(s => !s.isStar),
+        ...seriesList.filter(s => s.isStar),
+      ];
 
-      const paths = seriesList.map(s => {
+      const paths = orderedSeries.map(s => {
         if (!s.points.length) return "";
+        const sw = s.isStar ? starStrokeW : baseStrokeW;
         const d = s.points.map((p, idx) => `${idx === 0 ? "M" : "L"}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ");
-        const dash = s.dashed ? `stroke-dasharray="5,4"` : "";
+        const dash = s.dashed
+          ? `stroke-dasharray="${(3.4 * sw).toFixed(1)},${(2.6 * sw).toFixed(1)}"`
+          : "";
+        const starHalo = s.isStar
+          ? `<path d="${d}" fill="none" stroke="var(--surface)" stroke-width="${(sw + 1.35 * strokeScale).toFixed(2)}" stroke-opacity="0.76" stroke-linejoin="round" stroke-linecap="round"/>`
+          : "";
 
         let rings = "";
         if (!s.dashed && mode === "step") {
@@ -3907,7 +3962,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                 if (xInterp >= minX && xInterp <= maxX && yInterp >= minY && yInterp <= maxY) {
                   const mx = sx(xInterp).toFixed(1);
                   const my = sy(yInterp).toFixed(1);
-                  rings += `<circle cx="${mx}" cy="${my}" r="3.1" fill="var(--surface)" stroke="${s.color}" stroke-width="1.8"><title>${esc(s.label)}: reached epoch ${m} (~step ${Math.round(p0.step + t * (p1.step - p0.step)).toLocaleString()})</title></circle>`;
+                  rings += `<circle cx="${mx}" cy="${my}" r="${ringR.toFixed(2)}" fill="var(--surface)" stroke="${s.color}" stroke-width="${ringStrokeW.toFixed(2)}"><title>${esc(s.label)}: reached epoch ${m} (~step ${Math.round(p0.step + t * (p1.step - p0.step)).toLocaleString()})</title></circle>`;
                 }
                 break;
               }
@@ -3917,8 +3972,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
         const visPts = s.points.filter(p => p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY);
         const showDots = visPts.length <= 22;
+        const dotR = (s.isStar ? starDotR : baseDotR).toFixed(2);
         const dots = showDots ? visPts.map(p =>
-          `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="2.7" fill="${s.color}" fill-opacity="0.88"/>`
+          `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="${dotR}" fill="${s.color}" fill-opacity="${s.isStar ? '0.96' : '0.88'}"/>`
         ).join("") : "";
 
         if (showEndEpoch && !s.dashed) {
@@ -3928,12 +3984,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
               x: sx(Math.min(maxX, last.x)),
               y: Math.min(H - padB, Math.max(padT + 6, sy(last.y))),
               color: s.color,
-              text: `ep ${fmtEpoch(last.epoch)}`,
+              text: `${s.isStar ? "★ " : ""}ep ${fmtEpoch(last.epoch)}`,
             });
           }
         }
 
-        return `<g clip-path="url(#${clipId})"><path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.1" ${dash}/>${dots}${rings}</g>`;
+        return `<g clip-path="url(#${clipId})">${starHalo}<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${sw.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round" ${dash}/>${dots}${rings}</g>`;
       }).join("");
 
       endLabels.sort((a, b) => a.y - b.y);
@@ -3949,9 +4005,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }).join("");
 
       const legend = seriesList.map(s => `
-        <span style="display:inline-flex;align-items:center;gap:5px;margin-right:12px;font-size:11.5px;color:var(--muted);">
-          <span style="display:inline-block;width:14px;height:2.5px;background:${s.color};${s.dashed ? "border-top:2px dashed " + s.color + ";background:transparent;" : ""}"></span>
-          ${esc(s.legendLabel || s.label)}
+        <span style="display:inline-flex;align-items:center;gap:5px;margin-right:12px;font-size:11.5px;color:${s.isStar ? 'var(--text);font-weight:650' : 'var(--muted)'};">
+          <span style="display:inline-block;width:14px;height:${s.isStar ? '2.8px' : '2px'};background:${s.color};${s.dashed ? "border-top:2px dashed " + s.color + ";background:transparent;" : ""}"></span>
+          ${s.isStar ? "★ " : ""}${esc(s.legendLabel || s.label)}
         </span>`).join("");
 
       container.innerHTML = `
@@ -3997,7 +4053,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           xhairLine.style.display = "block";
 
           const circles = [];
-          seriesList.forEach(s => {
+          orderedSeries.forEach(s => {
             let match = null;
             if (exactStep != null) {
               match = s.points.find(p => p.step === exactStep);
@@ -4012,7 +4068,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
               });
             }
             if (match && match.y >= minY && match.y <= maxY) {
-              circles.push(`<circle cx="${sx(match.x).toFixed(1)}" cy="${sy(match.y).toFixed(1)}" r="4.2" fill="${s.color}" stroke="var(--surface)" stroke-width="1.6"/>`);
+              const cr = (s.isStar ? xhairStarR : xhairDotR).toFixed(2);
+              circles.push(`<circle cx="${sx(match.x).toFixed(1)}" cy="${sy(match.y).toFixed(1)}" r="${cr}" fill="${s.color}" stroke="var(--surface)" stroke-width="${(1.3 * strokeScale).toFixed(2)}"/>`);
             }
           });
           xhairDots.innerHTML = circles.join("");
@@ -4272,11 +4329,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             pts.push({ x: pointX(e), y: e.valLoss, step: e.step, epoch: e.epoch });
           }
         });
+        const isStar = Boolean(anchor && r.name === anchor.name);
         return {
           label: r.name,
           legendLabel: `${r.name}${epSuffix}`,
           color: runColor(r),
-          dashed: isDelta && anchor && r.name === anchor.name,
+          isStar,
+          dashed: isDelta && isStar,
           points: pts,
         };
       });
@@ -4299,6 +4358,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       const bleuSeries = [];
       activeRuns.forEach(r => {
         const col = runColor(r);
+        const isStar = Boolean(anchor && r.name === anchor.name);
         const epSuffix = r.latestEpoch != null ? ` [${fmtEpoch(r.latestEpoch)}ep]` : "";
         const evs = Object.values(r.evals)
           .sort((a, b) => a.step - b.step)
@@ -4307,6 +4367,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           label: `${r.name} (da→en)`,
           legendLabel: `${r.name} da→en${epSuffix}`,
           color: col,
+          isStar,
           dashed: false,
           points: evs.filter(e => e.daEnBleu != null).map(e => ({ x: pointX(e), y: e.daEnBleu, step: e.step, epoch: e.epoch })),
         });
@@ -4314,6 +4375,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           label: `${r.name} (en→da)`,
           legendLabel: `${r.name} en→da`,
           color: col,
+          isStar,
           dashed: true,
           points: evs.filter(e => e.enDaBleu != null).map(e => ({ x: pointX(e), y: e.enDaBleu, step: e.step, epoch: e.epoch })),
         });
@@ -4423,6 +4485,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             label: r.name,
             legendLabel: `${r.name}${epSuffix}`,
             color: runColor(r),
+            isStar: Boolean(anchor && r.name === anchor.name),
             dashed: false,
             points: pts,
           });
@@ -4430,6 +4493,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }
       renderLineChart("reasoning-chart", capSeries, (v, sp) => `${v.toFixed(sp < 4 ? 1 : 0)}%`, {
         showEndEpoch: capMode !== "anchor_5axes",
+        strokeScale: 0.72,
         minSpanY: 3.0,
         getZoomY: () => state.zoomYCap,
         setZoomY: v => { state.zoomYCap = v; },

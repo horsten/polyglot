@@ -344,6 +344,10 @@ def test_report_verbose_data_audit_and_backfill_readiness(tmp_path: Path) -> Non
     assert "cached" in norm2
     assert "Backfilled" in norm2
     assert "Complete" in norm2
+    html_text = html_out.read_text(encoding="utf-8")
+    assert "--run-star: #ffe600;" in html_text
+    assert "STAR_COLOR_RGB = [255, 230, 0]" in html_text
+    assert "baseStrokeW = (0.78 + 0.87 * zT) * strokeScale" in html_text
 
 
 def test_atomic_latest_save_hardlinked_best_and_sigint_safety(
