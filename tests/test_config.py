@@ -340,3 +340,113 @@ def test_report_verbose_data_audit_and_backfill_readiness(tmp_path: Path) -> Non
     assert "cached" in norm2
     assert "Backfilled" in norm2
     assert "Complete" in norm2
+
+
+def test_atomic_latest_save_hardlinked_best_and_sigint_safety(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import signal
+    import torch
+    from polyglot.checkpoint import load_checkpoint, save_checkpoint
+    from polyglot.training.trainer import Trainer
+
+    corpus_file = tmp_path / "corpus.jsonl"
+    corpus_file.write_text(
+        "\n".join(
+            f'{{"da": "Dansk sætning {i}.", "en": "English sentence {i}."}}' for i in range(20)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / "ckpt_atomic"
+    arch_dir = tmp_path / "arch_atomic"
+
+    cfg = load_config(
+        overrides=[
+            f"data.dataset_name={corpus_file}",
+            f"data.data_dir={tmp_path / 'data'}",
+            "data.deduplicate=false",
+            "data.min_token_frequency=1",
+            "data.num_workers=0",
+            "model.vocab_size=320",
+            "model.d_model=64",
+            "model.n_heads=4",
+            "model.n_encoder_layers=1",
+            "model.n_decoder_layers=1",
+            "model.d_ff=128",
+            "model.max_seq_len=32",
+            "training.device=cpu",
+            "training.compile=false",
+            f"training.output_dir={run_dir}",
+            f"training.archive_dir={arch_dir}",
+            "training.batch_size=4",
+            "training.max_steps=4",
+            "training.eval_every=1",
+            "training.save_every=1",
+            "training.eval_bleu_samples=2",
+            "optim.warmup_steps=1",
+        ]
+    )
+    cfg.training.canary_prompts = []
+
+    # 1. Verify SIGINT arriving mid-save finishes step 1's latest.pt & hardlinked best.pt cleanly
+    trainer = Trainer(cfg)
+    real_torch_save = torch.save
+    sent_sigint = False
+
+    def _save_with_sigint(obj: object, f: object, *args: object, **kwargs: object) -> None:
+        nonlocal sent_sigint
+        real_torch_save(obj, f, *args, **kwargs)
+        if not sent_sigint:
+            sent_sigint = True
+            os.kill(os.getpid(), signal.SIGINT)
+
+    monkeypatch.setattr(torch, "save", _save_with_sigint)
+    trainer.train()
+    monkeypatch.setattr(torch, "save", real_torch_save)
+
+    latest_pt = run_dir / "latest.pt"
+    best_pt = run_dir / "best.pt"
+    assert latest_pt.exists() and best_pt.exists()
+    assert not list(run_dir.glob("*.tmp.pt"))
+    # best.pt must be hardlinked to the exact same inode as latest.pt (zero duplicate NVMe write!)
+    assert best_pt.stat().st_ino == latest_pt.stat().st_ino
+    _, _, _, meta1 = load_checkpoint(latest_pt, device="cpu")
+    assert meta1["step"] == 1
+
+    # 2. Verify a failed write to `latest.tmp.pt` NEVER unlinks or corrupts existing `latest.pt`
+    def _failing_torch_save(obj: object, f: object, *args: object, **kwargs: object) -> None:
+        Path(str(f)).write_bytes(b"partial")
+        raise RuntimeError("simulated interrupted disk write")
+
+    monkeypatch.setattr(torch, "save", _failing_torch_save)
+    with pytest.raises(RuntimeError, match="simulated interrupted"):
+        save_checkpoint(
+            latest_pt,
+            model=trainer.raw_model,
+            tokenizer=trainer.tokenizer,
+            cfg=cfg,
+            step=2,
+        )
+    monkeypatch.setattr(torch, "save", real_torch_save)
+
+    assert latest_pt.exists()
+    assert not list(run_dir.glob("*.tmp.pt"))
+    _, _, _, meta_still_1 = load_checkpoint(latest_pt, device="cpu")
+    assert meta_still_1["step"] == 1
+
+    # 3. Verify subsequent non-best `latest.pt` save rotates onto a new inode without mutating `best.pt`
+    best_ino_step1 = best_pt.stat().st_ino
+    trainer2 = Trainer(cfg, resume_from=latest_pt)
+    trainer2.best_val_loss = -1.0  # guarantee step 2 is NOT a new best
+    cfg.training.max_steps = 2
+    trainer2.train()
+
+    assert best_pt.stat().st_ino == best_ino_step1
+    assert latest_pt.stat().st_ino != best_ino_step1
+    assert (arch_dir / "ckpt_atomic" / "step_000001.pt").exists()
+    _, _, _, meta_best = load_checkpoint(best_pt, device="cpu")
+    _, _, _, meta_latest = load_checkpoint(latest_pt, device="cpu")
+    assert meta_best["step"] == 1
+    assert meta_latest["step"] == 2

@@ -13,6 +13,7 @@ only `--checkpoint path/to/best.pt` with zero external metadata files.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -53,8 +54,14 @@ def save_checkpoint(
     epoch: int = 0,
     best_val_loss: float = float("inf"),
     metrics: dict[str, Any] | None = None,
+    before_replace: Callable[[Path], None] | None = None,
 ) -> Path:
-    """Atomically write a self-describing Polyglot checkpoint to `path`."""
+    """Atomically write a self-describing Polyglot checkpoint to `path`.
+
+    `path` is never unlinked or modified while `.tmp.pt` is being written; `before_replace`
+    (if provided) runs only after `.tmp.pt` is completely written and immediately before
+    the atomic POSIX `replace()` onto `path`. Any partial `.tmp.pt` is unlinked on error.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     raw_model = unwrap_model(model)
@@ -71,8 +78,14 @@ def save_checkpoint(
     }
 
     tmp = target.with_suffix(".tmp.pt")
-    torch.save(payload, tmp)
-    tmp.replace(target)
+    try:
+        torch.save(payload, tmp)
+        if before_replace is not None:
+            before_replace(target)
+        tmp.replace(target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return target
 
 

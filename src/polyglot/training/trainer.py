@@ -17,7 +17,10 @@ GPU Utilization Design Notes:
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import signal
+import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -161,8 +164,15 @@ class Trainer:
 
         self.output_dir = Path(self.cfg.training.output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        # Clean up any orphaned `*.tmp.pt` left behind by an earlier hard kill
+        for stale_tmp in self.output_dir.glob("*.tmp.pt"):
+            stale_tmp.unlink(missing_ok=True)
         self.cfg.save_yaml(self.output_dir / "config.yaml")
         self.metrics_log_path = self.output_dir / "metrics.jsonl"
+
+        self._stop_requested = False
+        self._interrupt_count = 0
+        self._in_critical_io = False
 
         self.archive_run_dir: Path | None = self._resolve_archive_run_dir()
         self._prev_latest_step: int | None = (
@@ -199,31 +209,62 @@ class Trainer:
             )
             return None
 
-    def _retire_previous_latest_async(self) -> None:
-        """Stage overwritten `latest.pt` on NVMe and move to external storage asynchronously."""
+    @staticmethod
+    def _atomic_hardlink_or_copy(src: Path, dst: Path) -> bool:
+        """Atomically point `dst` to `src`'s inode via hardlink (`0` extra NVMe writes; copy fallback)."""
+        tmp_link = dst.with_suffix(".link.tmp.pt")
+        tmp_link.unlink(missing_ok=True)
+        hardlinked = False
+        try:
+            try:
+                os.link(src, tmp_link)
+                hardlinked = True
+            except OSError:
+                shutil.copyfile(src, tmp_link)
+            tmp_link.replace(dst)
+        except BaseException:
+            tmp_link.unlink(missing_ok=True)
+            raise
+        return hardlinked
+
+    def _stage_previous_latest_for_archive(self, latest_path: Path | None = None) -> None:
+        """Stage outgoing `latest.pt` via hardlink without unlinking `latest.pt` before replacement.
+
+        Must be called ONLY after `latest.tmp.pt` is completely written on disk, right before
+        `latest.tmp.pt.replace(latest.pt)` atomically swaps the directory entry.
+        """
         if (
             self.archive_run_dir is None
             or self._archive_pool is None
             or self._prev_latest_step is None
         ):
             return
-        latest_path = self.output_dir / "latest.pt"
-        if not latest_path.exists():
+        target_latest = latest_path or (self.output_dir / "latest.pt")
+        if not target_latest.exists():
             return
         retired_step = self._prev_latest_step
         dest_path = self.archive_run_dir / f"step_{retired_step:06d}.pt"
         if dest_path.exists():
             return
         staging = self.output_dir / f".retiring_step_{retired_step:06d}.pt"
+        staging.unlink(missing_ok=True)
         try:
-            latest_path.replace(staging)
+            # Zero-gap hardlink: `latest.pt` stays valid until `tmp.replace(latest.pt)` overwrites it!
+            os.link(target_latest, staging)
         except OSError:
-            return
+            try:
+                shutil.copy2(target_latest, staging)
+            except OSError:
+                return
 
         def _move_worker(src_p: Path, dst_p: Path) -> None:
             tmp_dst = dst_p.with_suffix(".tmp.pt")
-            shutil.move(str(src_p), str(tmp_dst))
-            tmp_dst.replace(dst_p)
+            try:
+                shutil.move(str(src_p), str(tmp_dst))
+                tmp_dst.replace(dst_p)
+            finally:
+                src_p.unlink(missing_ok=True)
+                tmp_dst.unlink(missing_ok=True)
 
         self._archive_pool.submit(_move_worker, staging, dest_path)
 
@@ -547,30 +588,41 @@ class Trainer:
         window_tokens = 0
         window_t0 = time.perf_counter()
         last_eval_metrics: dict[str, Any] = {}
+        last_done_step = self.start_step
 
-        for step in range(self.start_step, max_steps):
-            self.scheduler.step_optimizer(self.optimizer, step)
-            self.optimizer.zero_grad(set_to_none=True)
+        self._stop_requested = False
+        self._interrupt_count = 0
+        can_handle_signals = threading.current_thread() is threading.main_thread()
+        prev_sigint: Any = None
+        prev_sigterm: Any = None
 
-            if accum_steps == 1:
-                mb = prefetcher.next()
-                with get_autocast_context(self.device, self.precision):
-                    out = self.model(
-                        mb.src_ids,
-                        mb.tgt_ids,
-                        src_mask=mb.src_mask,
-                        labels=mb.labels,
-                        label_smoothing=self.cfg.training.label_smoothing,
-                    )
-                    assert out.loss is not None
-                self.grad_scaler.scale(out.loss).backward()
-                window_loss_gpu += out.loss.detach().float()
-                window_tokens += mb.src_ntokens + mb.ntokens
+        def _handle_stop_signal(signum: int, _frame: Any) -> None:
+            self._interrupt_count += 1
+            self._stop_requested = True
+            sig_name = "SIGINT" if signum == signal.SIGINT else "SIGTERM"
+            if self._interrupt_count == 1:
+                self.console.print(
+                    f"\n[yellow]⚠ {sig_name} received — finishing current step & pending checkpoint saves "
+                    f"before exiting (press Ctrl+C again to force abort)...[/yellow]"
+                )
+            elif not self._in_critical_io:
+                raise KeyboardInterrupt
             else:
-                microbatches = [prefetcher.next() for _ in range(accum_steps)]
-                step_target_tokens = max(1, sum(m.ntokens for m in microbatches))
-                for mb in microbatches:
-                    weight = mb.ntokens / float(step_target_tokens)
+                self.console.print(
+                    "[yellow]⚠ Checkpoint write in progress — deferring abort until atomic save completes...[/yellow]"
+                )
+
+        if can_handle_signals:
+            prev_sigint = signal.signal(signal.SIGINT, _handle_stop_signal)
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_stop_signal)
+
+        try:
+            for step in range(self.start_step, max_steps):
+                self.scheduler.step_optimizer(self.optimizer, step)
+                self.optimizer.zero_grad(set_to_none=True)
+
+                if accum_steps == 1:
+                    mb = prefetcher.next()
                     with get_autocast_context(self.device, self.precision):
                         out = self.model(
                             mb.src_ids,
@@ -580,141 +632,203 @@ class Trainer:
                             label_smoothing=self.cfg.training.label_smoothing,
                         )
                         assert out.loss is not None
-                        scaled_loss = out.loss * weight
-                    self.grad_scaler.scale(scaled_loss).backward()
-                    window_loss_gpu += scaled_loss.detach().float()
+                    self.grad_scaler.scale(out.loss).backward()
+                    window_loss_gpu += out.loss.detach().float()
                     window_tokens += mb.src_ntokens + mb.ntokens
+                else:
+                    microbatches = [prefetcher.next() for _ in range(accum_steps)]
+                    step_target_tokens = max(1, sum(m.ntokens for m in microbatches))
+                    for mb in microbatches:
+                        weight = mb.ntokens / float(step_target_tokens)
+                        with get_autocast_context(self.device, self.precision):
+                            out = self.model(
+                                mb.src_ids,
+                                mb.tgt_ids,
+                                src_mask=mb.src_mask,
+                                labels=mb.labels,
+                                label_smoothing=self.cfg.training.label_smoothing,
+                            )
+                            assert out.loss is not None
+                            scaled_loss = out.loss * weight
+                        self.grad_scaler.scale(scaled_loss).backward()
+                        window_loss_gpu += scaled_loss.detach().float()
+                        window_tokens += mb.src_ntokens + mb.ntokens
 
-            if self.grad_scaler.is_enabled():
-                for sub_opt in self.optimizer.optimizers:
-                    self.grad_scaler.unscale_(sub_opt)
+                if self.grad_scaler.is_enabled():
+                    for sub_opt in self.optimizer.optimizers:
+                        self.grad_scaler.unscale_(sub_opt)
 
-            if self.cfg.optim.max_grad_norm > 0.0:
-                last_gnorm_gpu = torch.nn.utils.clip_grad_norm_(
-                    self.raw_model.parameters(),
-                    self.cfg.optim.max_grad_norm,
-                    foreach=(self.device.type == "cuda"),
-                ).detach()
+                if self.cfg.optim.max_grad_norm > 0.0:
+                    last_gnorm_gpu = torch.nn.utils.clip_grad_norm_(
+                        self.raw_model.parameters(),
+                        self.cfg.optim.max_grad_norm,
+                        foreach=(self.device.type == "cuda"),
+                    ).detach()
 
-            if self.grad_scaler.is_enabled():
-                for sub_opt in self.optimizer.optimizers:
-                    self.grad_scaler.step(sub_opt)
-                self.grad_scaler.update()
-            else:
-                self.optimizer.step()
+                if self.grad_scaler.is_enabled():
+                    for sub_opt in self.optimizer.optimizers:
+                        self.grad_scaler.step(sub_opt)
+                    self.grad_scaler.update()
+                else:
+                    self.optimizer.step()
 
-            done_step = step + 1
-            window_steps += 1
+                done_step = step + 1
+                last_done_step = done_step
+                window_steps += 1
 
-            if done_step % self.cfg.training.log_every == 0 or done_step == 1:
-                # Single synchronization point once every `log_every` steps!
-                avg_loss = float((window_loss_gpu / max(1, window_steps)).item())
-                grad_norm = float(last_gnorm_gpu.item())
-                dt = max(1e-6, time.perf_counter() - window_t0)
-                tok_s = window_tokens / dt
-                lrs = self.optimizer.current_lrs()
-                vram_str = ""
-                if self.device.type == "cuda":
-                    gb = torch.cuda.max_memory_allocated(self.device) / (1024**3)
-                    vram_str = f" | vram={gb:.1f}G"
-                self.console.print(
-                    f"[bold]step {done_step:>6d}/{max_steps}[/bold] | "
-                    f"ep={self.epoch} | loss={avg_loss:.4f} | gnorm={grad_norm:.2f} | "
-                    f"lr_muon={lrs.get('muon', 0.0):.4e} lr_adamw={lrs.get('adamw', 0.0):.2e} | "
-                    f"{tok_s:,.0f} tok/s{vram_str}"
-                )
-                self._log_metrics(
-                    {
-                        "type": "train",
-                        "step": done_step,
-                        "epoch": self.epoch,
-                        "loss": round(avg_loss, 4),
-                        "grad_norm": round(grad_norm, 4),
-                        "tok_per_sec": round(tok_s, 1),
-                        **lrs,
-                    }
-                )
-                window_loss_gpu.zero_()
-                window_steps = 0
-                window_tokens = 0
-                window_t0 = time.perf_counter()
-
-            is_last = done_step == max_steps
-            if done_step % self.cfg.training.eval_every == 0 or is_last:
-                last_eval_metrics = self.evaluate_validation()
-                val_loss = float(last_eval_metrics["val_loss"])
-                bleu_parts = []
-                if "da_en_bleu" in last_eval_metrics:
-                    bleu_parts.append(
-                        f"da->en BLEU={last_eval_metrics['da_en_bleu']:.1f} chrF++={last_eval_metrics['da_en_chrf2pp']:.1f}"
+                if done_step % self.cfg.training.log_every == 0 or done_step == 1:
+                    # Single synchronization point once every `log_every` steps!
+                    avg_loss = float((window_loss_gpu / max(1, window_steps)).item())
+                    grad_norm = float(last_gnorm_gpu.item())
+                    dt = max(1e-6, time.perf_counter() - window_t0)
+                    tok_s = window_tokens / dt
+                    lrs = self.optimizer.current_lrs()
+                    vram_str = ""
+                    if self.device.type == "cuda":
+                        gb = torch.cuda.max_memory_allocated(self.device) / (1024**3)
+                        vram_str = f" | vram={gb:.1f}G"
+                    self.console.print(
+                        f"[bold]step {done_step:>6d}/{max_steps}[/bold] | "
+                        f"ep={self.epoch} | loss={avg_loss:.4f} | gnorm={grad_norm:.2f} | "
+                        f"lr_muon={lrs.get('muon', 0.0):.4e} lr_adamw={lrs.get('adamw', 0.0):.2e} | "
+                        f"{tok_s:,.0f} tok/s{vram_str}"
                     )
-                if "en_da_bleu" in last_eval_metrics:
-                    bleu_parts.append(
-                        f"en->da BLEU={last_eval_metrics['en_da_bleu']:.1f} chrF++={last_eval_metrics['en_da_chrf2pp']:.1f}"
-                    )
-                bleu_str = (" | " + " | ".join(bleu_parts)) if bleu_parts else ""
-                self.console.print(
-                    f"[green]eval step {done_step}[/green] | "
-                    f"val_nll={val_loss:.4f} (ppl={last_eval_metrics['val_ppl']:.2f}){bleu_str}"
-                )
-                for key, label in (("sample_da_en", "da->en"), ("sample_en_da", "en->da")):
-                    if key in last_eval_metrics:
-                        s = last_eval_metrics[key]
-                        self.console.print(
-                            f"  [dim][{label}] src:[/dim] {s['src']}\n"
-                            f"  [dim][{label}] hyp:[/dim] [yellow]{s['hyp']}[/yellow]"
+                    self._in_critical_io = True
+                    try:
+                        self._log_metrics(
+                            {
+                                "type": "train",
+                                "step": done_step,
+                                "epoch": self.epoch,
+                                "loss": round(avg_loss, 4),
+                                "grad_norm": round(grad_norm, 4),
+                                "tok_per_sec": round(tok_s, 1),
+                                **lrs,
+                            }
                         )
-                for c in last_eval_metrics.get("canaries", []):
-                    self.console.print(
-                        f"  [dim][{c['dir']} canary] src:[/dim] {c['src']}\n"
-                        f"  [dim][{c['dir']} canary] hyp:[/dim] [cyan]{c['hyp']}[/cyan]"
-                    )
+                    finally:
+                        self._in_critical_io = False
+                    window_loss_gpu.zero_()
+                    window_steps = 0
+                    window_tokens = 0
+                    window_t0 = time.perf_counter()
 
-                self._log_metrics(
-                    {"type": "eval", "step": done_step, "epoch": self.epoch, **last_eval_metrics}
-                )
-
-                if val_loss < self.best_val_loss:
-                    self.best_val_loss = val_loss
-                    save_checkpoint(
-                        self.output_dir / "best.pt",
-                        model=self.raw_model,
-                        tokenizer=self.tokenizer,
-                        cfg=self.cfg,
-                        optimizer=self.optimizer,
-                        step=done_step,
-                        epoch=self.epoch,
-                        best_val_loss=self.best_val_loss,
-                        metrics=last_eval_metrics,
-                    )
-                    self.console.print(
-                        f"  [bold green]Saved new best checkpoint[/bold green] -> {self.output_dir / 'best.pt'}"
-                    )
-                window_t0 = time.perf_counter()
-
-            if done_step % self.cfg.training.save_every == 0 or is_last:
-                self._retire_previous_latest_async()
+                is_last = done_step == max_steps
+                is_eval_step = done_step % self.cfg.training.eval_every == 0 or is_last
+                is_save_step = done_step % self.cfg.training.save_every == 0 or is_last
+                is_new_best = False
+                best_path = self.output_dir / "best.pt"
                 latest_path = self.output_dir / "latest.pt"
-                save_checkpoint(
-                    latest_path,
-                    model=self.raw_model,
-                    tokenizer=self.tokenizer,
-                    cfg=self.cfg,
-                    optimizer=self.optimizer,
-                    step=done_step,
-                    epoch=self.epoch,
-                    best_val_loss=self.best_val_loss,
-                    metrics=last_eval_metrics,
-                )
-                self._prev_latest_step = done_step
-                if is_last and self.archive_run_dir is not None and self._archive_pool is not None:
-                    final_dest = self.archive_run_dir / f"step_{done_step:06d}.pt"
-                    if not final_dest.exists():
-                        self._archive_pool.submit(
-                            shutil.copy2, str(latest_path), str(final_dest)
+
+                if is_eval_step:
+                    last_eval_metrics = self.evaluate_validation()
+                    val_loss = float(last_eval_metrics["val_loss"])
+                    bleu_parts = []
+                    if "da_en_bleu" in last_eval_metrics:
+                        bleu_parts.append(
+                            f"da->en BLEU={last_eval_metrics['da_en_bleu']:.1f} chrF++={last_eval_metrics['da_en_chrf2pp']:.1f}"
+                        )
+                    if "en_da_bleu" in last_eval_metrics:
+                        bleu_parts.append(
+                            f"en->da BLEU={last_eval_metrics['en_da_bleu']:.1f} chrF++={last_eval_metrics['en_da_chrf2pp']:.1f}"
+                        )
+                    bleu_str = (" | " + " | ".join(bleu_parts)) if bleu_parts else ""
+                    self.console.print(
+                        f"[green]eval step {done_step}[/green] | "
+                        f"val_nll={val_loss:.4f} (ppl={last_eval_metrics['val_ppl']:.2f}){bleu_str}"
+                    )
+                    for key, label in (("sample_da_en", "da->en"), ("sample_en_da", "en->da")):
+                        if key in last_eval_metrics:
+                            s = last_eval_metrics[key]
+                            self.console.print(
+                                f"  [dim][{label}] src:[/dim] {s['src']}\n"
+                                f"  [dim][{label}] hyp:[/dim] [yellow]{s['hyp']}[/yellow]"
+                            )
+                    for c in last_eval_metrics.get("canaries", []):
+                        self.console.print(
+                            f"  [dim][{c['dir']} canary] src:[/dim] {c['src']}\n"
+                            f"  [dim][{c['dir']} canary] hyp:[/dim] [cyan]{c['hyp']}[/cyan]"
                         )
 
-        if self._archive_pool is not None:
-            self._archive_pool.shutdown(wait=True)
+                    if val_loss < self.best_val_loss:
+                        self.best_val_loss = val_loss
+                        is_new_best = True
+
+                    self._in_critical_io = True
+                    try:
+                        self._log_metrics(
+                            {"type": "eval", "step": done_step, "epoch": self.epoch, **last_eval_metrics}
+                        )
+                    finally:
+                        self._in_critical_io = False
+                    window_t0 = time.perf_counter()
+
+                if is_save_step or is_new_best:
+                    self._in_critical_io = True
+                    try:
+                        if is_save_step:
+                            save_checkpoint(
+                                latest_path,
+                                model=self.raw_model,
+                                tokenizer=self.tokenizer,
+                                cfg=self.cfg,
+                                optimizer=self.optimizer,
+                                step=done_step,
+                                epoch=self.epoch,
+                                best_val_loss=self.best_val_loss,
+                                metrics=last_eval_metrics,
+                                before_replace=self._stage_previous_latest_for_archive,
+                            )
+                            self._prev_latest_step = done_step
+                            if is_new_best:
+                                linked = self._atomic_hardlink_or_copy(latest_path, best_path)
+                                link_tag = " (hardlinked to latest.pt)" if linked else ""
+                                self.console.print(
+                                    f"  [bold green]Saved new best checkpoint[/bold green] -> {best_path}{link_tag}"
+                                )
+                            if is_last and self.archive_run_dir is not None and self._archive_pool is not None:
+                                final_dest = self.archive_run_dir / f"step_{done_step:06d}.pt"
+                                if not final_dest.exists():
+                                    self._archive_pool.submit(
+                                        shutil.copy2, str(latest_path), str(final_dest)
+                                    )
+                        elif is_new_best:
+                            save_checkpoint(
+                                best_path,
+                                model=self.raw_model,
+                                tokenizer=self.tokenizer,
+                                cfg=self.cfg,
+                                optimizer=self.optimizer,
+                                step=done_step,
+                                epoch=self.epoch,
+                                best_val_loss=self.best_val_loss,
+                                metrics=last_eval_metrics,
+                            )
+                            self.console.print(
+                                f"  [bold green]Saved new best checkpoint[/bold green] -> {best_path}"
+                            )
+                    finally:
+                        self._in_critical_io = False
+
+                if self._stop_requested:
+                    latest_ckpt = self.output_dir / "latest.pt"
+                    saved_note = (
+                        f"latest.pt @ step {self._prev_latest_step:,}"
+                        if (latest_ckpt.exists() and self._prev_latest_step is not None)
+                        else ("latest.pt" if latest_ckpt.exists() else "no latest.pt saved yet")
+                    )
+                    self.console.print(
+                        f"[bold yellow]✓ Stopped cleanly after step {last_done_step:,} "
+                        f"({saved_note}). Flushing pending archive writes...[/bold yellow]"
+                    )
+                    break
+        finally:
+            if self._archive_pool is not None:
+                self._archive_pool.shutdown(wait=True)
+            if can_handle_signals:
+                if prev_sigint is not None:
+                    signal.signal(signal.SIGINT, prev_sigint)
+                if prev_sigterm is not None:
+                    signal.signal(signal.SIGTERM, prev_sigterm)
 
         return last_eval_metrics
