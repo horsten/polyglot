@@ -1,0 +1,43 @@
+=== 0. SINGLE-STEP ORTHOGONAL NORM vs. MOMENTUM-COHERENT EFFECTIVE DIFFUSION CONSTANT ===
+  FFNin (1792x512): single-step C_0 = sqrt(3.5)*sqrt(512) = 42.332 | empirical C_eff = 240.0 (5.67x)
+  Implied Green-Kubo autocorrelation factor kappa = (C_eff/C_0)^2 = 32.14 -> AR(1) rho_eff = 0.9397 (vs. Muon momentum mu = 0.9500)
+
+=== 1. ZERO-PARAMETER RADIAL RECURRENCE vs. MEASURED `best.pt` FFNin FROBENIUS NORMS ===
+Run                      |    Step |  R_t/C | Pred FFNin | Meas FFNin |  Rel Err |   ∫η dt | ∫ηλ dt | Best NLL
+------------------------------------------------------------------------------------------------------------
+s0_d2z_anchor            |  60,000 |  0.248 |       59.4 |       59.5 |   -0.12% |   525.0 |  13.13 |   1.5057
+s1_isoradius_wd          |  60,000 |  0.592 |      142.0 |      136.4 |   +4.10% |   525.0 |   8.75 |   1.5114
+s2_quad_lr               |  59,000 |  0.218 |       52.4 |       53.0 |   -1.12% |   354.4 |   8.86 |   1.4922
+s3_stiff_hoop            |  60,000 |  0.159 |       38.2 |       39.4 |   -2.94% |   525.0 |  23.63 |   1.5150
+s4_hot_ram_iso           |  60,000 |  0.207 |       49.7 |       50.8 |   -2.12% |   750.0 |  26.79 |   1.5418
+s5_fast_adamw            |  60,000 |  0.248 |       59.4 |       59.6 |   -0.29% |   525.0 |  13.13 |   1.4868
+s6_slow_adamw            |  60,000 |  0.248 |       59.4 |       59.6 |   -0.29% |   525.0 |  13.13 |   1.5284
+augmented_d2z_60m        | 120,000 |  0.208 |       49.9 |       51.4 |   -2.98% |  1050.0 |  26.25 |   1.4433
+augmented_wsd50_60m      | 120,000 |  0.246 |       59.1 |       61.0 |   -3.19% |  1557.5 |  38.94 |   1.4741
+flagship_synth_120k      | 120,000 |  0.183 |       44.0 |       45.3 |   -2.97% |   843.5 |  21.09 |   1.4126
+flagship_tempered_120k   | 120,000 |  0.340 |       81.6 |       81.3 |   +0.42% |   843.5 |  15.96 |   1.4061
+flagship_hybrid_120k     |  59,000 |  0.394 |       94.5 |       92.3 |   +2.42% |   440.2 |   7.87 |   1.5578
+flagship_hybrid_200k     | 129,000 |  0.328 |       78.7 |       77.6 |   +1.44% |   666.8 |  10.83 |   1.4783
+Mean |Rel Err| across all 13 runs: 1.88% (max 4.10%)
+
+=== 2. FULL-HORIZON SURVIVAL WINDOW & 4-BAND ANGULAR SPECTRUM (Table in Law 6.3) ===
+augmented_wsd50_60m      (T=120,000) | 10% surv span= 25k (0.66 ep) | Steps[Hot/Mid/Fine/Q]= 88.6k /  20.8k /   8.1k /  2.5k | Rad=  2471 /   321 /    51 /  3.3
+augmented_d2z_60m        (T=120,000) | 10% surv span= 35k (0.92 ep) | Steps[Hot/Mid/Fine/Q]= 61.7k /  40.4k /  13.9k /  4.0k | Rad=  1537 /   625 /    89 /  5.3
+s0_d2z_anchor            (T=60,000) | 10% surv span= 24k (0.65 ep) | Steps[Hot/Mid/Fine/Q]= 29.7k /  20.2k /   7.8k /  2.4k | Rad=   730 /   311 /    49 /  3.2
+s2_quad_lr               (T=60,000) | 10% surv span= 37k (0.99 ep) | Steps[Hot/Mid/Fine/Q]= 16.9k /  19.0k /  13.1k / 11.0k | Rad=   405 /   283 /    78 /  9.9
+s5_fast_adamw            (T=60,000) | 10% surv span= 24k (0.65 ep) | Steps[Hot/Mid/Fine/Q]= 29.7k /  20.2k /   7.8k /  2.4k | Rad=   730 /   311 /    49 /  3.2
+flagship_synth_120k      (T=120,000) | 10% surv span= 49k (1.28 ep) | Steps[Hot/Mid/Fine/Q]= 45.6k /  41.6k /  21.4k / 11.4k | Rad=  1124 /   628 /   132 / 12.2
+flagship_tempered_120k   (T=120,000) | 10% surv span= 64k (1.68 ep) | Steps[Hot/Mid/Fine/Q]= 32.2k /  41.2k /  29.7k / 17.0k | Rad=   782 /   607 /   180 / 18.2
+flagship_hybrid_120k     (T=120,000) | 10% surv span= 87k (2.29 ep) | Steps[Hot/Mid/Fine/Q]= 12.8k /  25.6k /  65.1k / 16.4k | Rad=   302 /   357 /   420 / 21.9
+flagship_hybrid_200k     (T=200,000) | 10% surv span=128k (3.35 ep) | Steps[Hot/Mid/Fine/Q]= 14.5k /  29.9k / 127.0k / 28.6k | Rad=   346 /   414 /   830 / 38.5
+linear_tempered_120k*    (T=120,000) | 10% surv span= 48k (1.27 ep) | Steps[Hot/Mid/Fine/Q]= 44.9k /  45.7k /  22.6k /  6.8k | Rad=  1104 /   685 /   142 /  9.0
+
+=== 3. VARIATIONAL 4-BAND SCAN OVER `wsd_power(p)` WITH `coupled_lr(0.35)` AT T=120,000 ===
+  p=0.80 | ∫η=1164.7 | R_end=0.379 (FFNin~91.0) | surv10%=1.07ep (40k) | Steps=53k/45k/17k/ 3k | Rad= 1315/ 696/ 113/ 5.3
+  p=1.00 | ∫η=1050.0 | R_end=0.363 (FFNin~87.0) | surv10%=1.27ep (48k) | Steps=44k/45k/22k/ 6k | Rad= 1104/ 685/ 142/ 9.0
+  p=1.15 | ∫η= 978.0 | R_end=0.354 (FFNin~84.8) | surv10%=1.40ep (53k) | Steps=40k/44k/25k/ 9k | Rad=  983/ 666/ 158/12.0
+  p=1.25 | ∫η= 935.3 | R_end=0.349 (FFNin~83.7) | surv10%=1.49ep (56k) | Steps=37k/43k/27k/11k | Rad=  916/ 650/ 167/13.9
+  p=1.35 | ∫η= 896.2 | R_end=0.345 (FFNin~82.8) | surv10%=1.57ep (59k) | Steps=35k/42k/28k/13k | Rad=  858/ 633/ 173/15.7
+  p=1.50 | ∫η= 843.5 | R_end=0.340 (FFNin~81.6) | surv10%=1.68ep (64k) | Steps=32k/41k/29k/16k | Rad=  782/ 607/ 180/18.2
+  p=1.75 | ∫η= 768.4 | R_end=0.335 (FFNin~80.4) | surv10%=1.84ep (70k) | Steps=28k/38k/31k/22k | Rad=  681/ 565/ 186/21.8
+  p=2.00 | ∫η= 705.9 | R_end=0.332 (FFNin~79.6) | surv10%=1.98ep (75k) | Steps=24k/36k/31k/27k | Rad=  602/ 525/ 187/24.6

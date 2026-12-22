@@ -1,0 +1,92 @@
+Resolved device `4090` -> `cuda:0` (NVIDIA GeForce RTX 4090)
+=== s0_d2z_anchor (best.pt @ s=60,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 28.4 / 26.5 / 59.5 / 31.6
+  Spectral=4.04 | StableRank=81.5 | MeanGNorm=0.31
+  EmbFrob=210.4 (freq=1.589 / rare=1.638) | HiddenRMS=0.663 / 0.691 | dec_norm=1.727+/-0.19 | beta_out=2.83
+  hen greedy: 0/60 (first=None, last15=0/15) | P(hen|skal)=10.3% vs P(til|skal)=30.1%
+  logP skal_til=-4.530 vs skal_hen=-5.919 | maa_til=-5.390 vs maa_hen=-6.055
+  B4(a=0.6)='- En af os skal til bilen...' | B4(a=1.0)='- En af os skal til bilen...'
+=== s1_isoradius_wd (best.pt @ s=60,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 58.9 / 64.0 / 136.4 / 75.2
+  Spectral=9.19 | StableRank=80.2 | MeanGNorm=0.28
+  EmbFrob=216.6 (freq=1.617 / rare=1.696) | HiddenRMS=0.624 / 0.636 | dec_norm=1.804+/-0.19 | beta_out=3.05
+  hen greedy: 10/60 (first=46000, last15=10/15) | P(hen|skal)=26.6% vs P(til|skal)=18.5%
+  logP skal_til=-5.498 vs skal_hen=-5.337 | maa_til=-5.849 vs maa_hen=-5.409
+  B4(a=0.6)='- En af os skal hen til bilen...' | B4(a=1.0)='- En af os er nødt til at komme til bilen...'
+=== s2_quad_lr (best.pt @ s=59,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 24.8 / 23.2 / 53.0 / 28.2
+  Spectral=3.62 | StableRank=79.5 | MeanGNorm=0.34
+  EmbFrob=183.8 (freq=1.402 / rare=1.429) | HiddenRMS=0.750 / 0.756 | dec_norm=1.762+/-0.18 | beta_out=2.52
+  hen greedy: 3/60 (first=42000, last15=1/15) | P(hen|skal)=10.8% vs P(til|skal)=22.0%
+  logP skal_til=-5.012 vs skal_hen=-5.849 | maa_til=-5.650 vs maa_hen=-5.445
+  B4(a=0.6)='- En af os skal til bilen...' | B4(a=1.0)='- En af os er nødt til at komme til bilen...'
+=== s3_stiff_hoop (best.pt @ s=60,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 20.7 / 16.7 / 39.4 / 20.4
+  Spectral=2.69 | StableRank=84.7 | MeanGNorm=0.36
+  EmbFrob=199.7 (freq=1.523 / rare=1.552) | HiddenRMS=0.719 / 0.726 | dec_norm=1.722+/-0.20 | beta_out=2.68
+  hen greedy: 3/60 (first=54000, last15=3/15) | P(hen|skal)=9.0% vs P(til|skal)=25.1%
+  logP skal_til=-4.729 vs skal_hen=-6.151 | maa_til=-5.156 vs maa_hen=-5.618
+  B4(a=0.6)='- En af os skal til bilen...' | B4(a=1.0)='- En af os er nødt til at komme til bilen...'
+=== s4_hot_ram_iso (best.pt @ s=60,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 24.7 / 21.5 / 50.8 / 26.6
+  Spectral=3.35 | StableRank=85.7 | MeanGNorm=0.33
+  EmbFrob=194.8 (freq=1.497 / rare=1.506) | HiddenRMS=0.659 / 0.663 | dec_norm=1.695+/-0.19 | beta_out=2.57
+  hen greedy: 0/60 (first=None, last15=0/15) | P(hen|skal)=6.5% vs P(til|skal)=20.2%
+  logP skal_til=-4.685 vs skal_hen=-6.169 | maa_til=-5.363 vs maa_hen=-6.309
+  B4(a=0.6)='- En af os skal til bilen...' | B4(a=1.0)='- En af os er nødt til at komme til bilen...'
+=== s5_fast_adamw (best.pt @ s=60,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 30.0 / 26.9 / 59.6 / 31.3
+  Spectral=4.05 | StableRank=85.1 | MeanGNorm=0.26
+  EmbFrob=288.3 (freq=2.208 / rare=2.232) | HiddenRMS=0.597 / 0.619 | dec_norm=1.335+/-0.18 | beta_out=3.00
+  hen greedy: 7/60 (first=18000, last15=2/15) | P(hen|skal)=16.6% vs P(til|skal)=32.4%
+  logP skal_til=-4.177 vs skal_hen=-5.094 | maa_til=-4.396 vs maa_hen=-5.056
+  B4(a=0.6)='- En af os skal til bilen...' | B4(a=1.0)='- En af os skal til bilen...'
+=== s6_slow_adamw (best.pt @ s=60,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 25.7 / 25.8 / 59.6 / 32.0
+  Spectral=3.91 | StableRank=80.1 | MeanGNorm=0.37
+  EmbFrob=139.3 (freq=1.116 / rare=1.059) | HiddenRMS=0.835 / 0.808 | dec_norm=1.891+/-0.13 | beta_out=2.05
+  hen greedy: 6/60 (first=50000, last15=6/15) | P(hen|skal)=21.8% vs P(til|skal)=21.3%
+  logP skal_til=-4.877 vs skal_hen=-5.153 | maa_til=-5.012 vs maa_hen=-4.981
+  B4(a=0.6)='- En af os må hen til bilen...' | B4(a=1.0)='- En af os må hen til bilen...'
+=== augmented_d2z_60m (best.pt @ s=120,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 27.6 / 22.7 / 51.4 / 26.5
+  Spectral=3.58 | StableRank=84.5 | MeanGNorm=0.32
+  EmbFrob=230.5 (freq=1.782 / rare=1.799) | HiddenRMS=0.620 / 0.651 | dec_norm=2.087+/-0.31 | beta_out=3.75
+  hen greedy: 5/120 (first=94000, last15=2/15) | P(hen|skal)=17.8% vs P(til|skal)=22.4%
+  logP skal_til=-4.567 vs skal_hen=-5.049 | maa_til=-5.675 vs maa_hen=-5.547
+  B4(a=0.6)='- En af os skal til bilen...' | B4(a=1.0)='- En af os skal til bilen...'
+=== augmented_wsd50_60m (best.pt @ s=120,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 31.9 / 26.6 / 61.0 / 31.4
+  Spectral=4.09 | StableRank=86.6 | MeanGNorm=0.28
+  EmbFrob=306.1 (freq=2.369 / rare=2.387) | HiddenRMS=0.510 / 0.528 | dec_norm=1.636+/-0.27 | beta_out=3.91
+  hen greedy: 0/120 (first=None, last15=0/15) | P(hen|skal)=6.7% vs P(til|skal)=22.8%
+  logP skal_til=-4.589 vs skal_hen=-6.131 | maa_til=-5.045 vs maa_hen=-5.764
+  B4(a=0.6)='- En af os skal til bilen...' | B4(a=1.0)='- En af os skal til bilen...'
+=== flagship_synth_120k (best.pt @ s=120,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 24.8 / 20.3 / 45.3 / 23.4
+  Spectral=3.20 | StableRank=84.2 | MeanGNorm=0.30
+  EmbFrob=256.3 (freq=1.978 / rare=1.994) | HiddenRMS=0.703 / 0.700 | dec_norm=1.819+/-0.27 | beta_out=3.64
+  hen greedy: 26/120 (first=59000, last15=14/15) | P(hen|skal)=25.9% vs P(til|skal)=11.3%
+  logP skal_til=-5.211 vs skal_hen=-4.607 | maa_til=-5.978 vs maa_hen=-5.085
+  B4(a=0.6)='- En af os skal hen til bilen...' | B4(a=1.0)='- En af os skal hen til bilen...'
+=== flagship_tempered_120k (best.pt @ s=120,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 40.9 / 38.6 / 81.3 / 43.1
+  Spectral=5.70 | StableRank=83.1 | MeanGNorm=0.26
+  EmbFrob=259.9 (freq=2.006 / rare=2.016) | HiddenRMS=0.512 / 0.532 | dec_norm=1.914+/-0.30 | beta_out=3.88
+  hen greedy: 23/120 (first=88000, last15=12/15) | P(hen|skal)=26.5% vs P(til|skal)=12.5%
+  logP skal_til=-5.315 vs skal_hen=-4.608 | maa_til=-5.331 vs maa_hen=-4.744
+  B4(a=0.6)='- En af os skal hen til bilen...' | B4(a=1.0)='- En af os skal hen til bilen...'
+=== flagship_hybrid_120k (best.pt @ s=59,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 43.9 / 44.0 / 92.3 / 49.7
+  Spectral=6.25 | StableRank=84.5 | MeanGNorm=0.25
+  EmbFrob=258.6 (freq=1.962 / rare=2.008) | HiddenRMS=0.524 / 0.563 | dec_norm=1.626+/-0.23 | beta_out=3.28
+  hen greedy: 12/60 (first=38000, last15=7/15) | P(hen|skal)=17.2% vs P(til|skal)=21.2%
+  logP skal_til=-5.516 vs skal_hen=-6.024 | maa_til=-5.682 vs maa_hen=-5.923
+  B4(a=0.6)='- En af os skal til bilen.' | B4(a=1.0)='- En af os er nødt til at komme til bilen...'
+=== flagship_hybrid_200k (best.pt @ s=129,000) ===
+  Muon Frob (QK/VO/FFNin/FFNdn): 38.7 / 37.5 / 77.6 / 41.4
+  Spectral=5.52 | StableRank=81.1 | MeanGNorm=0.30
+  EmbFrob=236.2 (freq=1.779 / rare=1.848) | HiddenRMS=0.597 / 0.605 | dec_norm=2.511+/-0.41 | beta_out=4.62
+  hen greedy: 14/129 (first=38000, last15=5/15) | P(hen|skal)=5.9% vs P(til|skal)=17.6%
+  logP skal_til=-4.703 vs skal_hen=-6.005 | maa_til=-5.351 vs maa_hen=-6.023
+  B4(a=0.6)='- En af os skal til bilen...' | B4(a=1.0)='- En af os skal til bilen...'

@@ -1,0 +1,18 @@
+=== 1. WITHIN-FAMILY TWO-STATE OLS FIT (282 checkpoints >= 10k across ['flagship_tempered_120k', 'flagship_hybrid_120k', 'flagship_hybrid_200k']) ===
+  R^2 = 0.99655 | RMSE = 0.0088 NLL
+  L_val(t) ≈ 2.1711 -0.0420*ln(∫η ds) -0.0426*ln(t) +1.0725*sqrt(η_t) +20.9639*η_t
+  Implied peak thermal elevation @ η=0.0175: +0.509 NLL | @ 22% knee (η=0.00385): +0.147 NLL (71.1% cashed in by knee!)
+
+  flagship_tempered_120k   (N=111, RMSE=0.0099) | last s=120,000: actual=1.4061 vs pred=1.3908
+  flagship_hybrid_120k     (N= 51, RMSE=0.0111) | last s= 60,000: actual=1.5612 vs pred=1.5707
+  flagship_hybrid_200k     (N=120, RMSE=0.0061) | last s=129,000: actual=1.4815 vs pred=1.4823
+
+=== 2. OUT-OF-FAMILY STRESS TEST (Demonstrating failure of naive unweighted `∫η dt`!) ===
+  Note: `wsd50` has larger `∫η dt` (1,557.5) than `d2z` (1,050.0), and `s0` (525.0) > `s2` (354.4).
+  A naive unweighted odometer wrongly predicts `wsd50 < d2z` and `s0 < s2`:
+  augmented_wsd50_60m      @ s=120,000 (∫η=1557.5): actual=1.4741 | naive-2state-pred=1.3656 (err=-0.1085)
+  augmented_d2z_60m        @ s=120,000 (∫η=1050.0): actual=1.4433 | naive-2state-pred=1.3820 (err=-0.0613)
+  flagship_synth_120k      @ s=120,000 (∫η= 843.5): actual=1.4126 | naive-2state-pred=1.3908 (err=-0.0218)
+  s5_fast_adamw            @ s= 60,000 (∫η= 525.0): actual=1.4868 | naive-2state-pred=1.4407 (err=-0.0461)
+  s2_quad_lr               @ s= 60,000 (∫η= 354.4): actual=1.4923 | naive-2state-pred=1.4566 (err=-0.0357)
+  s0_d2z_anchor            @ s= 60,000 (∫η= 525.0): actual=1.5057 | naive-2state-pred=1.4407 (err=-0.0650)
