@@ -11,6 +11,7 @@ from polyglot.optim import (
     POLAR_EXPRESS_32,
     HybridMuonAdamW,
     LRSchedule,
+    compute_polar_express_schedule,
     get_polar_express_schedule,
     partition_parameters,
     zeropower_via_newtonschulz5,
@@ -533,6 +534,55 @@ def test_polar_express_32_fp64_machine_precision_and_muon_fp64_resume() -> None:
         and c20["training"].pop("output_dir") == "checkpoints/probe_s2_pe20_60k"
     )
     assert c32 == c20
+
+
+def test_polar_express_on_the_fly_generation_and_persistent_disk_cache(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import polyglot.optim.muon as muon_mod
+
+    # 1. All pre-seeded constants (5, 6, 8, 16, 32) match the 200-digit solver bit-for-bit
+    for preset_k in (5, 6, 8, 16, 32):
+        assert get_polar_express_schedule(preset_k) == compute_polar_express_schedule(preset_k)
+
+    # 2. Unseen step counts (e.g. 11 and 24) compute on the fly and persist to disk JSON cache
+    cache_file = tmp_path / "pe_schedules.json"
+    monkeypatch.setenv("POLYGLOT_PE_CACHE_PATH", str(cache_file))
+    key_11 = (11, "1e-3", "2e-2", "2e-2")
+    key_24 = (24, "1e-3", "2e-2", "2e-2")
+    muon_mod._POLAR_EXPRESS_MEM_CACHE.pop(key_11, None)
+    muon_mod._POLAR_EXPRESS_MEM_CACHE.pop(key_24, None)
+
+    sched_11 = get_polar_express_schedule(11)
+    sched_24 = get_polar_express_schedule(24)
+    assert len(sched_11) == 11
+    assert len(sched_24) == 24
+    assert cache_file.is_file()
+
+    # Verify monotonicity of `a_k` across intermediate cushioned stages and exact FP64 convergence
+    inter_a = [row[0] for row in sched_24[:23]]
+    assert all(inter_a[i] >= inter_a[i + 1] for i in range(len(inter_a) - 1))
+    assert sched_24[-1][0] > 1.875  # True minimax interval slope exceeds point-Taylor 15/8 = 1.875
+
+    torch.manual_seed(77)
+    g = torch.randn(32, 32, dtype=torch.float64)
+    ortho24 = zeropower_via_polar_express(g, steps=24, dtype=torch.float64)
+    assert float(torch.max(torch.abs(1.0 - torch.linalg.svdvals(ortho24)))) < 1e-13
+
+    # 3. Simulate a brand-new training process by clearing in-memory cache and forbidding solver calls:
+    #    subsequent runs MUST load directly from the persistent disk cache without recomputing!
+    muon_mod._POLAR_EXPRESS_MEM_CACHE.pop(key_11, None)
+    muon_mod._POLAR_EXPRESS_MEM_CACHE.pop(key_24, None)
+
+    def _forbid_solver(*_args, **_kwargs):
+        raise AssertionError("Expected persistent disk cache hit without running 200-digit solver!")
+
+    monkeypatch.setattr(muon_mod, "compute_polar_express_schedule", _forbid_solver)
+    reloaded_11 = get_polar_express_schedule(11)
+    reloaded_24 = get_polar_express_schedule(24)
+    assert reloaded_11 == sched_11
+    assert reloaded_24 == sched_24
+    assert muon_mod._POLAR_EXPRESS_MEM_CACHE[key_24] == sched_24
 
 
 

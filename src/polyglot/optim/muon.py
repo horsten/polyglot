@@ -38,7 +38,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
+from decimal import Decimal, localcontext
+import json
 import math
+import os
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -48,58 +52,57 @@ from polyglot.config import MuonLRScaleType, MuonOrthoType, OptimConfig
 
 NS_DEFAULT_COEFFS: tuple[float, float, float] = (3.4445, -4.7750, 2.0315)
 
-# Remez-optimized Polar Express schedules (safety_factor=2e-2, cushion=2; Amsel et al., 2025)
+# 200-decimal-digit (`~664`-bit) Chebyshev-equioscillation Polar Express schedules rounded once to
+# IEEE-754 float64 (`l0=1e-3, safety_factor=2e-2, cushion=2e-2`; Amsel et al., 2025). Pre-seeded in
+# `_POLAR_EXPRESS_MEM_CACHE`; any unseen `steps >= 1` is computed on the fly to 200 digits via
+# `compute_polar_express_schedule()` and cached both in memory and on disk across runs.
 POLAR_EXPRESS_5: tuple[tuple[float, float, float], ...] = (
-    (8.156554524902461, -22.48329292557795, 15.878769915207462),
-    (4.042929935166739, -2.808917465908714, 0.5000178451051316),
-    (3.8916678022926607, -2.772484153217685, 0.5060648178503393),
-    (3.285753657755655, -2.3681294933425376, 0.46449024233003106),
-    (2.3465413258596377, -1.7097828382687081, 0.42323551169305323),
+    (8.156554524902461, -22.483292925577945, 15.878769915207455),
+    (4.042929935166728, -2.808917465908707, 0.5000178451051303),
+    (3.8916678022926634, -2.772484153217686, 0.5060648178503394),
+    (3.285753657755655, -2.368129493342538, 0.4644902423300309),
+    (2.3465413258596386, -1.7097828382687073, 0.4232355116930525),
 )
 
 POLAR_EXPRESS_6: tuple[tuple[float, float, float], ...] = (
-    (8.237312490495555, -23.157747414558184, 16.6805684114459),
-    (4.082441999064838, -2.8930477353325887, 0.525284925697565),
-    (3.9263479922546516, -2.8547468034765267, 0.5318022422894985),
-    (3.2982187133085166, -2.4245419810267093, 0.48632008358844125),
-    (2.2970369434552573, -1.6366255812590322, 0.4002628455953634),
-    (1.8951443404954798, -1.272205019192378, 0.3772273448131201),
+    (8.156554524902461, -22.483292925577945, 15.878769915207455),
+    (4.042929935166728, -2.808917465908707, 0.5000178451051303),
+    (3.8916678022926634, -2.772484153217686, 0.5060648178503394),
+    (3.285753657755655, -2.368129493342538, 0.4644902423300309),
+    (2.300530711627097, -1.61116655572584, 0.3833374427545273),
+    (1.9003834757310234, -1.2779237188293036, 0.3778031533636305),
 )
 
 POLAR_EXPRESS_8: tuple[tuple[float, float, float], ...] = (
-    (8.156554524902461, -22.48329292557794, 15.87876991520745),
-    (4.042929935166729, -2.808917465908707, 0.5000178451051303),
-    (3.8916678022926643, -2.772484153217687, 0.5060648178503396),
-    (3.285753657755652, -2.3681294933425354, 0.46449024233003045),
-    (2.300530711627098, -1.6111665557258403, 0.3833374427545273),
-    (1.8631210546382566, -1.2042160621002678, 0.3421879560523361),
-    (1.8382572152257994, -1.1779263289557773, 0.33965130386469433),
-    (1.874999997206232, -1.2499999933588208, 0.37499999615258894),
+    (8.156554524902461, -22.483292925577945, 15.878769915207455),
+    (4.042929935166728, -2.808917465908707, 0.5000178451051303),
+    (3.8916678022926634, -2.772484153217686, 0.5060648178503394),
+    (3.285753657755655, -2.368129493342538, 0.4644902423300309),
+    (2.300530711627097, -1.61116655572584, 0.3833374427545273),
+    (1.8631210546382584, -1.2042160621002702, 0.342187956052337),
+    (1.8382572152253895, -1.1779263289550062, 0.3396513038643317),
+    (1.875000001185555, -1.2500000013172834, 0.37500000013172835),
 )
 
 POLAR_EXPRESS_16: tuple[tuple[float, float, float], ...] = (
-    (8.156554524902461, -22.48329292557794, 15.87876991520745),
-    (4.042929935166729, -2.808917465908707, 0.5000178451051303),
-    (3.8916678022926643, -2.772484153217687, 0.5060648178503396),
-    (3.285753657755652, -2.3681294933425354, 0.46449024233003045),
-    (2.300530711627098, -1.6111665557258403, 0.3833374427545273),
-    (1.8631210546382566, -1.2042160621002678, 0.3421879560523361),
-    (1.8382572152257994, -1.1779263289557773, 0.33965130386469433),
-    (1.8382352913786586, -1.177902911925674, 0.3396490502014997),
-    (1.8382353179717152, -1.177902963731758, 0.33964907542801664),
-    (1.838235284547485, -1.1779028994832281, 0.33964904455315775),
-    (1.838235417960939, -1.1779031559458542, 0.33964916780361804),
-    (1.838235427012994, -1.1779031733425622, 0.3396491761620914),
-    (1.8382353797369544, -1.1779030824689547, 0.33964913249296946),
-    (1.8382351638001009, -1.1779026673665027, 0.3396489330017262),
-    (1.8382354282563096, -1.1779031757346667, 0.3396491773126759),
-    (1.87499991734684, -1.2499998343630987, 0.3749999170162589),
+    (8.156554524902461, -22.483292925577945, 15.878769915207455),
+    (4.042929935166728, -2.808917465908707, 0.5000178451051303),
+    (3.8916678022926634, -2.772484153217686, 0.5060648178503394),
+    (3.285753657755655, -2.368129493342538, 0.4644902423300309),
+    (2.300530711627097, -1.61116655572584, 0.3833374427545273),
+    (1.8631210546382584, -1.2042160621002702, 0.342187956052337),
+    (1.8382572152253895, -1.1779263289550062, 0.3396513038643317),
+    (1.8382352952799559, -1.1779029194251112, 0.33964905380552884),
+    (1.838235294477816, -1.1779029185684535, 0.33964905372318965),
+    (1.8382352944762246, -1.177902918566754, 0.3396490537230263),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8382352944762201, -1.1779029185667493, 0.33964905372302584),
+    (1.8750000003657445, -1.250000000406383, 0.37500000004063827),
 )
 
-# 200-decimal-digit (`~664`-bit mpmath) Chebyshev-equioscillation schedule rounded once to IEEE-754
-# float64 (see `scripts/generate_polar_express.py --steps 32 --dps 200`). Eliminates the O(2.5e-7)
-# FP64 radical-cancellation noise seen in 16-step literature tables and maps all singular values in
-# `[1e-8, 1.0]` onto `1.0` within `4.11e-15` in FP64 (`1.381e10x` composite near-zero slope).
 POLAR_EXPRESS_32: tuple[tuple[float, float, float], ...] = (
     (8.156554524902461, -22.483292925577945, 15.878769915207455),
     (4.042929935166728, -2.808917465908707, 0.5000178451051303),
@@ -135,35 +138,258 @@ POLAR_EXPRESS_32: tuple[tuple[float, float, float], ...] = (
     (1.8750000003657445, -1.250000000406383, 0.37500000004063827),
 )
 
-_PE_CUSHION_STAGE: tuple[float, float, float] = (
-    1.8382353179717152,
-    -1.177902963731758,
-    0.33964907542801664,
-)
-_PE_FINAL_POLISH: tuple[float, float, float] = (1.875, -1.25, 0.375)
+_PE_DEFAULT_L0 = "1e-3"
+_PE_DEFAULT_SAFETY_FACTOR = "2e-2"
+_PE_DEFAULT_CUSHION = "2e-2"
+
+_POLAR_EXPRESS_MEM_CACHE: dict[
+    tuple[int, str, str, str], tuple[tuple[float, float, float], ...]
+] = {
+    (5, _PE_DEFAULT_L0, _PE_DEFAULT_SAFETY_FACTOR, _PE_DEFAULT_CUSHION): POLAR_EXPRESS_5,
+    (6, _PE_DEFAULT_L0, _PE_DEFAULT_SAFETY_FACTOR, _PE_DEFAULT_CUSHION): POLAR_EXPRESS_6,
+    (8, _PE_DEFAULT_L0, _PE_DEFAULT_SAFETY_FACTOR, _PE_DEFAULT_CUSHION): POLAR_EXPRESS_8,
+    (16, _PE_DEFAULT_L0, _PE_DEFAULT_SAFETY_FACTOR, _PE_DEFAULT_CUSHION): POLAR_EXPRESS_16,
+    (32, _PE_DEFAULT_L0, _PE_DEFAULT_SAFETY_FACTOR, _PE_DEFAULT_CUSHION): POLAR_EXPRESS_32,
+}
 
 
-def get_polar_express_schedule(steps: int) -> tuple[tuple[float, float, float], ...]:
-    """Return the `steps`-stage Polar Express quintic coefficient schedule."""
+def _default_pe_disk_cache_path() -> Path:
+    """Resolve persistent JSON cache path for on-the-fly Polar Express schedules."""
+    env_override = os.environ.get("POLYGLOT_PE_CACHE_PATH")
+    if env_override:
+        return Path(env_override)
+    repo_root = Path(__file__).resolve().parents[3]
+    if (repo_root / "pyproject.toml").is_file():
+        return repo_root / "data" / ".cache" / "polar_express_schedules.json"
+    xdg_cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return xdg_cache / "polyglot" / "polar_express_schedules.json"
+
+
+def compute_polar_express_schedule(
+    steps: int,
+    *,
+    l0: str = _PE_DEFAULT_L0,
+    safety_factor: str = _PE_DEFAULT_SAFETY_FACTOR,
+    cushion: str = _PE_DEFAULT_CUSHION,
+    prec: int = 200,
+) -> tuple[tuple[float, float, float], ...]:
+    """Derive the `steps`-stage Polar Express minimax schedule at `prec` decimal digits (`~664` bits).
+
+    Solves the factored Chebyshev 4-point equioscillation system on `[max(l_k, cushion * u_k), u_k]`
+    using Python's C-accelerated `decimal` arithmetic (`prec=200` digits, eliminating `(1 - alpha)^2`
+    catastrophic cancellation at deep step counts) and rounds once to IEEE-754 `float64`.
+    """
     if steps <= 0:
         return ()
-    if steps == 5:
-        return POLAR_EXPRESS_5
-    if steps == 6:
-        return POLAR_EXPRESS_6
-    if steps == 8:
-        return POLAR_EXPRESS_8
-    if steps == 16:
-        return POLAR_EXPRESS_16
-    if steps == 32:
-        return POLAR_EXPRESS_32
-    if steps < 5:
-        return (*POLAR_EXPRESS_5[: max(0, steps - 1)], _PE_FINAL_POLISH)
-    if steps == 7:
-        return (*POLAR_EXPRESS_8[:6], _PE_FINAL_POLISH)
-    # For arbitrary steps >= 9 (e.g. 10, 12, 20): 7 ramp stages + cushioned stages + final polish
-    n_middle = steps - 8
-    return (*POLAR_EXPRESS_8[:7], *(_PE_CUSHION_STAGE,) * n_middle, _PE_FINAL_POLISH)
+    if prec < 50:
+        raise ValueError(f"prec must be >= 50 decimal digits, got {prec}")
+
+    with localcontext() as ctx:
+        ctx.prec = prec
+        one = Decimal(1)
+        two = Decimal(2)
+        three = Decimal(3)
+        four = Decimal(4)
+        five = Decimal(5)
+        six = Decimal(6)
+        ten = Decimal(10)
+        near_one_tol = ten ** (-(prec - 20))
+        secant_tol = ten ** (-(prec - 15))
+        eq_tol = ten ** (-(prec - 25))
+
+        l_cur = Decimal(l0)
+        u_cur = one
+        sf = one + Decimal(safety_factor)
+        sf3 = sf * sf * sf
+        sf5 = sf3 * sf * sf
+        cush = Decimal(cushion)
+
+        schedule: list[tuple[float, float, float]] = []
+        for stage in range(steps):
+            eff_l = l_cur if l_cur >= u_cur * cush else u_cur * cush
+            lt = eff_l / u_cur
+            u2 = u_cur * u_cur
+            u4 = u2 * u2
+
+            if abs(one - lt) <= near_one_tol:
+                A = five * u4
+                B = -(ten / three) * u2
+            else:
+                lt2 = lt * lt
+                lt3 = lt2 * lt
+
+                def beta_of(a: Decimal) -> Decimal:
+                    a2 = a * a
+                    num = two * a2 * a + four * a2 + six * a + three
+                    den = five * (two * a + one)
+                    return (num / den).sqrt()
+
+                def residual(a: Decimal) -> Decimal:
+                    b = beta_of(a)
+                    b2 = b * b
+                    num = two * b2 * b + four * lt * b2 + six * lt2 * b + three * lt3
+                    den = five * (two * b + lt)
+                    return a * a - (num / den)
+
+                lo, hi = lt, one
+                for _ in range(55):
+                    mid = (lo + hi) / two
+                    if residual(mid) < 0:
+                        lo = mid
+                    else:
+                        hi = mid
+
+                x0, x1 = lo, hi
+                f0, f1 = residual(x0), residual(x1)
+                alpha = (x0 + x1) / two
+                for _ in range(25):
+                    df = f1 - f0
+                    if df == 0:
+                        break
+                    x2 = x1 - f1 * (x1 - x0) / df
+                    if not (lo <= x2 <= hi):
+                        x2 = (lo + hi) / two
+                    f2 = residual(x2)
+                    if f2 < 0:
+                        lo = x2
+                    else:
+                        hi = x2
+                    x0, f0, x1, f1 = x1, f1, x2, f2
+                    alpha = x2
+                    if abs(f2) <= secant_tol or abs(x1 - x0) <= secant_tol:
+                        break
+
+                beta = beta_of(alpha)
+                a2 = alpha * alpha
+                b2 = beta * beta
+                A = five * a2 * b2 * u4
+                B = -(five / three) * (a2 + b2) * u2
+
+                def q_check(x: Decimal) -> Decimal:
+                    x2 = x * x
+                    return x * (A + x2 * (B + x2))
+
+                q_u_chk = q_check(u_cur)
+                eq_err = max(
+                    abs(q_check(alpha * u_cur) - q_u_chk),
+                    abs(q_check(beta * u_cur) - q_check(eff_l)),
+                )
+                if eq_err / max(abs(q_u_chk), one) > eq_tol:
+                    raise RuntimeError(
+                        f"Polar Express stage {stage} equioscillation residual {eq_err} exceeded tolerance."
+                    )
+
+            def q_fn(x: Decimal) -> Decimal:
+                x2 = x * x
+                return x * (A + x2 * (B + x2))
+
+            c_raw = two / (q_fn(l_cur) + q_fn(u_cur))
+            a_raw = c_raw * A
+            b_raw = c_raw * B
+
+            if stage < steps - 1 and sf != one:
+                a, b, c = a_raw / sf, b_raw / sf3, c_raw / sf5
+            else:
+                a, b, c = a_raw, b_raw, c_raw
+
+            schedule.append((float(a), float(b), float(c)))
+            l2 = l_cur * l_cur
+            l_next = l_cur * (a + l2 * (b + l2 * c))
+            u_next = two - l_next
+            l_cur, u_cur = l_next, u_next
+
+        return tuple(schedule)
+
+
+def _serialize_pe_disk_key(steps: int, l0: str, safety_factor: str, cushion: str) -> str:
+    return f"steps={steps}|l0={l0}|sf={safety_factor}|cushion={cushion}"
+
+
+def _read_pe_disk_cache(
+    cache_file: Path,
+    disk_key: str,
+    expected_steps: int,
+) -> tuple[tuple[float, float, float], ...] | None:
+    if not cache_file.is_file():
+        return None
+    try:
+        payload = json.loads(cache_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    raw_entry = payload.get(disk_key)
+    if not isinstance(raw_entry, list) or len(raw_entry) != expected_steps:
+        return None
+    try:
+        parsed = tuple(
+            (float(row[0]), float(row[1]), float(row[2]))
+            for row in raw_entry
+            if isinstance(row, (list, tuple)) and len(row) == 3
+        )
+    except (TypeError, ValueError):
+        return None
+    return parsed if len(parsed) == expected_steps else None
+
+
+def _write_pe_disk_cache(
+    cache_file: Path,
+    disk_key: str,
+    schedule: tuple[tuple[float, float, float], ...],
+) -> None:
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        payload: dict[str, Any] = {}
+        if cache_file.is_file():
+            try:
+                existing = json.loads(cache_file.read_text(encoding="utf-8"))
+                if isinstance(existing, dict):
+                    payload = existing
+            except (OSError, json.JSONDecodeError):
+                payload = {}
+        payload[disk_key] = [[a, b, c] for a, b, c in schedule]
+        tmp_file = cache_file.with_name(f".{cache_file.name}.{os.getpid()}.tmp")
+        tmp_file.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp_file.replace(cache_file)
+    except OSError:
+        # Read-only filesystem or sandbox boundary: keep in-memory cache without failing
+        pass
+
+
+def get_polar_express_schedule(
+    steps: int,
+    *,
+    l0: str = _PE_DEFAULT_L0,
+    safety_factor: str = _PE_DEFAULT_SAFETY_FACTOR,
+    cushion: str = _PE_DEFAULT_CUSHION,
+    cache_path: Path | None = None,
+) -> tuple[tuple[float, float, float], ...]:
+    """Return the `steps`-stage Polar Express schedule, computing & caching unseen depths on the fly."""
+    if steps <= 0:
+        return ()
+
+    mem_key = (steps, l0, safety_factor, cushion)
+    cached = _POLAR_EXPRESS_MEM_CACHE.get(mem_key)
+    if cached is not None:
+        return cached
+
+    target_cache = cache_path if cache_path is not None else _default_pe_disk_cache_path()
+    disk_key = _serialize_pe_disk_key(steps, l0, safety_factor, cushion)
+    from_disk = _read_pe_disk_cache(target_cache, disk_key, steps)
+    if from_disk is not None:
+        _POLAR_EXPRESS_MEM_CACHE[mem_key] = from_disk
+        return from_disk
+
+    computed = compute_polar_express_schedule(
+        steps,
+        l0=l0,
+        safety_factor=safety_factor,
+        cushion=cushion,
+        prec=200,
+    )
+    _POLAR_EXPRESS_MEM_CACHE[mem_key] = computed
+    _write_pe_disk_cache(target_cache, disk_key, computed)
+    return computed
 
 
 @contextmanager
