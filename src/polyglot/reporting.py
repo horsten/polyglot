@@ -1376,6 +1376,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       return pref.length ? pref : DATA.runs.map(r => r.name);
     }
 
+    const STORAGE_KEY = "polyglot_report_ui_state_v1";
+
     const state = {
       view: "timeline",
       xAxis: "step",
@@ -1383,8 +1385,75 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       promptId: "all",
       search: "",
       visibleRuns: new Set(defaultVisibleNames()),
+      snapshotStep: "latest",
       snapshotIdx: Math.max(0, (DATA.sharedSteps.length || DATA.allSteps.length) - 1),
     };
+
+    function loadPersistedState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const saved = JSON.parse(raw);
+        if (!saved || typeof saved !== "object") return;
+
+        if (saved.view === "timeline" || saved.view === "snapshot") {
+          state.view = saved.view;
+        }
+        if (saved.xAxis === "step" || saved.xAxis === "epoch" || saved.xAxis === "log_epoch") {
+          state.xAxis = saved.xAxis;
+        }
+        if (saved.stepFilter === "all" || saved.stepFilter === "shared" || saved.stepFilter === "5k") {
+          state.stepFilter = saved.stepFilter;
+        }
+        if (typeof saved.promptId === "string") {
+          const validPrompt = saved.promptId === "all" || DATA.prompts.some(p => p.id === saved.promptId);
+          if (validPrompt) state.promptId = saved.promptId;
+        }
+        if (typeof saved.search === "string") {
+          state.search = saved.search;
+        }
+        if (saved.snapshotStep === "latest" || typeof saved.snapshotStep === "number") {
+          state.snapshotStep = saved.snapshotStep;
+        }
+        if (saved.runVisibility && typeof saved.runVisibility === "object") {
+          const restored = new Set();
+          DATA.runs.forEach(r => {
+            if (typeof saved.runVisibility[r.name] === "boolean") {
+              if (saved.runVisibility[r.name]) restored.add(r.name);
+            } else if (r.defaultVisible !== false) {
+              // Newly appeared runs (e.g. overnight sweep arms) default to visible automatically
+              restored.add(r.name);
+            }
+          });
+          if (restored.size > 0) {
+            state.visibleRuns = restored;
+          }
+        }
+      } catch (_err) {
+        // Ignore malformed or unavailable localStorage
+      }
+    }
+
+    function savePersistedState() {
+      try {
+        const runVisibility = {};
+        DATA.runs.forEach(r => {
+          runVisibility[r.name] = state.visibleRuns.has(r.name);
+        });
+        const payload = {
+          view: state.view,
+          xAxis: state.xAxis,
+          stepFilter: state.stepFilter,
+          promptId: state.promptId,
+          search: state.search,
+          snapshotStep: state.snapshotStep,
+          runVisibility,
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch (_err) {
+        // Ignore quota / private-browsing storage errors
+      }
+    }
 
     function runColor(r) {
       return RUN_COLORS[(r._idx || 0) % RUN_COLORS.length];
@@ -1401,6 +1470,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       } else {
         state.visibleRuns.add(name);
       }
+      savePersistedState();
       renderAll();
     }
 
@@ -1766,6 +1836,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       el.querySelectorAll("button").forEach(btn => {
         btn.addEventListener("click", () => {
           state.promptId = btn.dataset.pid;
+          savePersistedState();
           renderPromptTabs();
           renderMain();
         });
@@ -1867,7 +1938,22 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         document.getElementById("main-content").innerHTML = `<div class="card sub">No checkpoints available.</div>`;
         return;
       }
-      if (state.snapshotIdx >= steps.length) state.snapshotIdx = steps.length - 1;
+      if (state.snapshotStep === "latest") {
+        state.snapshotIdx = steps.length - 1;
+      } else if (typeof state.snapshotStep === "number") {
+        let bestIdx = steps.length - 1;
+        let bestDist = Infinity;
+        steps.forEach((s, idx) => {
+          const dist = Math.abs(s - state.snapshotStep);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = idx;
+          }
+        });
+        state.snapshotIdx = bestIdx;
+      } else if (state.snapshotIdx >= steps.length) {
+        state.snapshotIdx = steps.length - 1;
+      }
       const activeStep = steps[state.snapshotIdx];
       ctrl.style.display = "block";
       ctrl.innerHTML = `
@@ -1878,6 +1964,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         </div>`;
       document.getElementById("step-slider").addEventListener("input", e => {
         state.snapshotIdx = Number(e.target.value);
+        state.snapshotStep = (state.snapshotIdx >= steps.length - 1) ? "latest" : steps[state.snapshotIdx];
+        savePersistedState();
         renderSnapshotView();
       });
 
@@ -1944,11 +2032,29 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       renderMain();
     }
 
+    function syncControlButtonsFromState() {
+      document.getElementById("view-timeline").classList.toggle("active", state.view === "timeline");
+      document.getElementById("view-snapshot").classList.toggle("active", state.view === "snapshot");
+      document.querySelectorAll("#xaxis-group button").forEach(b => {
+        b.classList.toggle("active", b.dataset.xaxis === state.xAxis);
+      });
+      document.querySelectorAll("#step-filter-group button").forEach(b => {
+        b.classList.toggle("active", b.dataset.stepfilter === state.stepFilter);
+      });
+      const sb = document.getElementById("search-box");
+      if (sb.value !== state.search) {
+        sb.value = state.search;
+      }
+    }
+
     function init() {
       document.getElementById("gen-time").textContent = DATA.generatedAt;
       if (localStorage.getItem("polyglot_report_theme") === "light") {
         document.documentElement.classList.add("light");
       }
+      loadPersistedState();
+      syncControlButtonsFromState();
+
       document.getElementById("theme-btn").addEventListener("click", () => {
         document.documentElement.classList.toggle("light");
         localStorage.setItem(
@@ -1959,26 +2065,28 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
       document.getElementById("runs-default-btn").addEventListener("click", () => {
         state.visibleRuns = new Set(defaultVisibleNames());
-        state.snapshotIdx = 999999;
+        state.snapshotStep = "latest";
+        savePersistedState();
         renderAll();
       });
       document.getElementById("runs-all-btn").addEventListener("click", () => {
         state.visibleRuns = new Set(DATA.runs.map(r => r.name));
-        state.snapshotIdx = 999999;
+        state.snapshotStep = "latest";
+        savePersistedState();
         renderAll();
       });
 
       document.getElementById("view-timeline").addEventListener("click", () => {
         state.view = "timeline";
-        document.getElementById("view-timeline").classList.add("active");
-        document.getElementById("view-snapshot").classList.remove("active");
+        savePersistedState();
+        syncControlButtonsFromState();
         renderPromptTabs();
         renderMain();
       });
       document.getElementById("view-snapshot").addEventListener("click", () => {
         state.view = "snapshot";
-        document.getElementById("view-snapshot").classList.add("active");
-        document.getElementById("view-timeline").classList.remove("active");
+        savePersistedState();
+        syncControlButtonsFromState();
         renderPromptTabs();
         renderMain();
       });
@@ -1986,8 +2094,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       document.querySelectorAll("#xaxis-group button").forEach(btn => {
         btn.addEventListener("click", () => {
           state.xAxis = btn.dataset.xaxis;
-          document.querySelectorAll("#xaxis-group button").forEach(b => b.classList.remove("active"));
-          btn.classList.add("active");
+          savePersistedState();
+          syncControlButtonsFromState();
           renderCharts();
         });
       });
@@ -1995,15 +2103,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       document.querySelectorAll("#step-filter-group button").forEach(btn => {
         btn.addEventListener("click", () => {
           state.stepFilter = btn.dataset.stepfilter;
-          document.querySelectorAll("#step-filter-group button").forEach(b => b.classList.remove("active"));
-          btn.classList.add("active");
-          state.snapshotIdx = 999999;
+          state.snapshotStep = "latest";
+          savePersistedState();
+          syncControlButtonsFromState();
           renderMain();
         });
       });
 
       document.getElementById("search-box").addEventListener("input", e => {
         state.search = e.target.value.trim().toLowerCase();
+        savePersistedState();
         renderMain();
       });
 
