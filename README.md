@@ -29,12 +29,14 @@ Every matrix dimension in the default flagship configuration ([configs/default_6
 
 ### 2. Hybrid Muon + AdamW Optimization ([src/polyglot/optim/muon.py](src/polyglot/optim/muon.py))
 - **Muon for all 108 internal 2D weight matrices (`51.90M` params, `86.1%`)**:
-  - Applies Nesterov momentum followed by **5 iterations of a quintic Newton-Schulz polynomial** in `bfloat16` (`zeropower_via_newtonschulz5`) to map each gradient momentum matrix $G = U \Sigma V^\top$ to its nearest semi-orthogonal matrix $U V^\top$ using pure Tensor Core GEMMs and *zero* SVD calls.
+  - Supports both quintic **Newton-Schulz** (`newton_schulz`, 5 steps) and **Polar Express** (`polar_express`, 8–16 steps) polynomial orthogonalization in `bfloat16`, optional per-neuron **NorMuon** variance normalization, decoupled or **Iso-Radius (`coupled_lr`)** weight decay, and batched 3D `@torch.compile` Tensor Core GEMMs with *zero* SVD calls.
   - Attention (`q_proj`, `k_proj`, `v_proj`, `o_proj`) and SwiGLU (`w_gate`, `w_up`, `w_down`) projections are intentionally kept as **separate `nn.Linear` matrices** rather than fused concatenated tensors so Muon orthogonalizes each linear subspace's singular spectrum independently.
   - You can toggle between Polyglot's readable, self-documenting pure-PyTorch `Muon` (`optim.muon_backend=custom`) and PyTorch's native C++/CUDA `torch.optim.Muon` (`optim.muon_backend=torch`).
 - **AdamW for the remaining `8.40M` params (`13.9%`)**:
   - **Embeddings & LM readout**: Even though an `nn.Embedding(V, d)` table is stored as a 2D tensor, it is a *sparse row-lookup dictionary*, not a dense linear operator; orthogonalizing across all 16,384 rows would corrupt unvisited token vectors on every step.
-  - **1D `RMSNorm` / `LayerNorm` & biases**: Vector parameters have no 2D singular spectrum and are routed to AdamW with zero weight decay.
+  - **1D `RMSNorm` / `LayerNorm` & biases**: Vector parameters have no 2D singular spectrum and are routed to AdamW with zero weight decay, acting as per-channel sublayer valves and output inverse-temperature thermostats.
+- **Empirical Laws & Sub-Surface Dynamics ([docs/OPTIMIZER_LAWS_AND_DYNAMICS.md](docs/OPTIMIZER_LAWS_AND_DYNAMICS.md))**:
+  - Documents our controlled 12-run experimental program (`50k`–`120k` steps across OPUS-100 and an `11.11M`-pair multi-domain corpus), deriving and verifying the quantitative laws governing container radius ($R^* \propto \sqrt{\eta/\lambda}$), angular packing violence ($\Delta\theta^* = \sqrt{2\eta\lambda}$), quadratic/power-law Decay-to-Zero scheduling, Muon:AdamW interface impedance matching (`~11.7:1` LR ratio & $\beta_{\text{out}} \propto \|e_v\|_2 \cdot \bar{\gamma}_{\text{dec}}$), and sub-surface logit dynamics on idiomatic Danish directional particles (`"hen"`).
 
 ---
 
@@ -136,16 +138,25 @@ uv run polyglot train -c configs/default_60m.yaml \
 ```text
 polyglot/
 ├── configs/
-│   ├── default_60m.yaml          # Flagship 60.31M bidirectional Da<->En config for RTX 5090
+│   ├── default_60m.yaml          # Baseline OPUS-100 (890k pairs) 60.31M Da<->En preset
+│   ├── augmented_d2z_60m.yaml    # Multi-domain (11.11M pairs) 120k Decay-to-Zero flagship preset
+│   ├── sweep_60k_base.yaml       # Controlled 60k factorial sweep anchor (S0..S6)
 │   ├── small_15m.yaml            # Fast ~15M ablation & iteration preset
 │   └── tiny_debug.yaml           # <1M CPU/GPU smoke-test preset
+├── docs/
+│   └── OPTIMIZER_LAWS_AND_DYNAMICS.md  # Empirical laws, SVD geometry & sub-surface linguistic dynamics
+├── scripts/
+│   ├── overnight_5090.sh         # RTX 5090 4-arm factorial sweep runner
+│   └── overnight_4090.sh         # RTX 4090 3-arm factorial sweep runner
 ├── src/polyglot/
 │   ├── config.py                 # Typed dataclasses, YAML serialization, dot-path CLI overrides
 │   ├── hardware.py               # Multi-GPU ranking (auto-selects RTX 5090), TF32 & BF16 AMP
 │   ├── tokenizer.py              # Shared Da+En Byte-Level BPE tokenizer wrapper
 │   ├── checkpoint.py             # Atomic single-file checkpoints (weights + config + tokenizer)
+│   ├── coverage.py               # Corpus lexical & BPE subword coverage auditor
+│   ├── reporting.py              # Interactive standalone HTML & GFM canary comparison reports
 │   ├── data/
-│   │   ├── datasets.py           # OPUS-100 / Europarl / local loaders, cleaner, CSR tensor cache
+│   │   ├── datasets.py           # Multi-domain HF/Parquet/local loaders, leak-free cleaner, CSR cache
 │   │   └── collator.py           # Bidirectional dataset, length-bucket sampler, multiple-of-16 padding
 │   ├── model/
 │   │   ├── norm.py               # RMSNorm & LayerNorm
@@ -155,14 +166,14 @@ polyglot/
 │   │   ├── layers.py             # Pre-Norm EncoderLayer & DecoderLayer
 │   │   └── transformer.py        # Seq2SeqTransformer, scaled residual init, parameter audit
 │   ├── optim/
-│   │   ├── muon.py               # Pure-PyTorch Newton-Schulz5 Muon + HybridMuonAdamW router
-│   │   └── scheduler.py          # Warmup-Stable-Decay (WSD), Cosine, and Constant schedules
+│   │   ├── muon.py               # Newton-Schulz / Polar Express / NorMuon + HybridMuonAdamW router
+│   │   └── scheduler.py          # WSD (cosine, linear, sqrt, quad), Cosine, and Constant schedules
 │   ├── training/
 │   │   ├── metrics.py            # Corpus SacreBLEU, chrF2++, and perplexity
-│   │   └── trainer.py            # BF16 AMP + torch.compile training loop with live eval
+│   │   └── trainer.py            # BF16 AMP + torch.compile training loop + zero-stall archive retirement
 │   ├── inference/
 │   │   └── generator.py          # KV-cached greedy, top-p sampling, and vectorized beam search
-│   └── cli.py                    # Rich + Typer CLI (inspect, prepare, train, translate, chat, evaluate)
+│   └── cli.py                    # Rich + Typer CLI (inspect, prepare, train, translate, chat, evaluate, report, coverage)
 └── tests/                        # Unit & integration tests (architecture, Muon parity, data, CLI)
 ```
 

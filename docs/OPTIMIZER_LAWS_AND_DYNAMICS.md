@@ -1,0 +1,197 @@
+# Empirical Laws & Sub-Surface Dynamics of Hybrid Muon + AdamW Optimization
+
+*Living research notes and paper foundation for `polyglot` (`60.31M` Pre-Norm Bidirectional `da <-> en` Encoder-Decoder Transformer).*
+
+---
+
+## 1. Motivation & Experimental System
+
+Modern matrix-orthogonalizing optimizers (**Muon** via quintic Newton-Schulz or **Polar Express** iterations, optionally normalized per neuron via **NorMuon**) change the fundamental geometry of gradient descent. Unlike standard SGD or AdamW—where step size scales with gradient magnitude—an orthogonalized update feeds every hidden weight matrix $W \in \mathbb{R}^{m \times n}$ a semi-orthogonal step $U_t$ of **nearly constant Frobenius norm** $\|U_t\|_F = C$, regardless of how small the loss gradient becomes near convergence.
+
+Because neural networks combine dense 2D linear operators with sparse dictionary lookups (token embeddings / tied readout) and 1D per-channel gain vectors (`RMSNorm`), practical training requires a **hybrid optimizer** (`HybridMuonAdamW` in [src/polyglot/optim/muon.py](../src/polyglot/optim/muon.py)):
+
+| Parameter Group | Tensors | Parameters | Share | Optimizer | Geometric Role |
+| :--- | ---: | ---: | ---: | :--- | :--- |
+| Internal 2D Hidden Projections (`Q, K, V, O`, SwiGLU `gate, up, down`) | 108 | `51,904,512` | `86.06%` | **Muon** (`polar_express(8)` + `normuon`) | Orthogonal subspace rotation & feature routing ("hydraulic ram") |
+| Shared Byte-Level BPE Embedding & Tied Readout (`16,384 × 512`) | 1 | `8,388,608` | `13.91%` | **AdamW** | Input coordinate anchors & output logit basis |
+| Pre-Norm & Final `RMSNorm` Gain Vectors (`32 × 512`) | 32 | `16,384` | `0.03%` | **AdamW** (`wd = 0.0`) | Per-channel sublayer valves & output inverse-temperature thermostat |
+| **Total (`6` Encoder + `6` Decoder Layers)** | **141** | **`60,309,504`** | **`100.00%`** | **Hybrid Muon + AdamW** | — |
+
+### 1.1 Dataset Regimes & Leak-Free Evaluation Protocol
+To separate **out-of-vocabulary subword guessing** from **syntactic/pragmatic learning** (audited via `polyglot coverage`), experiments span two parallel corpora tokenized into a lossless `16,384`-token Byte-Level BPE vocabulary:
+1. **Baseline `opus100_da_en`** ([configs/default_60m.yaml](../configs/default_60m.yaml)): `890,303` cleaned `Helsinki-NLP/opus-100` (`da-en`) training pairs (`2,219` bidirectional `32,768`-token steps/epoch).
+2. **Multi-Domain `augmented_da_en`** ([configs/augmented_d2z_60m.yaml](../configs/augmented_d2z_60m.yaml), [configs/sweep_60k_base.yaml](../configs/sweep_60k_base.yaml)): `11,108,785` deduplicated parallel pairs (`517.2M` raw tokens / `~1.10B` bidirectional training tokens per epoch; `38,226` steps/epoch) combining OPUS-100, WikiMatrix, Europarl, Tatoeba, Danish ELRC public-institution corpora, TED talks, Global Voices, and high-confidence `quickmt` shards.
+3. **Zero Test-Set Leakage**: All `1,963` validation and `1,951` test pairs from `Helsinki-NLP/opus-100` are hashed into `forbidden_hashes` (normalized case/whitespace on source, target, and pair) before ingesting any secondary dataset. Every run in this document is evaluated on the **exact same** `1,963` validation pairs (teacher-forced NLL) and `1,951` held-out test pairs (`beams=4`, `length_penalty=0.6`, SacreBLEU & chrF2++).
+
+---
+
+## 2. Complete Experimental Matrix & Master Scoreboard
+
+Across 12 completed training runs—culminating in a controlled **7-arm `60,000`-step (`1.56`-epoch, `~1.73B`-token) factorial sweep** executed in parallel across an RTX 5090 ([scripts/overnight_5090.sh](../scripts/overnight_5090.sh)) and RTX 4090 ([scripts/overnight_4090.sh](../scripts/overnight_4090.sh))—each sweep arm `S1..S6` modified **one isolated factor** relative to control anchor `S0` (`polar_express(8)`, `normuon(β2=0.9)`, `muon_lr=0.0175`, `muon_wd=0.025`, `adamw_lr=6e-4`, `adamw_wd=0.01`, `1,500`-step warmup + `100%` linear Decay-to-Zero):
+
+### 2.1 Validation NLL Trajectory & Held-Out Test Generalization (`1,951` Pairs, `beams=4`)
+
+| Run | Corpus (`Steps`, `Epochs`) | Single Varied Mechanism / Configuration | Val NLL (`10k → 30k → 40k → 50k → 60k`) | Best Val NLL (`Δ vs S0`) | Held-Out `TEST` BLEU (`da→en` / `en→da`) | Held-Out `TEST` chrF2++ (`da→en` / `en→da`) |
+| :--- | :---: | :--- | :--- | :---: | :---: | :---: |
+| **`s5_fast_adamw`** | Aug (`60k`, `1.56 ep`) | **`adamw_lr = 1.5e-3` (`2.5×`), `adamw_wd = 0.025`** | **`2.036`** `→ 1.793 → 1.731 → 1.608 →` **`1.4868`** | **`1.4868` (`-0.0189`)** | **`36.26`** / `36.59` | **`56.30` / `57.23`** |
+| **`s2_quad_lr`** | Aug (`60k`, `1.56 ep`) | **Quadratic D2Z `(1 - p)²` (`wsd_quad`), const `wd=0.025`** | `2.092 →` **`1.724 → 1.609 → 1.520`** `→ 1.4923` | **`1.4922` (`-0.0135`)** | `36.07` / **`36.73`** | `56.19` / **`57.23`** |
+| **`s0_d2z_anchor`** | Aug (`60k`, `1.56 ep`) | Control: Linear D2Z, `muon=0.0175, wd=0.025, adamw=6e-4` | `2.134 → 1.824 → 1.741 → 1.623 → 1.5057` | `1.5057` (`0.0000`) | `35.79` / `36.51` | `55.90` / `57.05` |
+| **`s1_isoradius_wd`** | Aug (`60k`, `1.56 ep`) | Coupled WD `wd_t = 0.025 · m_t` (`lr_t / wd_t = const`) | `2.136 → 1.781 → 1.678 → 1.580 → 1.5114` | `1.5114` (`+0.0057`) | `35.92` / `36.46` | `55.87` / `57.01` |
+| **`s3_stiff_hoop`** | Aug (`60k`, `1.56 ep`) | Stiffer constant hoop `muon_wd = 0.045` (`1.8×`) | `2.141 → 1.885 → 1.799 → 1.668 → 1.5150` | `1.5150` (`+0.0093`) | `35.86` / `36.49` | `55.96` / `56.95` |
+| **`s6_slow_adamw`** | Aug (`60k`, `1.56 ep`) | Starved interfaces `adamw_lr = 2.4e-4` (`0.4×`) | `2.251 → 1.872 → 1.773 → 1.649 → 1.5284` | `1.5284` (`+0.0227`) | `35.94` / `36.23` | `55.98` / `56.83` |
+| **`s4_hot_ram_iso`** | Aug (`60k`, `1.56 ep`) | Hotter ram `lr=0.025, wd=0.0357` (iso-$R^*$, `+43%` $\Delta\theta^*$) | `2.284 → 1.955 → 1.860 → 1.713 → 1.5418` | `1.5418` (`+0.0361`) | `35.50` / `35.84` | `55.58` / `56.56` |
+| **`augmented_d2z_60m`** | Aug (`120k`, `3.12 ep`) | Full `120k` `100%` Linear D2Z (`wd=0.025, adamw=6e-4`) | `2.161 → 1.903 → 1.869 → 1.804 → 1.768 (→ 1.443)` | **`1.4433`** (`s=120k`) | **`36.58` / `36.90`** | **`56.60` / `57.46`** |
+| **`augmented_wsd50_60m`** | Aug (`120k`, `3.12 ep`) | Full `120k` `50%` Plateau + `50%` Linear D2Z (`wd=0.025`) | `2.203 → 1.955 → 1.952 → 1.905 → 1.907 (→ 1.474)` | `1.4741` (`s=120k`) | `36.24` / `36.72` | `56.34` / `57.41` |
+| `augmented_60m` | Aug (`50k`, `1.30 ep`) | Early augmented baseline (`wd=0.01`, `60%` plateau + `40%` D2Z) | `2.446 → 2.294 → 2.011 → 1.797` | `1.7970` (`s=50k`) | — | — |
+| `default_60m` | OPUS (`50k`, `20.4 ep`) | `newton_schulz(5), lr=0.02, wd=0.01, wsd(d=0.2, min=0.1)` | `2.341 → 2.113 → 1.993 → 1.710` | `1.7103` (`s=50k`) | `33.80` / `34.75` | `53.98` / `55.05` |
+| `polar_express_60m` | OPUS (`50k`, `22.6 ep`) | `polar_express(16), normuon, lr=0.0175, wd=0.01, min=0.1` | `2.332 → 2.235 → 2.129 → 1.790` (`→ 1.764 @ 54k`) | `1.7895` (`1.7641`) | `32.47` / `33.62` | `53.03` / `54.12` |
+
+### 2.2 Internal Tensor & SVD Geometry at `best.pt`
+
+| Run (`best.pt`) | Muon Mean Frobenius (`QK` / `VO` / `FFNin` / `FFNdn`) | Muon Mean Spectral Norm | Muon Mean Stable Rank | Run Mean `grad_norm` | AdamW `tok_emb` Frob (`freq` / `rare` row L2) | Hidden `RMSNorm` (`attn_γ` / `ffn_γ`) | Final Decoder `dec_norm_γ` | Composite Logit Scale $\beta_{\text{out}} = \overline{\|e_v\|}_2 \cdot \bar{\gamma}_{\text{dec}}$ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`s5_fast_adamw`** (`60k`) | `30.0 / 26.9 / 59.6 / 31.3` | `4.05` | **`85.1`** | **`0.27`** | **`288.3` (`2.246 / 2.235`)** | `0.595 / 0.619` | `1.336 ± 0.18` | **`2.99`** |
+| **`s2_quad_lr`** (`59k`) | `24.8 / 23.2 / 53.0 / 28.2` | `3.62` | `79.5` | `0.35` | `183.8` (`1.428 / 1.430`) | `0.748 / 0.756` | `1.762 ± 0.18` | `2.52` |
+| **`s0_d2z_anchor`** (`60k`) | `28.4 / 26.5 / 59.5 / 31.6` | `4.04` | `81.5` | `0.33` | `210.4` (`1.623 / 1.638`) | `0.659 / 0.691` | `1.727 ± 0.19` | `2.82` |
+| **`s1_isoradius_wd`** (`60k`) | **`58.9 / 64.0 / 136.4 / 75.2`** | **`9.19`** | `80.2` | `0.29` | `216.6` (`1.656 / 1.696`) | `0.627 / 0.636` | `1.804 ± 0.19` | `3.02` |
+| **`s3_stiff_hoop`** (`60k`) | **`20.7 / 16.7 / 39.4 / 20.4`** | **`2.69`** | `84.7` | `0.37` | `199.7` (`1.552 / 1.553`) | `0.712 / 0.726` | `1.722 ± 0.20` | `2.67` |
+| **`s6_slow_adamw`** (`60k`) | `25.7 / 25.8 / 59.6 / 32.0` | `3.91` | `80.1` | `0.38` | **`139.3` (`1.126 / 1.063`)** | **`0.833 / 0.808`** | **`1.891 ± 0.13`** | **`2.08`** |
+| **`s4_hot_ram_iso`** (`60k`) | `24.7 / 21.5 / 50.8 / 26.6` | `3.35` | `85.7` | `0.34` | `194.8` (`1.524 / 1.508`) | `0.650 / 0.663` | `1.695 ± 0.19` | `2.57` |
+| **`augmented_d2z_60m`** (`120k`) | `27.6 / 22.7 / 51.4 / 26.5` | `3.58` | `84.5` | `0.33` | `230.5` (`1.796 / 1.798`) | `0.615 / 0.651` | `2.087 ± 0.31` | **`3.75`** |
+| **`augmented_wsd50_60m`** (`120k`) | `31.9 / 26.6 / 61.0 / 31.4` | `4.09` | `86.6` | `0.29` | `306.1` (`2.391 / 2.386`) | `0.506 / 0.528` | `1.636 ± 0.27` | `3.91` |
+
+*(In Table 2.2, `freq` is the mean L2 norm across BPE token IDs `6..1,006` and `rare` across IDs `14,000..16,384`; stable rank is $\|W\|_F^2 / \sigma_{\max}(W)^2$.)*
+
+---
+
+## 3. Four Quantitative Laws of Hybrid Muon + AdamW Dynamics
+
+### Law 1: Orthogonal Separation of Container Radius ($R^*$) and Angular Packing Violence ($\Delta\theta^*$)
+
+Consider a 2D hidden matrix $W_t$ updated by decoupled weight decay $\lambda_t$ and an orthogonalized Polar Express step $U_t$ of effective Frobenius norm $\|U_t\|_F = C$ (incorporating spectral shape scaling $\sqrt{\max(1, m/n)}$):
+
+$$W_{t+1} = (1 - \eta_t \lambda_t)\, W_t - \eta_t U_t$$
+
+At quasi-stationary packing equilibrium in high dimensions, fresh update directions are nearly orthogonal to the radial vector ($\mathbb{E}\langle W_t, U_t\rangle \approx 0$), giving $\|W_{t+1}\|_F^2 \approx (1 - \eta_t \lambda_t)^2 \|W_t\|_F^2 + \eta_t^2 C^2$. Solving $\|W_{t+1}\|_F^2 = \|W_t\|_F^2 = (R^*)^2$ for $\eta_t \lambda_t \ll 1$ splits the dynamics into **two orthogonal physical coordinates**—one governed by the **ratio** $\eta_t / \lambda_t$ and the other by the **product** $\eta_t \cdot \lambda_t$:
+
+$$R^*(t) = \frac{C}{\sqrt{2}} \sqrt{\frac{\eta_t}{\lambda_t}} \qquad\text{(Equilibrium Container Radius)}$$
+
+$$\Delta\theta^*(t) = \frac{\eta_t \|U_t\|_F}{R^*(t)} = \sqrt{2\,\eta_t\,\lambda_t} \qquad\text{(Equilibrium Angular Twist per Step, in radians)}$$
+
+In physical terms:
+- **Muon / Polar Express acts as a constant-displacement hydraulic ram** forcefully packing unit-singular-value orthogonal blocks into each layer's weight matrix. Because Pre-Norm `RMSNorm` makes downstream activations scale-invariant to $\|W_t\|_F$, weight magnitude does not directly amplify forward signals—instead, $\|W_t\|_F$ acts as the **rotational inertia (container radius)** determining how violently each step $\eta_t U_t$ rotates the layer's singular subspaces.
+- **Weight decay acts as the elastic hoop counter-pressure** holding the container walls in against the outward radial walk of orthogonal steps.
+
+**Empirical verification across `S0`, `S1`, `S3`, and `S4`:**
+1. **Exact verification of $R^* \propto \sqrt{\eta/\lambda}$ (`S1` vs. `S0` vs. `S3`)**:
+   - In `s1_isoradius_wd`, coupling $\lambda_t = \lambda_0 m_t$ kept $\eta_t / \lambda_t$ constant all the way to `lr = 0`. As predicted, the container **never shrank**: `FFNin = 136.4` and `QK = 58.9` (`2.3×` larger than `S0`'s `59.5` and `28.4`).
+   - In `s3_stiff_hoop`, raising constant $\lambda$ by `1.8×` (`0.025 → 0.045`) compressed `FFNin` from `59.5 → 39.4` and `QK` from `28.4 → 20.7`.
+2. **Independence of $\Delta\theta^* = \sqrt{2\eta\lambda}$ and the Curvature Ceiling (`s4_hot_ram_iso`)**:
+   - `s4_hot_ram_iso` scaled *both* $\eta_0$ (`0.0175 → 0.025`, `+43%`) and $\lambda_0$ (`0.025 → 0.035714`, `+43%`) in lockstep so $R^*$ matched `S0` (`FFNin = 50.8` vs. `59.5`). Yet `S4` finished **dead last** on every metric (`1.5418` val NLL, `+0.0361` behind `S0`; `35.50 / 35.84` test BLEU).
+   - Raising $\Delta\theta^*_0$ from `0.0296` to `0.0423 rad/step` exceeded the Transformer's angular curvature tolerance from step `2,000` onward (`+0.151` NLL worse at `10k`), leaving permanent representational scar tissue that late cooling could not heal.
+3. **Goldilocks Hoop Stiffness**: Across $\lambda \in \{0.002\text{ (divergent plateau)},\; 0.010\text{ (1.797)},\; \mathbf{0.025\text{ (1.5057)}},\; 0.045\text{ (1.5150)}\}$ at $\eta_0 = 0.0175$, validation NLL forms a convex U-curve minimizing around **$\lambda \approx 0.025$** ($\eta_0 \lambda_0 \approx 4.4 \times 10^{-4}$, peak angular twist $\Delta\theta^*_0 \approx 0.030\text{ rad/step}$).
+
+---
+
+### Law 2: Angular Twist $\Delta\theta(t)$ Is the True Annealing Clock—and Gentle Late Hoop Compression Aids Generalization (`S2` vs. `S1` vs. `S0`)
+
+Under standard Linear Decay-to-Zero (`S0`: $\eta_t = \eta_0(1 - p)$ with constant $\lambda_0$, where $p \in [0, 1]$ is warmdown progress), the equilibrium angular step size cools only as a **square root**:
+
+$$\Delta\theta^*_{\text{linear-LR, const-WD}}(p) = \sqrt{2\,\eta_0(1 - p)\,\lambda_0} = \Delta\theta^*_0 \sqrt{1 - p}$$
+
+At `50%` of training (`p = 0.5`), LR is down by half, **but angular subspace rotation is still at `70.7%` of peak violence**. There are exactly two ways to linearize angular cooling so $\Delta\theta^*(p) = \Delta\theta^*_0 (1 - p)$:
+- **Path A (`s1_isoradius_wd`)**: Linear LR $\eta_0(1 - p)$ + Coupled Linear WD $\lambda_0(1 - p)$ $\implies$ $\Delta\theta^*(p) \propto (1 - p)$ at **constant container radius** $R^*(p) = R^*_0$.
+- **Path B (`s2_quad_lr`)**: Quadratic LR $\eta_0(1 - p)^2$ + Constant WD $\lambda_0$ $\implies$ $\Delta\theta^*(p) \propto (1 - p)$ with **shrinking container radius** $R^*(p) = R^*_0(1 - p)$.
+
+**What the head-to-head race revealed:**
+1. **Mid-run proof (`10k → 50k`)**: *Both* linear-angle arms (`S1` and `S2`) dramatically outperformed `S0` across the entire middle of training. At `s = 40,000`, `S0` sat at `1.7406`, `S1` reached `1.6782` (`-0.0624`), and **`S2` reached `1.6089` (`-0.1317` NLL ahead—surpassing `S0`'s `50k` loss 10,000 steps early)**. Thus $\Delta\theta(t)$, not raw $\eta_t$, is the true thermal clock of Muon.
+2. **End-of-run crossover (`50k → 60k`, `S2 = 1.4922` vs. `S1 = 1.5114`)**:
+   - Why did `S1` slow down in the final `10k` steps (`-0.0685` NLL vs. `S0`'s `-0.1175`) while `S2` held on for `#2` overall (`1.4922` val NLL, **`36.73` `#1` test `en→da` BLEU**)?
+   - **Finite-horizon container inertia**: Because actual single-step angular travel is $\Delta\theta_t = \eta_t C / \|W_t\|_F$, holding $\|W_t\|_F$ `2.3×` larger in `S1` (`FFNin = 136.4`) divided fine-tuning angular travel by `2.3×` near the tail, freezing subspaces prematurely. Conversely, in `S2`, as $\eta_t \lambda_0 \to 0$, hoop relaxation slows naturally so $\|W_t\|_F$ settles smoothly to `FFNin = 53.0` (nearly identical to `120k` `augmented_d2z_60m`'s `51.4`) rather than collapsing to zero.
+   - **SVD noise-floor pruning**: Constant late weight decay gently shrinks unreinforced low-singular-value directions while active circuits resist decay via coherent gradients and downstream `RMSNorm` rescaling.
+   - **Exponent refinement**: `S2` (`(1 - p)^2`) peaked at `s = 59,000` (`1.4922` vs. `1.4923` at `60k`) because $(1 - p)^2 < 0.0025$ over the final `5%` of steps (`57k..60k`). An intermediate power schedule $m(p) = (1 - p)^q$ with **$q \in [1.5, 1.7]$** preserves rapid mid-run angular cooling without coasting over the final `3,000` steps.
+
+---
+
+### Law 3: Interface Impedance Matching & the Output Inverse-Temperature Law (`S5` vs. `S0` vs. `S6`)
+
+Holding **every Muon hyperparameter identical** (`polar_express(8)`, `lr = 0.0175`, `wd = 0.025`, Linear D2Z) and sweeping only **AdamW** (`13.94%` of parameters) across `S6 (2.4e-4) → S0 (6.0e-4) → S5 (1.5e-3, wd=0.025)` produced the **#1 overall winner** (`s5_fast_adamw`: **`1.4868` val NLL**, **`36.26 / 36.59` test BLEU**, **`56.30 / 57.23` test chrF2++**), with strictly monotonic gains at every checkpoint from `s = 1,000` (`3.589 → 3.260 → 2.994`, a **`-0.594` NLL** gap!) to `s = 60,000` (`1.5284 → 1.5057 → 1.4868`, **`-0.0416` NLL**).
+
+Three coupled mechanisms explain why the standard `~29:1` Muon:AdamW LR ratio (`0.0175 : 6e-4`) starves the network and why **`~11.7:1` (`0.0175 : 1.5e-3`)** unlocks both faster convergence and better final generalization:
+
+1. **Muon Has Zero Direct Authority Over Output Logit Scale (Inverse Softmax Temperature)**:
+   In a Pre-Norm Transformer with tied input/output embeddings (`lm_head.weight === shared_embedding.weight`), `decoder_norm` normalizes final hidden states to unit RMS (`1.0`) multiplied by the AdamW vector $\gamma_{\text{dec}}$ before taking inner products against AdamW embedding rows $e_v$. Every Muon matrix norm cancels out of the output scale; cross-entropy logit sharpness is controlled **exclusively by AdamW**:
+
+   $$\beta_{\text{out}} \;\propto\; \overline{\|e_v\|}_2 \times \bar{\gamma}_{\text{dec}}$$
+
+   Table 2.2 catches the thermostat compensating red-handed: when `tok_emb` lagged in `s6_slow_adamw` ($\overline{\|e_v\|}_2 = 1.10$, `Emb Frob = 139.3`), AdamW drove `dec_norm_γ` up to `1.891` (and hidden `attn_γ` up to `0.833`) to amplify logits—**yet still stalled at $\beta_{\text{out}} = 2.08$**, whereas `s5_fast_adamw` grew clean token representations ($\overline{\|e_v\|}_2 = 2.24$, `Emb Frob = 288.3`), allowed `dec_norm_γ` to relax to `1.336`, and reached **$\beta_{\text{out}} = 2.99$**.
+2. **Eliminating Rare-Subword Starvation**:
+   Because BPE token frequencies follow a steep Zipfian distribution and AdamW updates rows sparsely, slow AdamW leaves tail vocabulary vectors under-moved: at `60k` steps, `s6_slow_adamw` had a `6%` norm deficit on rare BPE tokens (`1.063` vs. `1.126` on frequent tokens), whereas `s5_fast_adamw` achieved `<0.5%` parity across all `16,384` tokens (`2.235` vs. `2.246`) within `1.56` epochs.
+3. **Eliminating Interface Back-Pressure Improves *Muon's Own* Matrices**:
+   Even though Muon's optimizer settings were unchanged across `S6 → S0 → S5`, **Muon's mean Stable Rank rose from `80.1 → 81.5 → 85.1`** while **mean `grad_norm` fell `29%` (`0.38 → 0.33 → 0.27`, the quietest gradients of all runs)**. Physically, Muon is a high-speed 108-matrix core sandwiched between an AdamW intake manifold (`tok_emb`) and an AdamW exhaust nozzle (`decoder_norm` + tied `lm_head`). When AdamW lags, Muon's orthogonal rotations collide against sluggish token coordinates, generating corrective back-pressure gradients; matching their update impedance lets Muon distribute capacity cleanly across more orthogonal singular modes.
+
+---
+
+### Law 4: Continuous Multi-Scale Decay-to-Zero Beats Constant-LR Plateaus (`120k` `d2z` vs. `wsd50`)
+
+At equal `120,000`-step (`3.12`-epoch, `3.46B`-token) compute on `augmented_da_en`:
+- **`augmented_d2z_60m`** (`100%` linear Decay-to-Zero from step `2,000` to `120,000`): **`1.4433` val NLL** (`ppl = 4.23`), **`36.58 / 36.90` test BLEU**, **`56.60 / 57.46` test chrF2++**.
+- **`augmented_wsd50_60m`** (`50%` peak-LR plateau to `60,000` + `50%` linear warmdown): **`1.4741` val NLL** (`+0.0308` worse), **`36.24 / 36.72` test BLEU** (matched by `s5_fast_adamw` and `s2_quad_lr` in **half the compute** at `60,000` steps!).
+
+Holding peak LR constant across steps `2k–60k` trapped Muon at peak angular temperature $\Delta\theta^*_0 = 0.030\text{ rad/step}$ (`val_nll` plateaued near `~1.91` from `40k` to `60k`) while inflating `tok_emb` Frobenius norm to `306.1` and crushing hidden `attn_γ` to `0.506`. Continuous Decay-to-Zero acts as a **multi-scale coarse-to-fine annealer**, locking in macro-syntactic subspaces early and progressively banking finer lexical and idiomatic structure across all 3 epochs without ever stalling.
+
+---
+
+## 4. Sub-Surface Linguistic Dynamics: The `"hen"` Case Study
+
+Once validation NLL drops below `~1.53`, final-checkpoint translations on standard clauses look nearly human-perfect across all runs (`Car #1`: `"- One of us has to find the car!"`, `Station`: `"Vi skal over til stationen, før det sidste tog går."`, `Rødgrød`: `"It can't be true that you've never tasted red porridge with cream!"`). At that point, **subtle non-isomorphic target-language nuances** become our sharpest microscope into how optimizer dynamics shape the learned distribution under the surface.
+
+### 4.1 Why `Car #2` (`"- One of us have to get to the car..."`) Is a Precision Probe
+In `Station / Train` (`"We need to get over to the station..."`), English explicitly supplies `"over"`, so every model trivially maps `"get over to"` → `"over til"`. In `Car #2` (`"- One of us have to get to the car..."`), English has **only** `"get to"`. Both of the following Danish translations are grammatical:
+- **Economical backbone (`9` BPE tokens)**: `"- En af os skal til bilen..."` (or `"må til bilen..."`)
+- **Idiomatic directional construction (`10` BPE tokens)**: `"- En af os skal hen til bilen..."` (or `"må hen til bilen..."` / `"er nødt til at komme hen til bilen..."`), inserting the unprompted Danish directional particle **`"hen"`** (*over/across toward a distal target*).
+
+### 4.2 Exact Per-Checkpoint `"hen"` Emergence & Sub-Surface Logit Probe (`best.pt`)
+
+To connect surface canary timelines in [reports/canary_comparison.md](../reports/canary_comparison.md) with internal probability mass, we audited every `1,000`-step greedy eval in `metrics.jsonl` alongside exact teacher-forced conditional probabilities $P(w \mid \text{"- En af os skal"})$, full sequence log-likelihoods $\sum \log P(w_t \mid w_{<t}, x)$, and beam-search length-penalty sensitivity (`α = 0.6` vs. `α = 1.0`) at `best.pt`:
+
+| Run | Greedy Eval `"hen"` Count (`metrics.jsonl`) | First `"hen"` Step | `"hen"` in Final `15k` Steps (`46k–60k`) | $P(\text{"hen"})$ vs. $P(\text{"til"})$ after `"- En af os skal"` | Raw $\sum \log P$: `skal_til` (`L=9`) vs. `skal_hen_til` (`L=10`) | Raw $\sum \log P$: `maa_til` (`L=9`) vs. `maa_hen_til` (`L=10`) | `best.pt` Beam-4 Decode (`α = 0.6`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`s5_fast_adamw`** | **`7 / 60`** | **`18,000`** (`0.47 ep`) | `2 / 15` (`48k, 52k`) | `16.6%` vs. `32.4%` | `-4.177` vs. `-5.094` | `-4.396` vs. **`-5.057`** | `- En af os skal til bilen...` |
+| **`s1_isoradius_wd`** | **`10 / 60`** | `46,000` (`1.20 ep`) | **`10 / 15` (`67%`)** | **`26.5%` > `18.5%`** | `-5.498` < **`-5.339`** | `-5.849` < **`-5.409`** | **`- En af os skal hen til bilen...`** |
+| **`s6_slow_adamw`** | **`6 / 60`** | `50,000` (`1.31 ep`) | **`6 / 15` (`55%` of `50k–60k`)** | **`21.8%` > `21.3%`** | `-4.876` vs. `-5.152` | `-5.011` < **`-4.981`** | **`- En af os må hen til bilen...`** |
+| **`s2_quad_lr`** | `3 / 60` | `42,000` (`1.10 ep`) | `1 / 15` (`51k`) | `10.8%` vs. `22.0%` | `-5.013` vs. `-5.848` | `-5.650` < **`-5.443`** | `- En af os skal til bilen...` |
+| **`s3_stiff_hoop`** | `3 / 60` | `54,000` (`1.41 ep`) | `3 / 15` (`54k, 55k, 58k`) | `9.0%` vs. `25.1%` | `-4.728` vs. `-6.150` | `-5.155` vs. `-5.618` | `- En af os skal til bilen...` |
+| **`s0_d2z_anchor`** | `0 / 60` | *never* | `0 / 15` | `10.3%` vs. `30.2%` | `-4.528` vs. `-5.919` | `-5.390` vs. `-6.056` | `- En af os skal til bilen...` |
+| **`s4_hot_ram_iso`** | **`0 / 60`** | *never* | **`0 / 15`** | **`6.5%`** vs. `20.2%` | `-4.685` vs. `-6.167` | `-5.363` vs. `-6.308` | `- En af os skal til bilen...` |
+| **`augmented_d2z_60m`** | `5 / 120` | `94,000` (`2.46 ep`) | `4 / 15` (`105k, 115k, 118k`) | **`17.8%`** vs. `22.4%` | `-4.567` vs. **`-5.050`** | `-5.676` < **`-5.548`** | `- En af os skal til bilen...` |
+| **`augmented_wsd50_60m`** | **`0 / 120`** | *never* | **`0 / 15`** | **`6.7%`** vs. `22.8%` | `-4.587` vs. `-6.129` | `-5.045` vs. `-5.764` | `- En af os skal til bilen...` |
+| `default_60m` (`OPUS`) | `1 / 50` | `45,000` (`18.4 ep`) | `1 / 15` (`45k`) | `9.9%` vs. `33.5%` | `-4.950` vs. `-6.034` | `-5.070` vs. `-5.286` | `- En af os skal til bilen...` *(α=1.0 → `må hen til`)* |
+
+### 4.3 Two Competing Sub-Surface Forces Governing Pragmatic Nuance
+
+Table 4.2 uncovers a striking **two-force tug-of-war** beneath surface decoding:
+
+1. **Force 1 — Fast Interface Alignment Accelerates Pragmatic Discovery by `2.5×` (`s5_fast_adamw` at `s = 18,000`)**:
+   - `s5_fast_adamw` emitted `"- En af os skal hen til bilen."` at **`s = 18,000` (`0.47` epochs)**—**`24,000` to `36,000` steps earlier** than any other `60k` run (`s2` at `42k`, `s1` at `46k`, `s6` at `50k`, `s3` at `54k`) and `76,000` steps earlier than `augmented_d2z_60m` (`94k`), repeating `"hen"` across `18k, 26k, 30k, 42k, 45k, 48k, 52k`.
+   - Even at `s = 60,000`, `s5_fast_adamw` assigns **`+1.00 nat` (`2.7×` higher sequence probability)** to `"- En af os må hen til bilen..."` (`-5.057`) than `s0_d2z_anchor` (`-6.056`), and `1.6×` higher conditional probability $P(\text{"hen"} \mid \text{"skal"}) = 16.6\%$ vs. `S0`'s `10.3%`. Because `2.5×` faster AdamW settled basic lexical coordinates within the first `6k` steps, Muon's cross-attention and decoder subspaces could differentiate optional pragmatic particles inside the first half-epoch.
+   - Conversely, **excessive angular violence** (`s4_hot_ram_iso`: `0 / 60`, $P(\text{"hen"}) = 6.5\%$) and **prolonged hot plateaus** (`augmented_wsd50_60m`: `0 / 120`, $P(\text{"hen"}) = 6.7\%$) continuously scrambled low-energy pragmatic directions, erasing `"hen"` across the entire run.
+
+2. **Force 2 — Late Hoop Compression & Sharp Output Temperature Favor Brevity Over Optional Particles (`S1` & `S6` vs. `S5` & `S3` in `53k–60k`)**:
+   - Why did `s1_isoradius_wd` (`10 / 15` checkpoints in `46k–60k`) and `s6_slow_adamw` (`6 / 11` checkpoints in `50k–60k`) emit `"hen"` across the **majority of late checkpoints** (and win `best.pt` `beams=4` decoding with `"hen"`), whereas `s5_fast_adamw` shifted its argmax mode from `"må hen til bilen..."` (`s = 52k`) to `"må/skal til bilen..."` (`s = 53k–60k`)?
+   - **An optional particle costs one extra autoregressive probability factor**: For a `10`-token sequence (`skal hen til bilen...`) to beat a `9`-token sequence (`skal til bilen...`) under argmax or low length penalty (`α = 0.6`), the product $P(\text{"hen"} \mid \text{"skal"}) \cdot P(\text{"til"} \mid \text{"skal hen"})$ must exceed $P(\text{"til"} \mid \text{"skal"})$. In noisy parallel corpora (`OPUS-100` / subtitles), bare `"til"` is the majority reference (~65%) and `"hen til"` is the idiomatic minority (~25%).
+   - **Container compression acts as Minimum-Bayes-Risk singular-value shrinkage**: Keeping the container un-shrunk in `s1_isoradius_wd` (`FFNin = 136.4`) preserved the full peripheral singular subspace encoding spatial displacement, making **`"hen"` the #1 conditional token (`26.5% > 18.5%`) and beating `skal_til` in raw unpenalized log-likelihood (`-5.339 > -5.498`)**. Conversely, squeezing the hoop to `wd = 0.045` (`s3_stiff_hoop`, `FFNin = 39.4`) crushed $P(\text{"hen"})$ down to `9.0%`.
+   - **Output temperature concentration**: As $\beta_{\text{out}}$ sharpened from `2.08` (`s6_slow_adamw`, where softer logits kept `"hen"` at `21.8%–22.4%` > `"til"`) to `2.99` (`s5_fast_adamw`) and `3.75` (`augmented_d2z_60m`), probability mass concentrated slightly further onto the high-prior `9`-token mode—improving corpus-wide BLEU (`+0.32` to `+0.65` test BLEU) while making the `10`-token `"hen"` branch require either milder length penalty (`α ≈ 1.0`, which flips `default_60m` directly to `"- En af os må hen til bilen..."` and `s1..s4` to `"- En af os er nødt til at komme til bilen..."`) or a moderated late container squeeze.
+
+> **Key Qualitative-Quantitative Synthesis**: Corpus NLL and BLEU measure **mode calibration and risk minimization** (rewarding gentle late hoop compression), whereas idiomatic particles like `"hen"` measure **preservation of minority pragmatic subspaces** (acquired fastest when AdamW interfaces keep pace with Muon, damaged by high $\Delta\theta^*$ violence, and attenuated if late weight decay over-compresses $\|W\|_F$ or decoding penalizes length via small `α`).
+
+---
+
+## 5. Predictions & Next Experimental Directions
+
+1. **Orthogonal Synthesis (`S5 + S2`)**:
+   - `s5_fast_adamw` (`-0.0189` NLL) fixed **spatial impedance mismatch** between AdamW interfaces and Muon (`0 → 20k` lead maintained to `60k`).
+   - `s2_quad_lr` (`-0.0135` NLL) fixed **temporal $\sqrt{1 - p}$ angular overheating** during `15k → 55k`.
+   - Combining `muon_lr = 0.0175`, `muon_wd = 0.025`, `adamw_lr = 1.5e-3`, `adamw_wd = 0.025`, and power-law D2Z $m(p) = (1 - p)^q$ (`q ≈ 1.6–2.0`) is predicted to reach **`val_nll < 1.47` in `60k` steps** and **`val_nll ≈ 1.40–1.41` (`test` BLEU `> 37.3`) at `120k–160k` steps**.
+2. **Preserving Pragmatic Richness Without Sacrificing NLL**:
+   - Test a **floor on late hoop compression** (e.g. `coupled_lr` weight decay with a `0.35–0.50` floor, or `q ≈ 1.6` power-law LR with `s5` fast AdamW) paired with `length_penalty = 0.8–1.0` at inference, checking whether `s5`'s early `s = 18k` acquisition of `"hen"` can be retained as the `s = 60k–120k` top beam without giving up its `#1` NLL/BLEU lead.
