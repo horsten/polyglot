@@ -236,3 +236,107 @@ def test_trainer_mid_epoch_resume_fast_forwards_batches_and_updates_canaries(tmp
 
     res_metrics = t2.train()
     assert len(res_metrics["canaries"]) == 2
+
+
+def test_report_verbose_data_audit_and_backfill_readiness(tmp_path: Path) -> None:
+    import shutil
+    from typer.testing import CliRunner
+    from polyglot.cli import app
+    from polyglot.training.trainer import Trainer
+
+    corpus_file = tmp_path / "corpus.jsonl"
+    corpus_file.write_text(
+        "\n".join(
+            f'{{"da": "Dansk tekst {i}.", "en": "English text {i}."}}' for i in range(16)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / "runs" / "demo_run"
+    arch_root = tmp_path / "archive"
+    cfg = load_config(
+        overrides=[
+            f"data.dataset_name={corpus_file}",
+            f"data.data_dir={tmp_path / 'data'}",
+            "data.deduplicate=false",
+            "data.min_token_frequency=1",
+            "data.num_workers=0",
+            "model.vocab_size=320",
+            "model.d_model=64",
+            "model.n_heads=4",
+            "model.n_encoder_layers=1",
+            "model.n_decoder_layers=1",
+            "model.d_ff=128",
+            "model.max_seq_len=32",
+            "training.device=cpu",
+            "training.compile=false",
+            f"training.output_dir={run_dir}",
+            "training.batch_size=4",
+            "training.max_steps=2",
+            "training.eval_every=2",
+            "training.save_every=2",
+            "training.eval_bleu_samples=2",
+            "optim.warmup_steps=1",
+        ]
+    )
+    cfg.training.canary_prompts = [{"to": "da", "text": "Hello world"}]
+    Trainer(cfg).train()
+
+    # Copy best.pt into archive as step_000002.pt so it's missing the 29 other canonical prompts
+    (arch_root / "demo_run").mkdir(parents=True)
+    shutil.copy2(run_dir / "best.pt", arch_root / "demo_run" / "step_000002.pt")
+
+    runner = CliRunner()
+    html_out = tmp_path / "out.html"
+    md_out = tmp_path / "out.md"
+
+    # 1. Default `--no-backfill --verbose`: decodes best.pt once & flags pending archive backfill
+    r1 = runner.invoke(
+        app,
+        [
+            "report",
+            str(run_dir),
+            "--html",
+            str(html_out),
+            "--markdown",
+            str(md_out),
+            "--archive-dir",
+            str(arch_root),
+            "--device",
+            "cpu",
+            "--beams",
+            "1",
+            "--verbose",
+        ],
+    )
+    assert r1.exit_code == 0, r1.output
+    norm1 = " ".join(r1.output.split())
+    assert "Data Sources, Cache & Backfill Audit" in norm1
+    assert "Needs" in norm1 and "--backfill: 1" in norm1
+    assert "Backfill available: 1 checkpoint(s)" in norm1
+
+    # 2. Second run with `--backfill --verbose`: best.pt is now cached & step_000002.pt backfills
+    r2 = runner.invoke(
+        app,
+        [
+            "report",
+            str(run_dir),
+            "--html",
+            str(html_out),
+            "--markdown",
+            str(md_out),
+            "--archive-dir",
+            str(arch_root),
+            "--device",
+            "cpu",
+            "--beams",
+            "1",
+            "--backfill",
+            "--verbose",
+        ],
+    )
+    assert r2.exit_code == 0, r2.output
+    norm2 = " ".join(r2.output.split())
+    assert "cached" in norm2
+    assert "Backfilled" in norm2
+    assert "Complete" in norm2

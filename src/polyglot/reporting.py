@@ -18,6 +18,8 @@ import html
 import json
 import os
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -88,6 +90,33 @@ class SavedCheckpointResult:
 
 
 @dataclass
+class RunDataAudit:
+    """Provenance, cache hit/miss, and archive backfill readiness telemetry for `--verbose`."""
+
+    has_config_yaml: bool = False
+    has_metrics_jsonl: bool = False
+    has_cache_file: bool = False
+    metrics_train_rows: int = 0
+    metrics_eval_rows: int = 0
+    online_min_prompts: int = 0
+    online_max_prompts: int = 0
+    online_prompt_pairs: int = 0
+    cached_greedy_steps: int = 0
+    cached_greedy_pairs: int = 0
+    full_eval_steps: int = 0
+    saved_beam_status: list[str] = field(default_factory=list)
+    local_step_ckpts: int = 0
+    archive_step_ckpts: int = 0
+    total_step_ckpts: int = 0
+    backfilled_ckpts: int = 0
+    backfilled_prompt_pairs: int = 0
+    pending_backfill_ckpts: int = 0
+    pending_backfill_prompts: int = 0
+    unarchived_incomplete_steps: int = 0
+    _online_keys_by_step: dict[int, set[str]] = field(default_factory=dict, repr=False)
+
+
+@dataclass
 class RunSummary:
     """Aggregated training telemetry, eval snapshots, and saved checkpoint translations."""
 
@@ -108,6 +137,7 @@ class RunSummary:
     group: str = "other"  # "flagship", "multi_epoch", "sweep_60k", "baseline", or "other"
     evals: dict[int, EvalRecord] = field(default_factory=dict)
     saved_checkpoints: list[SavedCheckpointResult] = field(default_factory=list)
+    data_audit: RunDataAudit = field(default_factory=RunDataAudit)
 
 
 @dataclass
@@ -1007,6 +1037,13 @@ def _parse_single_run_logs(
     cfg_path = run_dir / "config.yaml"
     cfg = PolyglotConfig.from_yaml(cfg_path) if cfg_path.exists() else None
     metrics_path = run_dir / "metrics.jsonl"
+    cache_path = run_dir / _BACKFILL_CACHE_FILENAME
+
+    audit = RunDataAudit(
+        has_config_yaml=cfg_path.exists(),
+        has_metrics_jsonl=metrics_path.exists(),
+        has_cache_file=cache_path.exists(),
+    )
 
     evals_by_step: dict[int, EvalRecord] = {}
     eval_raw_epochs: dict[int, int] = {}
@@ -1037,6 +1074,7 @@ def _parse_single_run_logs(
                 step = int(row.get("step", 0))
                 rtype = row.get("type")
                 if rtype == "train":
+                    audit.metrics_train_rows += 1
                     latest_train_step = max(latest_train_step, step)
                     if "epoch" in row and row["epoch"] is not None:
                         train_epochs_by_step[step] = int(row["epoch"])
@@ -1044,6 +1082,7 @@ def _parse_single_run_logs(
                     if step > 100 and tps > 50_000:
                         tok_rates.append(tps)
                 elif rtype == "eval":
+                    audit.metrics_eval_rows += 1
                     latest_train_step = max(latest_train_step, step)
                     if "epoch" in row and row["epoch"] is not None:
                         eval_raw_epochs[step] = int(row["epoch"])
@@ -1067,6 +1106,7 @@ def _parse_single_run_logs(
                             pkey = _record_prompt(str(c_obj["dir"]), str(c_obj["src"]))
                             translations[pkey] = str(c_obj["hyp"])
 
+                    audit._online_keys_by_step[step] = set(translations.keys())
                     evals_by_step[step] = EvalRecord(
                         step=step,
                         val_loss=float(row.get("val_loss", 0.0)),
@@ -1151,8 +1191,121 @@ def _parse_single_run_logs(
         default_visible=(run_dir.name not in _SUPERSEDED_RUN_NAMES),
         group=_classify_run_group(run_dir.name, max_steps),
         evals=dict(sorted(evals_by_step.items())),
+        data_audit=audit,
     )
     return summary, cfg, discovered_prompts
+
+
+def _discover_step_checkpoints_for_run(
+    run: RunSummary,
+    archive_dir: Path | None,
+) -> tuple[list[Path], int, int]:
+    """Return `(merged_sorted_step_ckpts, n_local, n_archive)` safely without opening `.pt` files."""
+    step_ckpt_map: dict[str, Path] = {}
+    n_archive = 0
+    n_local = 0
+    if archive_dir is not None:
+        try:
+            arch_run = archive_dir / run.name
+            if arch_run.exists():
+                for p in sorted(arch_run.glob("step_*.pt")):
+                    step_ckpt_map[p.name] = p
+                    n_archive += 1
+        except OSError:
+            pass
+    try:
+        for p in sorted(run.run_dir.glob("step_*.pt")):
+            step_ckpt_map[p.name] = p
+            n_local += 1
+    except OSError:
+        pass
+    return [step_ckpt_map[k] for k in sorted(step_ckpt_map)], n_local, n_archive
+
+
+def _finalize_run_data_audit(
+    run: RunSummary,
+    prompts: list[CanaryPrompt],
+    archive_dir: Path | None,
+) -> None:
+    """Compute canonical online vs. cached vs. pending-backfill coverage metrics for `--verbose`."""
+    audit = run.data_audit
+    audit.has_cache_file = (run.run_dir / _BACKFILL_CACHE_FILENAME).exists()
+    canon_keys = {p.key for p in prompts}
+
+    online_counts: list[int] = []
+    online_total = 0
+    cached_steps = 0
+    cached_pairs = 0
+    full_steps = 0
+
+    for step, rec in run.evals.items():
+        online_set = audit._online_keys_by_step.get(step, set()) & canon_keys
+        present_set = set(rec.translations.keys()) & canon_keys
+        extra_cached = present_set - online_set
+        online_counts.append(len(online_set))
+        online_total += len(online_set)
+        if extra_cached:
+            cached_steps += 1
+            cached_pairs += len(extra_cached)
+        if len(present_set) == len(canon_keys) and canon_keys:
+            full_steps += 1
+
+    audit.online_min_prompts = min(online_counts) if online_counts else 0
+    audit.online_max_prompts = max(online_counts) if online_counts else 0
+    audit.online_prompt_pairs = online_total
+    audit.cached_greedy_steps = cached_steps
+    audit.cached_greedy_pairs = cached_pairs
+    audit.full_eval_steps = full_steps
+
+    step_ckpts, n_local, n_archive = _discover_step_checkpoints_for_run(run, archive_dir)
+    audit.local_step_ckpts = n_local
+    audit.archive_step_ckpts = n_archive
+    audit.total_step_ckpts = len(step_ckpts)
+
+    # Map every step that has a recoverable `.pt` file on disk (`step_XXXXXX.pt` or `best.pt`/`latest.pt`)
+    recoverable_steps: set[int] = set()
+    for sckpt in step_ckpts:
+        m_step = _STEP_CKPT_RE.match(sckpt.name)
+        if m_step is not None:
+            recoverable_steps.add(int(m_step.group(1)))
+    for sc in run.saved_checkpoints:
+        if sc.step > 0:
+            recoverable_steps.add(sc.step)
+    if not run.saved_checkpoints:
+        # Even with `--no-eval-saved`, peek at `backfill_cache.json` `saved_beams` for known `best.pt` steps
+        bcache = _load_backfill_cache(run.run_dir).get("saved_beams", {})
+        for ckpt_name in ("best.pt", "latest.pt"):
+            ckpt_file = run.run_dir / ckpt_name
+            try:
+                st = ckpt_file.stat()
+            except OSError:
+                continue
+            prefix = f"{ckpt_name}::{st.st_mtime_ns}::{st.st_size}::"
+            for bkey, bval in bcache.items():
+                if bkey.startswith(prefix) and isinstance(bval, dict) and bval.get("step"):
+                    recoverable_steps.add(int(bval["step"]))
+                    break
+
+    pending_ckpts = 0
+    pending_prompts = 0
+    unarchived_incomplete = 0
+
+    all_candidate_steps = set(run.evals.keys()) | recoverable_steps
+    for step in sorted(all_candidate_steps):
+        rec = run.evals.get(step)
+        present_count = len(set(rec.translations.keys()) & canon_keys) if rec is not None else 0
+        missing_count = max(0, len(canon_keys) - present_count)
+        if missing_count == 0:
+            continue
+        if step in recoverable_steps:
+            pending_ckpts += 1
+            pending_prompts += missing_count
+        elif rec is not None:
+            unarchived_incomplete += 1
+
+    audit.pending_backfill_ckpts = pending_ckpts
+    audit.pending_backfill_prompts = pending_prompts
+    audit.unarchived_incomplete_steps = unarchived_incomplete
 
 
 def _evaluate_saved_checkpoints_for_run(
@@ -1164,6 +1317,7 @@ def _evaluate_saved_checkpoints_for_run(
     beams: int,
     device_spec: str,
     archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
+    verbose_log: Callable[[str], None] | None = None,
 ) -> None:
     """Evaluate `best.pt` / `latest.pt` (if `eval_saved`) and optionally backfill `step_*.pt` (if `backfill`)."""
     if not prompts or (not eval_saved and not backfill):
@@ -1185,15 +1339,7 @@ def _evaluate_saved_checkpoints_for_run(
 
     step_ckpts: list[Path] = []
     if backfill:
-        step_ckpt_map: dict[str, Path] = {}
-        if archive_dir is not None:
-            arch_run = archive_dir / run.name
-            if arch_run.exists():
-                for p in sorted(arch_run.glob("step_*.pt")):
-                    step_ckpt_map[p.name] = p
-        for p in sorted(run.run_dir.glob("step_*.pt")):
-            step_ckpt_map[p.name] = p
-        step_ckpts = [step_ckpt_map[k] for k in sorted(step_ckpt_map)]
+        step_ckpts, _, _ = _discover_step_checkpoints_for_run(run, archive_dir)
 
     named_ckpts = (
         [p for name in ("best.pt", "latest.pt") if (p := run.run_dir / name).exists()]
@@ -1251,45 +1397,83 @@ def _evaluate_saved_checkpoints_for_run(
         return out, meta
 
     # 1. Backfill any missing greedy (`beams=1`) step logs if local or archived `step_*.pt` exist
-    for sckpt in step_ckpts:
-        m_step = _STEP_CKPT_RE.match(sckpt.name)
-        missing_prompts = prompts
-        if m_step is not None:
-            hint_step = int(m_step.group(1))
-            existing = run.evals.get(hint_step)
-            if existing is not None:
-                missing_prompts = [p for p in prompts if p.key not in existing.translations]
-                if not missing_prompts:
-                    # Skip reading 590MB over USB when all canary prompts are already logged or cached!
-                    continue
-        try:
-            greedy_map, meta = _translate_subset(sckpt, missing_prompts, num_beams=1)
-        except Exception:
-            continue
-        step = int(meta.get("step", 0))
-        if step <= 0:
-            continue
-        rec = run.evals.get(step)
-        if rec is None:
-            run.evals[step] = EvalRecord(
-                step=step,
-                val_loss=float(meta.get("best_val_loss", 0.0)),
-                val_ppl=0.0,
-                translations=dict(greedy_map),
-            )
-        else:
+    if backfill and step_ckpts:
+        pending_step_jobs: list[tuple[Path, list[CanaryPrompt]]] = []
+        skipped_complete_ckpts = 0
+        for sckpt in step_ckpts:
+            m_step = _STEP_CKPT_RE.match(sckpt.name)
+            missing_prompts = prompts
+            if m_step is not None:
+                hint_step = int(m_step.group(1))
+                existing = run.evals.get(hint_step)
+                if existing is not None:
+                    missing_prompts = [p for p in prompts if p.key not in existing.translations]
+                    if not missing_prompts:
+                        skipped_complete_ckpts += 1
+                        continue
+            pending_step_jobs.append((sckpt, missing_prompts))
+
+        if verbose_log is not None:
+            if not pending_step_jobs:
+                verbose_log(
+                    f"[dim]  \\[{run.name}][/dim] Backfill scan: all {skipped_complete_ckpts} "
+                    f"step_*.pt checkpoint(s) already 100% cached/logged."
+                )
+            else:
+                verbose_log(
+                    f"[cyan]  \\[{run.name}][/cyan] Backfill scan: {len(pending_step_jobs)} step_*.pt "
+                    f"to decode ({skipped_complete_ckpts} already complete) on [bold]{device_spec}[/bold]"
+                )
+
+        for job_idx, (sckpt, missing_prompts) in enumerate(pending_step_jobs, start=1):
+            loc_tag = "local" if sckpt.parent == run.run_dir else "archive"
+            if verbose_log is not None:
+                verbose_log(
+                    f"[cyan]    \\[{job_idx}/{len(pending_step_jobs)}][/cyan] ↻ Backfilling "
+                    f"{sckpt.name} ({loc_tag}, {len(missing_prompts)}/{len(prompts)} missing prompts, greedy)..."
+                )
+            t0 = time.perf_counter()
+            try:
+                greedy_map, meta = _translate_subset(sckpt, missing_prompts, num_beams=1)
+            except Exception as exc:
+                if verbose_log is not None:
+                    verbose_log(f"[red]    ✗ Failed to backfill {sckpt}: {exc}[/red]")
+                continue
+            dt_s = time.perf_counter() - t0
+            step = int(meta.get("step", 0))
+            if step <= 0:
+                continue
+            rec = run.evals.get(step)
+            added_here = 0
+            if rec is None:
+                run.evals[step] = EvalRecord(
+                    step=step,
+                    val_loss=float(meta.get("best_val_loss", 0.0)),
+                    val_ppl=0.0,
+                    translations=dict(greedy_map),
+                )
+                added_here = len(greedy_map)
+            else:
+                for k, v in greedy_map.items():
+                    if k not in rec.translations:
+                        rec.translations[k] = v
+                        added_here += 1
+            run.data_audit.backfilled_ckpts += 1
+            run.data_audit.backfilled_prompt_pairs += added_here
+            if verbose_log is not None:
+                verbose_log(
+                    f"[green]      ✓[/green] {sckpt.name} (s={step:,}): +{added_here} prompts cached in {dt_s:.2f}s"
+                )
+            step_bucket = greedy_cache.setdefault(str(step), {})
+            step_changed = False
             for k, v in greedy_map.items():
-                rec.translations.setdefault(k, v)
-        step_bucket = greedy_cache.setdefault(str(step), {})
-        step_changed = False
-        for k, v in greedy_map.items():
-            if step_bucket.get(k) != v:
-                step_bucket[k] = v
-                step_changed = True
-                cache_dirty = True
-        if step_changed:
-            _save_backfill_cache(run.run_dir, backfill_cache)
-            cache_dirty = False
+                if step_bucket.get(k) != v:
+                    step_bucket[k] = v
+                    step_changed = True
+                    cache_dirty = True
+            if step_changed:
+                _save_backfill_cache(run.run_dir, backfill_cache)
+                cache_dirty = False
     run.evals = dict(sorted(run.evals.items()))
 
     # 2. Evaluate `best.pt` (and `latest.pt` if at a newer step than `best.pt`) with `beams`
@@ -1309,6 +1493,7 @@ def _evaluate_saved_checkpoints_for_run(
                 else (run.latest_step if run.latest_step >= run.max_steps > 0 else 0)
             )
             if known_latest_step > 0 and (known_latest_step, beams) in seen_saved_steps:
+                run.data_audit.saved_beam_status.append(f"{ckpt_path.name}@{known_latest_step:,}: =best.pt")
                 continue
 
         cached_trans: dict[str, str] = (
@@ -1316,17 +1501,32 @@ def _evaluate_saved_checkpoints_for_run(
             if isinstance(cached_entry, dict)
             else {}
         )
+        n_already_cached = sum(1 for p in prompts if p.key in cached_trans)
         missing_beam_prompts = [p for p in prompts if p.key not in cached_trans]
 
         if missing_beam_prompts or not isinstance(cached_entry, dict):
+            to_decode = missing_beam_prompts if cached_trans else prompts
+            if verbose_log is not None:
+                reason = (
+                    f"partial cache {n_already_cached}/{len(prompts)} -> decoding {len(to_decode)}"
+                    if cached_trans
+                    else f"cache miss -> decoding {len(to_decode)}/{len(prompts)}"
+                )
+                verbose_log(
+                    f"[cyan]  \\[{run.name}][/cyan] ↻ {ckpt_path.name} (beams={beams}, {reason}) on [bold]{device_spec}[/bold]..."
+                )
+            t0 = time.perf_counter()
             try:
                 new_beam_map, meta = _translate_subset(
                     ckpt_path,
-                    missing_beam_prompts if cached_trans else prompts,
+                    to_decode,
                     num_beams=beams,
                 )
-            except Exception:
+            except Exception as exc:
+                if verbose_log is not None:
+                    verbose_log(f"[red]  \\[{run.name}] ✗ Failed to decode {ckpt_path.name}: {exc}[/red]")
                 continue
+            dt_s = time.perf_counter() - t0
             cached_trans.update(new_beam_map)
             step = int(meta.get("step", 0))
             best_val_loss = (
@@ -1340,6 +1540,18 @@ def _evaluate_saved_checkpoints_for_run(
                 "translations": cached_trans,
             }
             cache_dirty = True
+            if n_already_cached > 0:
+                run.data_audit.saved_beam_status.append(
+                    f"{ckpt_path.name}@{step:,}: {n_already_cached} cached + {len(to_decode)} decoded ({dt_s:.1f}s)"
+                )
+            else:
+                run.data_audit.saved_beam_status.append(
+                    f"{ckpt_path.name}@{step:,}: decoded {len(to_decode)}/{len(prompts)} ({dt_s:.1f}s)"
+                )
+            if verbose_log is not None:
+                verbose_log(
+                    f"[green]    ✓[/green] \\[{run.name}] {ckpt_path.name} (s={step:,}, B{beams}) decoded in {dt_s:.2f}s -> cached"
+                )
         else:
             step = int(cached_entry.get("step", 0))
             best_val_loss = (
@@ -1347,9 +1559,18 @@ def _evaluate_saved_checkpoints_for_run(
                 if cached_entry.get("best_val_loss") is not None
                 else None
             )
+            run.data_audit.saved_beam_status.append(
+                f"{ckpt_path.name}@{step:,}: ✓ cached ({len(prompts)}/{len(prompts)})"
+            )
+            if verbose_log is not None:
+                verbose_log(
+                    f"[dim]  \\[{run.name}][/dim] {ckpt_path.name} (s={step:,}, B{beams}): "
+                    f"[green]cached[/green] ({len(prompts)}/{len(prompts)} in backfill_cache.json)"
+                )
 
         dedup_key = (step, beams)
         if ckpt_path.name == "latest.pt" and dedup_key in seen_saved_steps:
+            run.data_audit.saved_beam_status[-1] = f"{ckpt_path.name}@{step:,}: =best.pt"
             continue
         seen_saved_steps.add(dedup_key)
         run.saved_checkpoints.append(
@@ -1371,16 +1592,27 @@ def _evaluate_saved_checkpoints_for_run(
                     if beams == 1:
                         g_sub = {p.key: cached_trans[p.key] for p in missing_greedy if p.key in cached_trans}
                     else:
+                        if verbose_log is not None:
+                            verbose_log(
+                                f"[cyan]  \\[{run.name}][/cyan] ↻ Backfilling greedy s={step:,} via {ckpt_path.name} "
+                                f"({len(missing_greedy)}/{len(prompts)} missing prompts)..."
+                            )
                         try:
                             g_sub, _ = _translate_subset(ckpt_path, missing_greedy, num_beams=1)
                         except Exception:
                             g_sub = {}
                     step_bucket = greedy_cache.setdefault(str(step), {})
+                    added_g = 0
                     for k, v in g_sub.items():
-                        rec.translations.setdefault(k, v)
+                        if k not in rec.translations:
+                            rec.translations[k] = v
+                            added_g += 1
                         if step_bucket.get(k) != v:
                             step_bucket[k] = v
                             cache_dirty = True
+                    if added_g > 0:
+                        run.data_audit.backfilled_ckpts += 1
+                        run.data_audit.backfilled_prompt_pairs += added_g
 
     if cache_dirty:
         _save_backfill_cache(run.run_dir, backfill_cache)
@@ -1403,6 +1635,7 @@ def build_comparison_bundle(
     beams: int = 4,
     device: str = "cpu",
     archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
+    verbose_log: Callable[[str], None] | None = None,
 ) -> ComparisonBundle:
     """Load run logs, unify canary prompts, optionally evaluate saved `.pt` files, and bundle."""
     runs: list[RunSummary] = []
@@ -1447,8 +1680,22 @@ def build_comparison_bundle(
         for idx, (direction, src) in enumerate(ordered_pairs)
     ]
 
-    if eval_saved or backfill:
-        for run in runs:
+    if verbose_log is not None:
+        arch_status = "disabled"
+        if archive_dir is not None:
+            try:
+                arch_status = "accessible ✓" if archive_dir.exists() else "not found"
+            except OSError:
+                arch_status = "inaccessible (sandbox/permissions)"
+        verbose_log(
+            f"[bold cyan]Polyglot Report Verbose Audit[/bold cyan] — "
+            f"{len(runs)} run(s), {len(prompts)} canonical prompts | "
+            f"eval_saved={eval_saved} (beams={beams}, device={device}) | "
+            f"backfill={backfill} | archive={archive_dir} ({arch_status})"
+        )
+
+    for run in runs:
+        if eval_saved or backfill:
             _evaluate_saved_checkpoints_for_run(
                 run,
                 prompts,
@@ -1457,7 +1704,9 @@ def build_comparison_bundle(
                 beams=beams,
                 device_spec=device,
                 archive_dir=archive_dir,
+                verbose_log=verbose_log,
             )
+        _finalize_run_data_audit(run, prompts, archive_dir)
 
     all_steps_set: set[int] = set()
     step_sets: list[set[int]] = []
@@ -4946,6 +5195,7 @@ def write_comparison_reports(
     beams: int = 4,
     device: str = "cpu",
     archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
+    verbose_log: Callable[[str], None] | None = None,
 ) -> ComparisonBundle:
     """Build the comparison bundle and write Markdown and/or HTML reports to disk."""
     bundle = build_comparison_bundle(
@@ -4955,6 +5205,7 @@ def write_comparison_reports(
         beams=beams,
         device=device,
         archive_dir=archive_dir,
+        verbose_log=verbose_log,
     )
     if markdown_out is not None:
         markdown_out.parent.mkdir(parents=True, exist_ok=True)

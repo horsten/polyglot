@@ -721,6 +721,14 @@ def report_cmd(
             help="Omit superseded exploratory runs (e.g. polar_express_60m*) from the exported bundle.",
         ),
     ] = False,
+    verbose: Annotated[
+        bool,
+        typer.Option(
+            "--verbose",
+            "-v",
+            help="Show per-run data sources (metrics.jsonl vs backfill_cache.json), saved checkpoint cache hits/decodes, and archive backfill status.",
+        ),
+    ] = False,
 ) -> None:
     """Export side-by-side per-checkpoint canary translations & metrics to HTML and Markdown."""
     run_dirs = list(runs) if runs else discover_run_dirs(Path("checkpoints"), include_all=not active_only)
@@ -745,7 +753,94 @@ def report_cmd(
         beams=beams,
         device=device,
         archive_dir=archive_dir,
+        verbose_log=(lambda msg: console.print(msg)) if verbose else None,
     )
+
+    if verbose:
+        n_prompts = len(bundle.prompts)
+        audit_table = Table(
+            title=f"Data Sources, Cache & Backfill Audit ({n_prompts} canonical prompts)",
+            border_style="yellow",
+        )
+        audit_table.add_column("Run", style="bold")
+        audit_table.add_column("Online Logs (metrics.jsonl)")
+        audit_table.add_column("Greedy Cache (backfill_cache.json)")
+        audit_table.add_column(f"Saved .pt (beams={beams})")
+        audit_table.add_column("Step Archive & Backfill Status")
+
+        total_pending_ckpts = 0
+        total_pending_prompts = 0
+        runs_with_pending = 0
+
+        for r in bundle.runs:
+            da = r.data_audit
+            n_ev = len(r.evals)
+            if da.online_min_prompts == da.online_max_prompts:
+                p_span = f"{da.online_max_prompts}/{n_prompts}"
+            else:
+                p_span = f"{da.online_min_prompts}–{da.online_max_prompts}/{n_prompts}"
+            online_col = f"{n_ev} evals ({p_span} prompts)"
+
+            if da.cached_greedy_pairs > 0:
+                gcache_col = (
+                    f"[green]+{da.cached_greedy_pairs:,}[/green] across {da.cached_greedy_steps} steps "
+                    f"({da.full_eval_steps}/{n_ev} full)"
+                )
+            elif da.has_cache_file:
+                gcache_col = f"[dim]0 extra ({da.full_eval_steps}/{n_ev} full)[/dim]"
+            else:
+                gcache_col = "[dim]no cache file[/dim]"
+
+            if not eval_saved:
+                saved_col = "[dim]--no-eval-saved[/dim]"
+            elif da.saved_beam_status:
+                saved_col = "\n".join(da.saved_beam_status)
+            else:
+                saved_col = "[dim]no best/latest.pt[/dim]"
+
+            ckpt_inv = (
+                f"{da.total_step_ckpts} step_*.pt"
+                if da.local_step_ckpts == 0 or da.archive_step_ckpts == 0
+                else f"{da.archive_step_ckpts} arch + {da.local_step_ckpts} local"
+            )
+            status_parts: list[str] = []
+            if da.backfilled_ckpts > 0:
+                status_parts.append(
+                    f"[green]↻ Backfilled {da.backfilled_ckpts} ckpt(s) (+{da.backfilled_prompt_pairs:,})[/green]"
+                )
+            if da.pending_backfill_ckpts > 0:
+                total_pending_ckpts += da.pending_backfill_ckpts
+                total_pending_prompts += da.pending_backfill_prompts
+                runs_with_pending += 1
+                status_parts.append(
+                    f"[bold yellow]⚡ Needs --backfill: {da.pending_backfill_ckpts} ckpt(s) "
+                    f"({da.pending_backfill_prompts:,} prompts)[/bold yellow] [dim]\\[{ckpt_inv}][/dim]"
+                )
+            elif da.full_eval_steps == n_ev and n_ev > 0:
+                status_parts.append(
+                    f"[green]✓ Complete ({n_prompts}/{n_prompts} × {n_ev} steps)[/green] [dim]\\[{ckpt_inv}][/dim]"
+                )
+            else:
+                status_parts.append(f"[cyan]✓ Disk ckpts synced[/cyan] [dim]\\[{ckpt_inv}][/dim]")
+
+            if da.unarchived_incomplete_steps > 0:
+                status_parts.append(f"[dim]({da.unarchived_incomplete_steps} unarchived partial steps)[/dim]")
+
+            audit_table.add_row(
+                r.name,
+                online_col,
+                gcache_col,
+                saved_col,
+                " ".join(status_parts),
+            )
+
+        console.print(audit_table)
+        if not backfill and total_pending_ckpts > 0:
+            console.print(
+                f"[yellow]⚡ Backfill available:[/yellow] [bold]{total_pending_ckpts}[/bold] checkpoint(s) across "
+                f"[bold]{runs_with_pending}[/bold] run(s) have [bold]{total_pending_prompts:,}[/bold] uncached "
+                f"historical prompt evaluations on disk — run with [cyan]--backfill[/cyan] to populate them."
+            )
 
     summary = Table(
         title=(
