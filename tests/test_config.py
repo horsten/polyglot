@@ -91,6 +91,7 @@ def test_benchmark_canary_suite_and_five_axis_scoring() -> None:
     for preset in (
         "flagship_hybrid_120k.yaml",
         "flagship_hybrid_200k.yaml",
+        "flagship_linear_tempered_120k.yaml",
         "flagship_synth_200k.yaml",
     ):
         fcfg = load_config(repo_root / "configs" / preset)

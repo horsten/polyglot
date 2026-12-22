@@ -2024,6 +2024,16 @@ def _bundle_to_json_dict(bundle: ComparisonBundle) -> dict[str, Any]:
         else:
             summary_axis_scores = {k: 0.0 for k in ("composite", *CAPABILITY_AXES, "evaluated")}
 
+        is_incomplete = 0 < r.latest_step < r.max_steps
+        if is_incomplete:
+            try:
+                m_mtime = (r.run_dir / "metrics.jsonl").stat().st_mtime
+                is_active = (time.time() - m_mtime) <= 900.0
+            except OSError:
+                is_active = False
+        else:
+            is_active = False
+
         runs_json.append(
             {
                 "name": r.name,
@@ -2036,7 +2046,7 @@ def _bundle_to_json_dict(bundle: ComparisonBundle) -> dict[str, Any]:
                 "maxEpochs": r.max_epochs,
                 "defaultVisible": r.default_visible,
                 "group": r.group,
-                "isActive": bool(0 < r.latest_step < r.max_steps),
+                "isActive": is_active,
                 "meanTokPerSec": r.mean_tok_per_sec,
                 "bestEvalStep": r.best_eval_step,
                 "bestValLoss": r.best_val_loss,
@@ -2833,6 +2843,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       flagship_hybrid_200k: 5,
       flagship_synth_120k: 6,
       flagship_tempered_120k: 7,
+      flagship_linear_tempered_120k: 8,
       s1_isoradius_wd: 8,
       augmented_wsd50_60m: 9,
       s2_quad_lr: 10,
