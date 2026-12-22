@@ -298,3 +298,35 @@ def test_wsd_quad_and_coupled_isoradius_weight_decay() -> None:
     assert opt.adamw_opt.param_groups[0]["weight_decay"] == pytest.approx(0.01)
 
 
+def test_wsd_power_and_tempered_coupled_wd_floor() -> None:
+    cfg = OptimConfig(
+        muon_ortho="polar_express",
+        muon_ns_steps=8,
+        muon_lr=0.0175,
+        muon_weight_decay=0.025,
+        muon_wd_schedule="coupled_lr",
+        muon_wd_min_ratio=0.35,
+        adamw_lr=0.0015,
+        adamw_weight_decay=0.025,
+        scheduler="wsd_power",
+        wsd_power=1.5,
+        warmup_steps=10,
+        decay_ratio=1.0,
+        min_lr_ratio=0.0,
+    )
+    sched = LRSchedule(cfg, max_steps=110)
+    assert sched.multiplier(10) == pytest.approx(1.0)
+    assert sched.multiplier(60) == pytest.approx(0.5**1.5)
+    assert sched.multiplier(110) == pytest.approx(0.0)
+
+    mcfg = ModelConfig(
+        vocab_size=64, d_model=32, n_heads=4, n_encoder_layers=1, n_decoder_layers=1, d_ff=64
+    )
+    model = Seq2SeqTransformer(mcfg)
+    opt = HybridMuonAdamW(model, cfg, compile_muon=False)
+    sched.step_optimizer(opt, 110)  # multiplier = 0.0 -> wd hits 0.35 * 0.025 floor
+    assert opt.muon_opt is not None
+    assert opt.muon_opt.param_groups[0]["weight_decay"] == pytest.approx(0.025 * 0.35)
+
+
+

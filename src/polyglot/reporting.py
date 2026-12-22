@@ -194,8 +194,8 @@ _KNOWN_PROMPT_META: list[tuple[str, str, str, str]] = [
     (
         "bænken nede ved havnen og spillede skak",
         "sad_spillede_da_en",
-        "Postural 'sad ... og spillede' (da→en): progressive",
-        "Danish postural pseudo-coordination ('sad ... og spillede') maps naturally to English progressive 'sitting ... playing chess'.",
+        "Postural 'sad ... og spillede' (da→en): progressive & dropped 'og'",
+        "Danish postural pseudo-coordination ('sad ... og spillede') maps best to English 'sitting ... playing chess' (dropping pseudo-coordinator 'og').",
     ),
     (
         "ingen kom noget til i ulykken",
@@ -350,6 +350,10 @@ def detect_milestones(direction: str, src: str, hyp: str) -> list[dict[str, str]
     elif "spillede skak" in s_low and direction == "da->en":
         if re.search(r"\bsitting\b.*\bplaying\b", h_low):
             badges.append({"text": "✓ sitting ... playing", "kind": "good"})
+            if not re.search(r"\bsitting\b.*\band\s+playing\b", h_low):
+                badges.append({"text": "✓ dropped 'og'", "kind": "good"})
+            else:
+                badges.append({"text": "ℹ kept 'and'", "kind": "info"})
         elif re.search(r"\band played\b", h_low):
             badges.append({"text": "ℹ finite 'and played'", "kind": "info"})
         if "chess" in h_low:
@@ -425,7 +429,10 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
     if o.muon_weight_decay != 0.01 or o.muon_wd_schedule != "constant":
         wd_tag = f"wd={o.muon_weight_decay:g}"
         if o.muon_wd_schedule == "coupled_lr":
-            wd_tag += "(iso)"
+            if o.muon_wd_min_ratio > 0.0:
+                wd_tag += f"(iso>={o.muon_wd_min_ratio:g})"
+            else:
+                wd_tag += "(iso)"
         parts.append(wd_tag)
     if o.muon_normuon:
         parts.append(f"normuon(β2={o.muon_beta2:g})")
@@ -436,7 +443,9 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         if abs(o.adamw_weight_decay - 0.01) > 1e-9:
             aw_tag += f"(wd={o.adamw_weight_decay:g})"
         parts.append(aw_tag)
-    if o.scheduler != "wsd" or o.decay_ratio != 0.2 or o.min_lr_ratio != 0.1:
+    if o.scheduler == "wsd_power":
+        parts.append(f"wsd_power(p={o.wsd_power:g},d={o.decay_ratio:g},min={o.min_lr_ratio:g})")
+    elif o.scheduler != "wsd" or o.decay_ratio != 0.2 or o.min_lr_ratio != 0.1:
         parts.append(f"{o.scheduler}(d={o.decay_ratio:g},min={o.min_lr_ratio:g})")
     return ", ".join(parts)
 
@@ -1268,6 +1277,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --run-9: #e879f9;
       --run-10: #60a5fa;
       --run-11: #f43f5e;
+      --run-12: #2dd4bf;
+      --run-13: #fbbf24;
+      --run-14: #818cf8;
+      --run-15: #fb923c;
       --good-bg: rgba(16, 185, 129, 0.16);
       --good-fg: #34d399;
       --warn-bg: rgba(245, 158, 11, 0.18);
@@ -1296,6 +1309,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --run-9: #c026d3;
       --run-10: #2563eb;
       --run-11: #be123c;
+      --run-12: #0d9488;
+      --run-13: #b45309;
+      --run-14: #4f46e5;
+      --run-15: #c2410c;
       --good-bg: rgba(5, 150, 105, 0.12);
       --good-fg: #047857;
       --warn-bg: rgba(217, 119, 6, 0.14);
@@ -1673,7 +1690,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const RUN_COLORS = [
       "var(--run-0)", "var(--run-1)", "var(--run-2)", "var(--run-3)",
       "var(--run-4)", "var(--run-5)", "var(--run-6)", "var(--run-7)",
-      "var(--run-8)", "var(--run-9)", "var(--run-10)", "var(--run-11)"
+      "var(--run-8)", "var(--run-9)", "var(--run-10)", "var(--run-11)",
+      "var(--run-12)", "var(--run-13)", "var(--run-14)", "var(--run-15)"
     ];
     DATA.runs.forEach((r, idx) => { r._idx = idx; });
 

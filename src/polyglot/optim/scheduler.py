@@ -21,6 +21,7 @@ class LRSchedule:
 
     def __init__(self, cfg: OptimConfig, max_steps: int) -> None:
         self.mode = cfg.scheduler
+        self.wsd_power = float(cfg.wsd_power)
         self.warmup_steps = max(0, cfg.warmup_steps)
         self.max_steps = max(1, max_steps)
         self.decay_ratio = min(max(cfg.decay_ratio, 0.0), 1.0)
@@ -43,7 +44,7 @@ class LRSchedule:
             cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
             return self.min_lr_ratio + (1.0 - self.min_lr_ratio) * cosine
 
-        if self.mode in ("wsd", "wsd_linear", "wsd_sqrt", "wsd_quad"):
+        if self.mode in ("wsd", "wsd_linear", "wsd_sqrt", "wsd_quad", "wsd_power"):
             decay_steps = max(1, int(round(self.max_steps * self.decay_ratio)))
             decay_start = max(self.warmup_steps, self.max_steps - decay_steps)
             if step < decay_start:
@@ -55,6 +56,8 @@ class LRSchedule:
                 tail = 1.0 - math.sqrt(progress)
             elif self.mode == "wsd_quad":
                 tail = (1.0 - progress) ** 2
+            elif self.mode == "wsd_power":
+                tail = (1.0 - progress) ** self.wsd_power
             else:
                 tail = 0.5 * (1.0 + math.cos(math.pi * progress))
             return self.min_lr_ratio + (1.0 - self.min_lr_ratio) * tail

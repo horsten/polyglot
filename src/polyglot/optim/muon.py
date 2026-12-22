@@ -578,12 +578,13 @@ class HybridMuonAdamW:
             opt.step()
 
     def set_lr_multiplier(self, multiplier: float) -> None:
-        """Scale Muon and AdamW base learning rates (and Iso-Radius WD when `coupled_lr` is enabled)."""
+        """Scale Muon and AdamW base learning rates (and Iso-Radius / Tempered WD when `coupled_lr` is enabled)."""
+        wd_floor = min(max(float(self.cfg.muon_wd_min_ratio), 0.0), 1.0)
         for group in self.param_groups:
             group["lr"] = float(group["initial_lr"]) * multiplier
             if group.get("role") == "muon" and self.cfg.muon_wd_schedule == "coupled_lr":
                 base_wd = float(group.get("initial_wd", self.cfg.muon_weight_decay))
-                group["weight_decay"] = base_wd * multiplier
+                group["weight_decay"] = base_wd * (wd_floor + (1.0 - wd_floor) * multiplier)
 
     def current_lrs(self) -> dict[str, float]:
         lrs: dict[str, float] = {}
