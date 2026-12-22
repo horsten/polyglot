@@ -260,3 +260,41 @@ def test_wsd_linear_and_sqrt_decay_to_zero_and_resume_lr_override() -> None:
     assert opt_resumed.muon_opt is not None
     assert opt_resumed.muon_opt.param_groups[0]["ns_steps"] == 8
 
+
+def test_wsd_quad_and_coupled_isoradius_weight_decay() -> None:
+    cfg_iso = OptimConfig(
+        muon_ortho="polar_express",
+        muon_ns_steps=8,
+        muon_lr=0.02,
+        muon_weight_decay=0.025,
+        muon_wd_schedule="coupled_lr",
+        adamw_lr=6e-4,
+        adamw_weight_decay=0.01,
+        scheduler="wsd_quad",
+        warmup_steps=10,
+        decay_ratio=1.0,
+        min_lr_ratio=0.0,
+    )
+    sched = LRSchedule(cfg_iso, max_steps=110)
+    assert sched.multiplier(9) == pytest.approx(1.0)
+    assert sched.multiplier(10) == pytest.approx(1.0)
+    assert sched.multiplier(60) == pytest.approx(0.25)  # (1 - 0.5)^2 = 0.25 -> sqrt(m) = 0.5
+    assert sched.multiplier(110) == pytest.approx(0.0)
+
+    mcfg = ModelConfig(
+        vocab_size=64, d_model=32, n_heads=4, n_encoder_layers=1, n_decoder_layers=1, d_ff=64
+    )
+    model = Seq2SeqTransformer(mcfg)
+    opt = HybridMuonAdamW(model, cfg_iso, compile_muon=False)
+    sched.step_optimizer(opt, 60)  # multiplier = 0.25
+    assert opt.current_lrs()["muon"] == pytest.approx(0.02 * 0.25)
+    assert opt.muon_opt is not None
+    assert opt.muon_opt.param_groups[0]["weight_decay"] == pytest.approx(0.025 * 0.25)
+    # Ratio lr / wd stays invariant at 0.02 / 0.025 = 0.8 (Iso-Radius property!)
+    ratio = opt.muon_opt.param_groups[0]["lr"] / opt.muon_opt.param_groups[0]["weight_decay"]
+    assert ratio == pytest.approx(0.02 / 0.025)
+    # AdamW weight_decay remains constant
+    assert opt.adamw_opt is not None
+    assert opt.adamw_opt.param_groups[0]["weight_decay"] == pytest.approx(0.01)
+
+

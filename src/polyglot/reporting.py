@@ -282,10 +282,20 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
     o = cfg.optim
     ortho = "torch.Muon" if o.muon_backend == "torch" else f"{o.muon_ortho}({o.muon_ns_steps})"
     parts = [ortho, f"lr={o.muon_lr:g}"]
+    if o.muon_weight_decay != 0.01 or o.muon_wd_schedule != "constant":
+        wd_tag = f"wd={o.muon_weight_decay:g}"
+        if o.muon_wd_schedule == "coupled_lr":
+            wd_tag += "(iso)"
+        parts.append(wd_tag)
     if o.muon_normuon:
         parts.append(f"normuon(β2={o.muon_beta2:g})")
     if o.muon_cautious_wd:
         parts.append("cautious_wd")
+    if abs(o.adamw_lr - 0.0006) > 1e-9 or abs(o.adamw_weight_decay - 0.01) > 1e-9:
+        aw_tag = f"adamw={o.adamw_lr:g}"
+        if abs(o.adamw_weight_decay - 0.01) > 1e-9:
+            aw_tag += f"(wd={o.adamw_weight_decay:g})"
+        parts.append(aw_tag)
     if o.scheduler != "wsd" or o.decay_ratio != 0.2 or o.min_lr_ratio != 0.1:
         parts.append(f"{o.scheduler}(d={o.decay_ratio:g},min={o.min_lr_ratio:g})")
     return ", ".join(parts)
@@ -958,6 +968,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --run-3: #c084fc;
       --run-4: #fb7185;
       --run-5: #facc15;
+      --run-6: #22d3ee;
+      --run-7: #f97316;
+      --run-8: #a3e635;
+      --run-9: #e879f9;
+      --run-10: #60a5fa;
+      --run-11: #f43f5e;
       --good-bg: rgba(16, 185, 129, 0.16);
       --good-fg: #34d399;
       --warn-bg: rgba(245, 158, 11, 0.18);
@@ -980,6 +996,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --run-3: #7c3aed;
       --run-4: #e11d48;
       --run-5: #ca8a04;
+      --run-6: #0891b2;
+      --run-7: #ea580c;
+      --run-8: #65a30d;
+      --run-9: #c026d3;
+      --run-10: #2563eb;
+      --run-11: #be123c;
       --good-bg: rgba(5, 150, 105, 0.12);
       --good-fg: #047857;
       --warn-bg: rgba(217, 119, 6, 0.14);
@@ -1342,7 +1364,11 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
   <script>
     const DATA = __REPORT_JSON_PAYLOAD__;
-    const RUN_COLORS = ["var(--run-0)", "var(--run-1)", "var(--run-2)", "var(--run-3)", "var(--run-4)", "var(--run-5)"];
+    const RUN_COLORS = [
+      "var(--run-0)", "var(--run-1)", "var(--run-2)", "var(--run-3)",
+      "var(--run-4)", "var(--run-5)", "var(--run-6)", "var(--run-7)",
+      "var(--run-8)", "var(--run-9)", "var(--run-10)", "var(--run-11)"
+    ];
     DATA.runs.forEach((r, idx) => { r._idx = idx; });
 
     function defaultVisibleNames() {

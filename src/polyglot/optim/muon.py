@@ -524,6 +524,7 @@ class HybridMuonAdamW:
                 )
             for group in self.muon_opt.param_groups:
                 group["initial_lr"] = cfg.muon_lr
+                group["initial_wd"] = cfg.muon_weight_decay
                 group["role"] = "muon"
             self.optimizers.append(self.muon_opt)
 
@@ -577,9 +578,12 @@ class HybridMuonAdamW:
             opt.step()
 
     def set_lr_multiplier(self, multiplier: float) -> None:
-        """Scale both Muon and AdamW base learning rates proportionally."""
+        """Scale Muon and AdamW base learning rates (and Iso-Radius WD when `coupled_lr` is enabled)."""
         for group in self.param_groups:
             group["lr"] = float(group["initial_lr"]) * multiplier
+            if group.get("role") == "muon" and self.cfg.muon_wd_schedule == "coupled_lr":
+                base_wd = float(group.get("initial_wd", self.cfg.muon_weight_decay))
+                group["weight_decay"] = base_wd * multiplier
 
     def current_lrs(self) -> dict[str, float]:
         lrs: dict[str, float] = {}
@@ -600,6 +604,7 @@ class HybridMuonAdamW:
             self.muon_opt.load_state_dict(state["muon"])
             for group in self.muon_opt.param_groups:
                 group["initial_lr"] = self.cfg.muon_lr
+                group["initial_wd"] = self.cfg.muon_weight_decay
                 group["lr"] = self.cfg.muon_lr
                 group["weight_decay"] = self.cfg.muon_weight_decay
                 group["momentum"] = self.cfg.muon_momentum

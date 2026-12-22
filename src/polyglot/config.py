@@ -22,7 +22,8 @@ DirectionType = Literal["both", "da-en", "en-da"]
 MuonBackendType = Literal["custom", "torch"]
 MuonOrthoType = Literal["newton_schulz", "polar_express"]
 MuonLRScaleType = Literal["spectral", "rms_adamw", "none"]
-SchedulerType = Literal["wsd", "wsd_linear", "wsd_sqrt", "cosine", "constant"]
+MuonWDScheduleType = Literal["constant", "coupled_lr"]
+SchedulerType = Literal["wsd", "wsd_linear", "wsd_sqrt", "wsd_quad", "cosine", "constant"]
 PrecisionType = Literal["bf16", "fp16", "fp32"]
 
 
@@ -124,6 +125,7 @@ class OptimConfig:
     muon_nesterov: bool = True
     muon_ns_steps: int = 5
     muon_weight_decay: float = 0.01
+    muon_wd_schedule: MuonWDScheduleType = "constant"
     muon_lr_scale: MuonLRScaleType = "spectral"
     muon_normuon: bool = False
     muon_beta2: float = 0.9
@@ -149,7 +151,9 @@ class OptimConfig:
             raise ValueError(f"Unsupported muon_ortho: {self.muon_ortho!r}")
         if self.muon_lr_scale not in ("spectral", "rms_adamw", "none"):
             raise ValueError(f"Unsupported muon_lr_scale: {self.muon_lr_scale!r}")
-        if self.scheduler not in ("wsd", "wsd_linear", "wsd_sqrt", "cosine", "constant"):
+        if self.muon_wd_schedule not in ("constant", "coupled_lr"):
+            raise ValueError(f"Unsupported muon_wd_schedule: {self.muon_wd_schedule!r}")
+        if self.scheduler not in ("wsd", "wsd_linear", "wsd_sqrt", "wsd_quad", "cosine", "constant"):
             raise ValueError(f"Unsupported scheduler: {self.scheduler!r}")
 
 

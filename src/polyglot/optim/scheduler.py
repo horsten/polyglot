@@ -43,7 +43,7 @@ class LRSchedule:
             cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
             return self.min_lr_ratio + (1.0 - self.min_lr_ratio) * cosine
 
-        if self.mode in ("wsd", "wsd_linear", "wsd_sqrt"):
+        if self.mode in ("wsd", "wsd_linear", "wsd_sqrt", "wsd_quad"):
             decay_steps = max(1, int(round(self.max_steps * self.decay_ratio)))
             decay_start = max(self.warmup_steps, self.max_steps - decay_steps)
             if step < decay_start:
@@ -53,6 +53,8 @@ class LRSchedule:
                 tail = 1.0 - progress
             elif self.mode == "wsd_sqrt":
                 tail = 1.0 - math.sqrt(progress)
+            elif self.mode == "wsd_quad":
+                tail = (1.0 - progress) ** 2
             else:
                 tail = 0.5 * (1.0 + math.cos(math.pi * progress))
             return self.min_lr_ratio + (1.0 - self.min_lr_ratio) * tail
