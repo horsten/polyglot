@@ -17,7 +17,7 @@ from polyglot.config import OptimConfig
 
 
 class LRSchedule:
-    """Step-indexed LR multiplier schedule returning a factor in `[0, 1]`."""
+    """Step-indexed LR multiplier schedule returning factors in `[0, 1]` for Muon and AdamW."""
 
     def __init__(self, cfg: OptimConfig, max_steps: int) -> None:
         self.mode = cfg.scheduler
@@ -29,24 +29,72 @@ class LRSchedule:
         self.decay_ratio = min(max(cfg.decay_ratio, 0.0), 1.0)
         self.min_lr_ratio = min(max(cfg.min_lr_ratio, 0.0), 1.0)
 
-    def multiplier(self, step: int) -> float:
-        """Compute LR multiplier for 0-indexed optimizer `step`."""
+        self.cooldown_start_step = cfg.cooldown_start_step
+        self.cooldown_start_mult = (
+            float(cfg.cooldown_start_mult) if cfg.cooldown_start_mult is not None else None
+        )
+
+        self.adamw_mode = cfg.adamw_scheduler if cfg.adamw_scheduler is not None else self.mode
+        self.adamw_wsd_power = (
+            float(cfg.adamw_wsd_power) if cfg.adamw_wsd_power is not None else self.wsd_power
+        )
+        self.adamw_decay_ratio = (
+            min(max(float(cfg.adamw_decay_ratio), 0.0), 1.0)
+            if cfg.adamw_decay_ratio is not None
+            else self.decay_ratio
+        )
+        self.adamw_min_lr_ratio = (
+            min(max(float(cfg.adamw_min_lr_ratio), 0.0), 1.0)
+            if cfg.adamw_min_lr_ratio is not None
+            else self.min_lr_ratio
+        )
+
+    @property
+    def is_decoupled_adamw(self) -> bool:
+        """Return True when AdamW follows a distinct multiplier curve from Muon."""
+        return (
+            self.adamw_mode != self.mode
+            or abs(self.adamw_wsd_power - self.wsd_power) > 1e-12
+            or abs(self.adamw_decay_ratio - self.decay_ratio) > 1e-12
+            or abs(self.adamw_min_lr_ratio - self.min_lr_ratio) > 1e-12
+        )
+
+    def _eval_curve(
+        self,
+        step: int,
+        *,
+        mode: str,
+        wsd_power: float,
+        decay_ratio: float,
+        min_lr_ratio: float,
+    ) -> float:
+        if (
+            self.cooldown_start_step is not None
+            and self.cooldown_start_mult is not None
+            and step >= self.cooldown_start_step
+        ):
+            if step >= self.max_steps:
+                return min_lr_ratio
+            span = max(1, self.max_steps - self.cooldown_start_step)
+            prog = min(1.0, (step - self.cooldown_start_step) / float(span))
+            return min_lr_ratio + (self.cooldown_start_mult - min_lr_ratio) * (1.0 - prog)
+
         if step < self.warmup_steps and self.warmup_steps > 0:
             return float(step + 1) / float(self.warmup_steps)
 
-        if self.mode == "constant":
+        if mode == "constant":
             return 1.0
 
         if step >= self.max_steps:
-            return self.min_lr_ratio
+            return min_lr_ratio
 
-        if self.mode == "cosine":
+        if mode == "cosine":
             denom = max(1, self.max_steps - self.warmup_steps)
             progress = (step - self.warmup_steps) / float(denom)
             cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
-            return self.min_lr_ratio + (1.0 - self.min_lr_ratio) * cosine
+            return min_lr_ratio + (1.0 - min_lr_ratio) * cosine
 
-        if self.mode in (
+        if mode in (
             "wsd",
             "wsd_linear",
             "wsd_sqrt",
@@ -54,25 +102,23 @@ class LRSchedule:
             "wsd_power",
             "wsd_hybrid",
         ):
-            decay_steps = max(1, int(round(self.max_steps * self.decay_ratio)))
+            decay_steps = max(1, int(round(self.max_steps * decay_ratio)))
             decay_start = max(self.warmup_steps, self.max_steps - decay_steps)
             if step < decay_start:
                 return 1.0
             progress = min(1.0, (step - decay_start) / float(max(1, self.max_steps - decay_start)))
-            if self.mode == "wsd_linear":
+            if mode == "wsd_linear":
                 tail = 1.0 - progress
-            elif self.mode == "wsd_sqrt":
+            elif mode == "wsd_sqrt":
                 tail = 1.0 - math.sqrt(progress)
-            elif self.mode == "wsd_quad":
+            elif mode == "wsd_quad":
                 tail = (1.0 - progress) ** 2
-            elif self.mode == "wsd_power":
-                tail = (1.0 - progress) ** self.wsd_power
-            elif self.mode == "wsd_hybrid":
+            elif mode == "wsd_power":
+                tail = (1.0 - progress) ** wsd_power
+            elif mode == "wsd_hybrid":
                 # C1-smooth Two-Regime Quadratic-to-Linear Hybrid:
-                #   Phase 1 (0 <= p < p_k, Adiabatic Hoop Regime where dTheta ~ sqrt(lr)):
-                #     Rapid convex quadratic cooling down to m_k at p_k with tangent matched to Phase 2.
-                #   Phase 2 (p_k <= p <= 1, Frozen-Hoop Regime where dTheta ~ lr):
-                #     Non-stalling linear Decay-to-Zero glide m_k * (1 - p) / (1 - p_k).
+                #   Phase 1 (0 <= p < p_k): Rapid convex quadratic cooling down to m_k at p_k.
+                #   Phase 2 (p_k <= p <= 1): Linear Decay-to-Zero glide m_k * (1 - p) / (1 - p_k).
                 pk = self.hybrid_knee_ratio
                 mk = self.hybrid_knee_lr_ratio
                 c_lin = mk / max(1e-9, 1.0 - pk)
@@ -83,13 +129,39 @@ class LRSchedule:
                     tail = c_lin * (1.0 - progress)
             else:
                 tail = 0.5 * (1.0 + math.cos(math.pi * progress))
-            return self.min_lr_ratio + (1.0 - self.min_lr_ratio) * tail
+            return min_lr_ratio + (1.0 - min_lr_ratio) * tail
 
-        raise ValueError(f"Unsupported scheduler mode: {self.mode!r}")
+        raise ValueError(f"Unsupported scheduler mode: {mode!r}")
+
+    def multiplier(self, step: int) -> float:
+        """Compute primary (Muon) LR multiplier for 0-indexed optimizer `step`."""
+        return self._eval_curve(
+            step,
+            mode=self.mode,
+            wsd_power=self.wsd_power,
+            decay_ratio=self.decay_ratio,
+            min_lr_ratio=self.min_lr_ratio,
+        )
+
+    def adamw_multiplier(self, step: int) -> float:
+        """Compute AdamW LR multiplier for 0-indexed optimizer `step`."""
+        if not self.is_decoupled_adamw:
+            return self.multiplier(step)
+        return self._eval_curve(
+            step,
+            mode=self.adamw_mode,
+            wsd_power=self.adamw_wsd_power,
+            decay_ratio=self.adamw_decay_ratio,
+            min_lr_ratio=self.adamw_min_lr_ratio,
+        )
 
     def step_optimizer(self, optimizer: object, step: int) -> float:
-        """Apply LR multiplier for `step` to `HybridMuonAdamW` and return the multiplier."""
+        """Apply LR multiplier(s) for `step` to `HybridMuonAdamW` and return Muon's multiplier."""
         mult = self.multiplier(step)
         if hasattr(optimizer, "set_lr_multiplier"):
-            optimizer.set_lr_multiplier(mult)
+            if self.is_decoupled_adamw:
+                adam_mult = self.adamw_multiplier(step)
+                optimizer.set_lr_multiplier(mult, adamw_multiplier=adam_mult)  # type: ignore[call-arg]
+            else:
+                optimizer.set_lr_multiplier(mult)
         return mult

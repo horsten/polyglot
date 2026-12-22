@@ -93,6 +93,9 @@ def test_benchmark_canary_suite_and_five_axis_scoring() -> None:
         "flagship_hybrid_200k.yaml",
         "flagship_linear_tempered_120k.yaml",
         "flagship_synth_200k.yaml",
+        "flagship_tempered_120k.yaml",
+        "flagship_tempered_200k.yaml",
+        "flagship_tempered_decoupled_120k.yaml",
     ):
         fcfg = load_config(repo_root / "configs" / preset)
         assert fcfg.training.save_every == 1_000
@@ -528,3 +531,76 @@ def test_load_checkpoint_releases_all_untyped_storages_without_leak(tmp_path: Pa
     del ref_sd
     gc.collect()
     assert _storage_bytes() <= baseline_bytes
+
+
+def test_decoupled_adamw_schedule_and_cooldown_probe_override(tmp_path: Path) -> None:
+    from polyglot.model import Seq2SeqTransformer
+    from polyglot.optim.muon import HybridMuonAdamW
+    from polyglot.optim.scheduler import LRSchedule
+    from polyglot.reporting import _describe_optimizer
+
+    cfg = load_config(
+        overrides=[
+            "model.vocab_size=320",
+            "model.d_model=64",
+            "model.n_heads=4",
+            "model.n_encoder_layers=1",
+            "model.n_decoder_layers=1",
+            "model.d_ff=128",
+            "optim.muon_lr=0.0175",
+            "optim.muon_weight_decay=0.025",
+            "optim.muon_wd_schedule=coupled_lr",
+            "optim.muon_wd_min_ratio=0.35",
+            "optim.adamw_lr=0.0015",
+            "optim.scheduler=wsd_power",
+            "optim.wsd_power=1.5",
+            "optim.adamw_scheduler=wsd_linear",
+            "optim.warmup_steps=100",
+            "optim.decay_ratio=1.0",
+            "optim.min_lr_ratio=0.0",
+        ]
+    )
+    yaml_path = tmp_path / "decoupled.yaml"
+    cfg.save_yaml(yaml_path)
+    reloaded = PolyglotConfig.from_yaml(yaml_path)
+    assert reloaded == cfg
+
+    sched = LRSchedule(cfg.optim, max_steps=1_100)
+    assert sched.is_decoupled_adamw is True
+
+    # At midpoint of decay (step = 600 -> progress = 0.5):
+    #   Muon multiplier = 0.5 ** 1.5 = 0.35355339...
+    #   AdamW multiplier = 0.5 ** 1.0 = 0.5
+    m_muon = sched.multiplier(600)
+    m_adam = sched.adamw_multiplier(600)
+    assert m_muon == pytest.approx(0.5**1.5)
+    assert m_adam == pytest.approx(0.5)
+
+    model = Seq2SeqTransformer(cfg.model, pad_id=0)
+    opt = HybridMuonAdamW(model, cfg.optim, compile_muon=False)
+    sched.step_optimizer(opt, 600)
+
+    lrs = opt.current_lrs()
+    assert lrs["muon"] == pytest.approx(0.0175 * (0.5**1.5))
+    assert lrs["adamw"] == pytest.approx(0.0015 * 0.5)
+    # Coupled Muon WD must track Muon's multiplier, not AdamW's
+    assert opt.muon_opt is not None
+    expected_wd = 0.025 * (0.35 + 0.65 * (0.5**1.5))
+    assert opt.muon_opt.param_groups[0]["weight_decay"] == pytest.approx(expected_wd)
+    assert "adamw_sched=wsd_linear" in _describe_optimizer(cfg)
+
+    # Matched-compute cooldown probe override (`step >= 600` ramps linearly `0.36 -> 0.0` by `1,000`)
+    probe_cfg = cfg.apply_overrides(
+        [
+            "optim.cooldown_start_step=600",
+            "optim.cooldown_start_mult=0.36",
+        ]
+    )
+    probe_sched = LRSchedule(probe_cfg.optim, max_steps=1_000)
+    assert probe_sched.multiplier(600) == pytest.approx(0.36)
+    assert probe_sched.multiplier(800) == pytest.approx(0.18)
+    assert probe_sched.multiplier(1_000) == pytest.approx(0.0)
+    assert "cooldown(600@0.36)" in _describe_optimizer(probe_cfg)
+
+    with pytest.raises(ValueError, match="cooldown_start_step and cooldown_start_mult"):
+        cfg.apply_overrides(["optim.cooldown_start_step=600"])

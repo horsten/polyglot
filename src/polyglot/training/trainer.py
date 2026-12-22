@@ -565,9 +565,17 @@ class Trainer:
             "Parallel Corpus",
             f"train={len(self.artifacts.train):,} pairs | val={len(self.artifacts.val):,} | test={len(self.artifacts.test):,} | direction={self.cfg.data.direction}",
         )
+        sched_desc = self.cfg.optim.scheduler.upper()
+        if self.scheduler.is_decoupled_adamw:
+            sched_desc = f"Muon={sched_desc}, AdamW={self.scheduler.adamw_mode.upper()}"
+        if self.cfg.optim.cooldown_start_step is not None:
+            sched_desc += (
+                f" [cooldown@{self.cfg.optim.cooldown_start_step:,}:"
+                f"m0={self.cfg.optim.cooldown_start_mult:g}]"
+            )
         table.add_row(
             "Schedule & Batching",
-            f"{self.cfg.optim.scheduler.upper()} ({self.start_step} -> {self.cfg.training.max_steps:,} steps) | max_tokens={self.cfg.training.max_tokens_per_batch:,} x accum={self.cfg.training.grad_accum_steps}",
+            f"{sched_desc} ({self.start_step} -> {self.cfg.training.max_steps:,} steps) | max_tokens={self.cfg.training.max_tokens_per_batch:,} x accum={self.cfg.training.grad_accum_steps}",
         )
         self.console.print(table)
 

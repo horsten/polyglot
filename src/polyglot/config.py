@@ -155,7 +155,28 @@ class OptimConfig:
     decay_ratio: float = 0.2
     min_lr_ratio: float = 0.1
 
+    # Optional decoupled AdamW schedule overrides (inherit Muon's primary schedule fields when None)
+    adamw_scheduler: SchedulerType | None = None
+    adamw_wsd_power: float | None = None
+    adamw_decay_ratio: float | None = None
+    adamw_min_lr_ratio: float | None = None
+
+    # Optional matched-compute linear cooldown probe override (for `step >= cooldown_start_step`,
+    # linearly ramps multiplier from `cooldown_start_mult` down to `min_lr_ratio` at `max_steps`)
+    cooldown_start_step: int | None = None
+    cooldown_start_mult: float | None = None
+
     def __post_init__(self) -> None:
+        valid_schedulers = (
+            "wsd",
+            "wsd_linear",
+            "wsd_sqrt",
+            "wsd_quad",
+            "wsd_power",
+            "wsd_hybrid",
+            "cosine",
+            "constant",
+        )
         if isinstance(self.adamw_betas, list):
             self.adamw_betas = (float(self.adamw_betas[0]), float(self.adamw_betas[1]))
         if self.muon_backend not in ("custom", "torch"):
@@ -168,16 +189,7 @@ class OptimConfig:
             raise ValueError(f"Unsupported muon_wd_schedule: {self.muon_wd_schedule!r}")
         if not (0.0 <= self.muon_wd_min_ratio <= 1.0):
             raise ValueError(f"muon_wd_min_ratio must be in [0, 1], got {self.muon_wd_min_ratio}")
-        if self.scheduler not in (
-            "wsd",
-            "wsd_linear",
-            "wsd_sqrt",
-            "wsd_quad",
-            "wsd_power",
-            "wsd_hybrid",
-            "cosine",
-            "constant",
-        ):
+        if self.scheduler not in valid_schedulers:
             raise ValueError(f"Unsupported scheduler: {self.scheduler!r}")
         if self.wsd_power <= 0.0:
             raise ValueError(f"wsd_power must be > 0, got {self.wsd_power}")
@@ -190,6 +202,30 @@ class OptimConfig:
             raise ValueError(
                 f"hybrid_knee_lr_ratio must be in (0, 1 - hybrid_knee_ratio={max_knee_lr:.4f}], "
                 f"got {self.hybrid_knee_lr_ratio}"
+            )
+        if self.adamw_scheduler is not None and self.adamw_scheduler not in valid_schedulers:
+            raise ValueError(f"Unsupported adamw_scheduler: {self.adamw_scheduler!r}")
+        if self.adamw_wsd_power is not None and self.adamw_wsd_power <= 0.0:
+            raise ValueError(f"adamw_wsd_power must be > 0, got {self.adamw_wsd_power}")
+        if self.adamw_decay_ratio is not None and not (0.0 <= self.adamw_decay_ratio <= 1.0):
+            raise ValueError(
+                f"adamw_decay_ratio must be in [0, 1], got {self.adamw_decay_ratio}"
+            )
+        if self.adamw_min_lr_ratio is not None and not (0.0 <= self.adamw_min_lr_ratio <= 1.0):
+            raise ValueError(
+                f"adamw_min_lr_ratio must be in [0, 1], got {self.adamw_min_lr_ratio}"
+            )
+        if (self.cooldown_start_step is None) != (self.cooldown_start_mult is None):
+            raise ValueError(
+                "cooldown_start_step and cooldown_start_mult must either both be set or both be None."
+            )
+        if self.cooldown_start_step is not None and self.cooldown_start_step < 0:
+            raise ValueError(
+                f"cooldown_start_step must be >= 0, got {self.cooldown_start_step}"
+            )
+        if self.cooldown_start_mult is not None and not (0.0 <= self.cooldown_start_mult <= 1.0):
+            raise ValueError(
+                f"cooldown_start_mult must be in [0, 1], got {self.cooldown_start_mult}"
             )
 
 

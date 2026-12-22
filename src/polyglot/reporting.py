@@ -917,6 +917,20 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         )
     elif o.scheduler != "wsd" or o.decay_ratio != 0.2 or o.min_lr_ratio != 0.1:
         parts.append(f"{o.scheduler}(d={o.decay_ratio:g},min={o.min_lr_ratio:g})")
+    if (
+        o.adamw_scheduler is not None
+        or o.adamw_wsd_power is not None
+        or o.adamw_decay_ratio is not None
+        or o.adamw_min_lr_ratio is not None
+    ):
+        am = o.adamw_scheduler or o.scheduler
+        if am == "wsd_power":
+            ap = o.adamw_wsd_power if o.adamw_wsd_power is not None else o.wsd_power
+            parts.append(f"adamw_sched=wsd_power(p={ap:g})")
+        else:
+            parts.append(f"adamw_sched={am}")
+    if o.cooldown_start_step is not None and o.cooldown_start_mult is not None:
+        parts.append(f"cooldown({o.cooldown_start_step}@{o.cooldown_start_mult:g})")
     return ", ".join(parts)
 
 
