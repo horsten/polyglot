@@ -77,34 +77,7 @@ training:
   save_every: 2000
   eval_bleu_samples: 200
   canary_prompts:
-    - to: da
-      text: "I have no choice — unfortunately, we have to leave Copenhagen tonight."
-    - to: da
-      text: "We need to get over to the station before the last train leaves."
-    - to: en
-      text: "Det kan da slet ikke passe, at du aldrig har smagt rødgrød med fløde!"
-    - to: en
-      text: "I morgen tager vi toget til Aarhus, hvis vejret ellers tillader det."
-    - to: en
-      text: "Vi spiste klassisk dansk smørrebrød til frokost nær Det Ægæiske Hav."
-    - to: da
-      text: "Have you ever tasted traditional Danish berry pudding with cream on a summer evening?"
-    - to: da
-      text: "I told you it wouldn't be as easy as it looked!"
-    - to: da
-      text: "You haven't forgotten our appointment tomorrow morning, have you?"
-    - to: da
-      text: "I'm really looking forward to a quiet weekend at home."
-    - to: da
-      text: "Wait a second, let me check if the back door is locked."
-    - to: en
-      text: "Så slipper vi i det mindste for at køre hele vejen tilbage i mørke."
-    - to: en
-      text: "Det gør vel ikke noget, hvis jeg åbner vinduet et øjeblik?"
-    - to: en
-      text: "Der sad to gamle mænd på bænken nede ved havnen og spillede skak."
-    - to: en
-      text: "Det var da trods alt godt, at ingen kom noget til i ulykken."
+    - include: canary_prompts.yaml
 
 inference:
   max_new_tokens: 192

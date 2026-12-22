@@ -1,0 +1,79 @@
+# Shared Canonical Canary & 5-Axis Diagnostic Prompt Suite
+#
+# Single source of truth for per-eval canary translations across Polyglot run configs.
+# Included in run YAML files via:
+#   training:
+#     canary_prompts:
+#       - include: canary_prompts.yaml
+# (Also supports scalar `canary_prompts: canary_prompts.yaml` or mixing `- include: ...`
+# with extra run-specific `{to: da|en, text: "..."}` items.)
+#
+# Together with the 2 OPUS-100 validation[0] samples (`Car #1` & `Car #2`), these 30 prompts
+# form the 32-probe (`16 en->da` + `16 da->en`) 5-Axis Linguistic & Reasoning Benchmark.
+
+canary_prompts:
+  # --- Core Syntax, Cultural/OOV, and Non-Isomorphic Pragmatic Probes (14) ---
+  - to: da
+    text: "I have no choice — unfortunately, we have to leave Copenhagen tonight."
+  - to: da
+    text: "We need to get over to the station before the last train leaves."
+  - to: en
+    text: "Det kan da slet ikke passe, at du aldrig har smagt rødgrød med fløde!"
+  - to: en
+    text: "I morgen tager vi toget til Aarhus, hvis vejret ellers tillader det."
+  - to: en
+    text: "Vi spiste klassisk dansk smørrebrød til frokost nær Det Ægæiske Hav."
+  - to: da
+    text: "Have you ever tasted traditional Danish berry pudding with cream on a summer evening?"
+  - to: da
+    text: "I told you it wouldn't be as easy as it looked!"
+  - to: da
+    text: "You haven't forgotten our appointment tomorrow morning, have you?"
+  - to: da
+    text: "I'm really looking forward to a quiet weekend at home."
+  - to: da
+    text: "Wait a second, let me check if the back door is locked."
+  - to: en
+    text: "Så slipper vi i det mindste for at køre hele vejen tilbage i mørke."
+  - to: en
+    text: "Det gør vel ikke noget, hvis jeg åbner vinduet et øjeblik?"
+  - to: en
+    text: "Der sad to gamle mænd på bænken nede ved havnen og spillede skak."
+  - to: en
+    text: "Det var da trods alt godt, at ingen kom noget til i ulykken."
+
+  # --- Contrastive Linguistic & Compositional Reasoning Probes: en -> da (8) ---
+  - to: da
+    text: "The doctor asked Thomas to take off his shirt so he could listen to his heart."
+  - to: da
+    text: "Although she had never visited the island before, she quickly found the narrow path down to the lighthouse."
+  - to: da
+    text: "Having lived in Aarhus for ten years, she knew every shortcut through the old city center."
+  - to: da
+    text: "We eventually realized that the actual price was almost twice as high as what they had advertised."
+  - to: da
+    text: "She thought her ticket was fine, but the inspector gave her a fine because her phone had no charge left."
+  - to: da
+    text: "Don't just stand outside in the heavy rain — come inside and hang your wet coat in the hall."
+  - to: da
+    text: "The old summer house behind the tall trees is much too cold to live in during the winter."
+  - to: da
+    text: "Nobody could explain what had happened, or who was responsible for leaving the front door open."
+
+  # --- Contrastive Linguistic & Compositional Reasoning Probes: da -> en (8) ---
+  - to: en
+    text: "Mon ikke det snart holder op med at regne, så vi kan spise aftensmad ude på terrassen?"
+  - to: en
+    text: "Hvis tilbuddet ikke længere er aktuelt, kan vi eventuelt finde en anden løsning inden udgangen af måneden."
+  - to: en
+    text: "I bogen opdager politiet hurtigt, at manden kun havde været gift i få uger, før han blev myrdet med gift."
+  - to: en
+    text: "Du havde helt ret — den første ret på menuen var faktisk ret stærk, men den smagte fantastisk."
+  - to: en
+    text: "Priserne i hovedstaden er steget støt gennem de seneste fem år, selvom renten blev hævet for et år siden."
+  - to: en
+    text: "Der tales stadig meget om sagen, men indtil videre er ingen blevet sigtet af politiet."
+  - to: en
+    text: "Alle ved bordet grinede så højt af hendes historie, at hun måtte vente et øjeblik med at fortsætte."
+  - to: en
+    text: "Hvis vi henter pakken på vej hjem fra arbejde, kan vi slå to fluer med ét smæk."

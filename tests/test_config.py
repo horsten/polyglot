@@ -604,3 +604,74 @@ def test_decoupled_adamw_schedule_and_cooldown_probe_override(tmp_path: Path) ->
 
     with pytest.raises(ValueError, match="cooldown_start_step and cooldown_start_mult"):
         cfg.apply_overrides(["optim.cooldown_start_step=600"])
+
+
+def test_shared_canary_prompts_include_and_composition(tmp_path: Path) -> None:
+    from polyglot.config import default_canary_prompts
+
+    repo_root = Path(__file__).resolve().parents[1]
+    shared_file = repo_root / "configs" / "canary_prompts.yaml"
+    assert shared_file.is_file()
+    canonical = default_canary_prompts()
+    assert len(canonical) == 30
+
+    # 1. Every run preset in configs/ loads cleanly and resolves to the shared 30 prompts
+    preset_files = [
+        p for p in sorted((repo_root / "configs").glob("*.yaml")) if p.name != "canary_prompts.yaml"
+    ]
+    assert len(preset_files) >= 17
+    for p in preset_files:
+        loaded = load_config(p)
+        assert loaded.training.canary_prompts == canonical
+
+    # 2. Composable `- include:` + custom inline prompt + deduplication + nested include
+    sub_inc = tmp_path / "extra_probes.yaml"
+    sub_inc.write_text(
+        "canary_prompts:\n"
+        '  - to: da\n    text: "Extra probe from nested file."\n'
+        f'  - to: da\n    text: "{canonical[0]["text"]}"\n',  # duplicate of canonical[0]
+        encoding="utf-8",
+    )
+    run_yaml = tmp_path / "custom_run.yaml"
+    run_yaml.write_text(
+        "training:\n"
+        "  canary_prompts:\n"
+        "    - include: canary_prompts.yaml\n"
+        "    - include: extra_probes.yaml\n"
+        '    - to: en\n      text: "Ekstra dansk sætning kun for dette run."\n',
+        encoding="utf-8",
+    )
+    custom_cfg = load_config(run_yaml)
+    assert len(custom_cfg.training.canary_prompts) == 32
+    assert custom_cfg.training.canary_prompts[:30] == canonical
+    assert custom_cfg.training.canary_prompts[30] == {
+        "to": "da",
+        "text": "Extra probe from nested file.",
+    }
+    assert custom_cfg.training.canary_prompts[31] == {
+        "to": "en",
+        "text": "Ekstra dansk sætning kun for dette run.",
+    }
+
+    # 3. Scalar `canary_prompts: <path>` in YAML and via CLI `--set`
+    scalar_yaml = tmp_path / "scalar_run.yaml"
+    scalar_yaml.write_text(
+        "training:\n  canary_prompts: extra_probes.yaml\n",
+        encoding="utf-8",
+    )
+    scalar_cfg = load_config(scalar_yaml)
+    assert len(scalar_cfg.training.canary_prompts) == 2
+
+    cli_cfg = load_config(overrides=[f"training.canary_prompts={sub_inc}"])
+    assert len(cli_cfg.training.canary_prompts) == 2
+
+    # 4. Circular include detection & missing file handling
+    cyc_a = tmp_path / "cyc_a.yaml"
+    cyc_b = tmp_path / "cyc_b.yaml"
+    cyc_a.write_text("canary_prompts:\n  - include: cyc_b.yaml\n", encoding="utf-8")
+    cyc_b.write_text("canary_prompts:\n  - include: cyc_a.yaml\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Circular canary_prompts include"):
+        load_config(overrides=[f"training.canary_prompts={cyc_a}"])
+
+    with pytest.raises(FileNotFoundError, match="not found"):
+        load_config(overrides=["training.canary_prompts=nonexistent_prompts_file.yaml"])

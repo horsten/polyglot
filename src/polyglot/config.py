@@ -229,8 +229,132 @@ class OptimConfig:
             )
 
 
-def default_canary_prompts() -> list[dict[str, str]]:
-    """Curated 30-prompt diagnostic suite (+ 2 OPUS val[0] samples = 32 total 5-axis probes)."""
+_REPO_CONFIGS_DIR = Path(__file__).resolve().parents[2] / "configs"
+_DEFAULT_CANARY_PROMPTS_FILE = _REPO_CONFIGS_DIR / "canary_prompts.yaml"
+
+
+def _resolve_include_path(raw_path: str | Path, base_dir: Path | None) -> Path:
+    """Locate a canary-prompts YAML file relative to `base_dir`, CWD, or `configs/`."""
+    p = Path(raw_path)
+    candidates: list[Path] = []
+    if p.is_absolute():
+        candidates.append(p)
+    else:
+        if base_dir is not None:
+            candidates.append(base_dir / p)
+        candidates.append(p)
+        candidates.append(_REPO_CONFIGS_DIR / p)
+
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+
+    searched = ", ".join(str(c) for c in candidates)
+    raise FileNotFoundError(
+        f"Canary prompts include file {str(raw_path)!r} not found (searched: {searched})."
+    )
+
+
+def resolve_canary_prompts(
+    raw: Any,
+    *,
+    base_dir: Path | None = None,
+    _seen: frozenset[Path] = frozenset(),
+) -> list[dict[str, str]]:
+    """Expand inline `{to, text}` items, scalar file paths, and `- include: <file>` entries.
+
+    Supports:
+      - `canary_prompts: canary_prompts.yaml` (scalar YAML path)
+      - `canary_prompts: [{include: canary_prompts.yaml}, {to: da, text: "..."}]` (composable list)
+      - Included YAML files formatted as a bare list `[...]`, `{canary_prompts: [...]}`,
+        or `{training: {canary_prompts: [...]}}`.
+    """
+    if raw is None:
+        return []
+
+    def _load_from_file(inc_target: str | Path) -> list[dict[str, str]]:
+        inc_path = _resolve_include_path(inc_target, base_dir)
+        if inc_path in _seen:
+            chain = " -> ".join(str(x) for x in (*_seen, inc_path))
+            raise ValueError(f"Circular canary_prompts include detected: {chain}")
+        loaded = yaml.safe_load(inc_path.read_text(encoding="utf-8"))
+        if loaded is None:
+            return []
+        if isinstance(loaded, dict):
+            if "canary_prompts" in loaded:
+                payload = loaded["canary_prompts"]
+            elif isinstance(loaded.get("training"), dict) and "canary_prompts" in loaded["training"]:
+                payload = loaded["training"]["canary_prompts"]
+            else:
+                raise ValueError(
+                    f"Included canary prompts file {inc_path} must be a YAML list or contain a "
+                    f"'canary_prompts' key; got keys {sorted(loaded.keys())!r}."
+                )
+        elif isinstance(loaded, list):
+            payload = loaded
+        else:
+            raise ValueError(
+                f"Included canary prompts file {inc_path} must contain a list or mapping, "
+                f"got {type(loaded).__name__}."
+            )
+        return resolve_canary_prompts(
+            payload,
+            base_dir=inc_path.parent,
+            _seen=_seen | {inc_path},
+        )
+
+    expanded: list[dict[str, str]] = []
+    if isinstance(raw, (str, Path)):
+        expanded.extend(_load_from_file(raw))
+    elif isinstance(raw, list):
+        for idx, item in enumerate(raw):
+            if isinstance(item, (str, Path)):
+                expanded.extend(_load_from_file(item))
+            elif isinstance(item, dict) and "include" in item:
+                extra_keys = set(item.keys()) - {"include"}
+                if extra_keys:
+                    raise ValueError(
+                        f"canary_prompts[{idx}] cannot mix 'include' with extra keys {sorted(extra_keys)!r}."
+                    )
+                inc_val = item["include"]
+                if not isinstance(inc_val, (str, Path)) or not str(inc_val).strip():
+                    raise ValueError(
+                        f"canary_prompts[{idx}]['include'] must be a non-empty file path, got {inc_val!r}."
+                    )
+                expanded.extend(_load_from_file(inc_val))
+            elif isinstance(item, dict) and "to" in item and "text" in item:
+                to_lang = str(item["to"]).strip()
+                text_val = str(item["text"]).strip()
+                if to_lang not in ("da", "en"):
+                    raise ValueError(
+                        f"canary_prompts[{idx}]['to'] must be 'da' or 'en', got {to_lang!r}."
+                    )
+                if not text_val:
+                    raise ValueError(f"canary_prompts[{idx}]['text'] must be non-empty.")
+                expanded.append({"to": to_lang, "text": text_val})
+            else:
+                raise ValueError(
+                    f"Invalid canary_prompts[{idx}]={item!r}: expected {{'to': 'da'|'en', 'text': '...'}} "
+                    f"or {{'include': '<path>.yaml'}}."
+                )
+    else:
+        raise ValueError(
+            f"canary_prompts must be a list or YAML file path, got {type(raw).__name__}."
+        )
+
+    # Deduplicate exact (to, text) pairs while preserving order
+    deduped: list[dict[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for entry in expanded:
+        key = (entry["to"], entry["text"])
+        if key not in seen_pairs:
+            seen_pairs.add(key)
+            deduped.append(entry)
+    return deduped
+
+
+def _builtin_canary_prompts() -> list[dict[str, str]]:
+    """Fallback 30-prompt suite when running from an installed package outside the repo."""
     return [
         # --- Original 14 curated probes (+ 2 OPUS val[0] samples = 16 legacy probes) ---
         {
@@ -358,6 +482,13 @@ def default_canary_prompts() -> list[dict[str, str]]:
     ]
 
 
+def default_canary_prompts() -> list[dict[str, str]]:
+    """Load the canonical 30-prompt suite from `configs/canary_prompts.yaml` (or built-in fallback)."""
+    if _DEFAULT_CANARY_PROMPTS_FILE.is_file():
+        return resolve_canary_prompts(_DEFAULT_CANARY_PROMPTS_FILE)
+    return _builtin_canary_prompts()
+
+
 @dataclass
 class TrainingConfig:
     """Training loop, hardware precision, and checkpoint/evaluation schedule."""
@@ -383,6 +514,7 @@ class TrainingConfig:
     def __post_init__(self) -> None:
         if self.precision not in ("bf16", "fp16", "fp32"):
             raise ValueError(f"Unsupported precision: {self.precision!r}")
+        self.canary_prompts = resolve_canary_prompts(self.canary_prompts)
 
 
 @dataclass
@@ -424,22 +556,34 @@ class PolyglotConfig:
         target.write_text(self.to_yaml(), encoding="utf-8")
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> PolyglotConfig:
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+        *,
+        base_dir: Path | None = None,
+    ) -> PolyglotConfig:
         """Instantiate and validate `PolyglotConfig` from a dictionary."""
+        training_raw = dict(data.get("training", {}))
+        if "canary_prompts" in training_raw:
+            training_raw["canary_prompts"] = resolve_canary_prompts(
+                training_raw["canary_prompts"],
+                base_dir=base_dir,
+            )
         return cls(
             model=ModelConfig(**data.get("model", {})),
             data=DataConfig(**data.get("data", {})),
             optim=OptimConfig(**data.get("optim", {})),
-            training=TrainingConfig(**data.get("training", {})),
+            training=TrainingConfig(**training_raw),
             inference=InferenceConfig(**data.get("inference", {})),
         )
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> PolyglotConfig:
-        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        yaml_path = Path(path)
+        raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
         if not isinstance(raw, dict):
             raise ValueError(f"Expected mapping at root of {path}, got {type(raw).__name__}.")
-        return cls.from_dict(raw)
+        return cls.from_dict(raw, base_dir=yaml_path.resolve().parent)
 
     def apply_overrides(self, overrides: list[str]) -> PolyglotConfig:
         """Apply CLI dot-notation overrides like `model.d_model=768` or `training.compile=false`."""
