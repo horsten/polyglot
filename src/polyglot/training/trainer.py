@@ -303,7 +303,7 @@ class Trainer:
             f"[green]✓ Compiled dynamic GPU kernels in {time.perf_counter() - t0:.1f}s (zero mid-run recompiles).[/green]"
         )
 
-    def _build_dataloader(self, split: str, shuffle: bool, epoch: int = 0) -> DataLoader[Seq2SeqBatch]:
+    def _build_epoch_batches(self, split: str, shuffle: bool, epoch: int = 0) -> tuple[BidirectionalSeq2SeqDataset, list[list[int]]]:
         is_train = split == "train"
         corpus = self.artifacts.train if is_train else self.artifacts.val
         ds = BidirectionalSeq2SeqDataset(corpus, direction=self.cfg.data.direction)
@@ -317,8 +317,15 @@ class Trainer:
             seed=self.cfg.training.seed,
         )
         sampler.set_epoch(epoch)
-        batches = sampler.build_batches()
+        return ds, sampler.build_batches()
 
+    def _wrap_prebatched_loader(
+        self,
+        ds: BidirectionalSeq2SeqDataset,
+        batches: list[list[int]],
+        *,
+        is_train: bool,
+    ) -> DataLoader[Seq2SeqBatch]:
         prebatched = PreBatchedSeq2SeqDataset(
             ds,
             batches,
@@ -336,7 +343,30 @@ class Trainer:
             persistent_workers=False,
         )
 
+    def _build_dataloader(self, split: str, shuffle: bool, epoch: int = 0) -> DataLoader[Seq2SeqBatch]:
+        is_train = split == "train"
+        ds, batches = self._build_epoch_batches(split, shuffle=shuffle, epoch=epoch)
+        return self._wrap_prebatched_loader(ds, batches, is_train=is_train)
+
     def _infinite_train_batches(self) -> Iterator[Seq2SeqBatch]:
+        # Deterministically fast-forward past microbatches already consumed before `start_step`
+        # so mid-epoch `--resume` continues on the exact unseen remainder of the current epoch.
+        consumed = self.start_step * max(1, self.cfg.training.grad_accum_steps)
+        if consumed > 0:
+            ep = 0
+            while True:
+                ds, batches = self._build_epoch_batches("train", shuffle=True, epoch=ep)
+                n_ep = max(1, len(batches))
+                if consumed >= n_ep:
+                    consumed -= n_ep
+                    ep += 1
+                    continue
+                self.epoch = ep
+                if consumed > 0:
+                    yield from self._wrap_prebatched_loader(ds, batches[consumed:], is_train=True)
+                    self.epoch = ep + 1
+                break
+
         while True:
             loader = self._build_dataloader("train", shuffle=True, epoch=self.epoch)
             yield from loader

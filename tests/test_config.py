@@ -144,3 +144,78 @@ def test_benchmark_canary_suite_and_five_axis_scoring() -> None:
     for ax in CAPABILITY_AXES:
         assert scores[ax] == pytest.approx(100.0)
     assert all(v == 1.0 for v in credits.values())
+
+
+def test_trainer_mid_epoch_resume_fast_forwards_batches_and_updates_canaries(tmp_path: Path) -> None:
+    import json
+    import torch
+    from polyglot.training.trainer import Trainer
+
+    corpus_file = tmp_path / "corpus.jsonl"
+    with corpus_file.open("w", encoding="utf-8") as handle:
+        for i in range(24):
+            handle.write(
+                json.dumps({"da": f"Dansk sætning nummer {i}.", "en": f"English sentence number {i}."})
+                + "\n"
+            )
+
+    def _make_cfg(max_steps: int, canaries: list[dict[str, str]]) -> PolyglotConfig:
+        cfg = load_config(
+            overrides=[
+                f"data.dataset_name={corpus_file}",
+                f"data.data_dir={tmp_path / 'data'}",
+                "data.deduplicate=false",
+                "data.min_token_frequency=1",
+                "data.num_workers=0",
+                "model.vocab_size=320",
+                "model.d_model=64",
+                "model.n_heads=4",
+                "model.n_encoder_layers=1",
+                "model.n_decoder_layers=1",
+                "model.d_ff=128",
+                "model.max_seq_len=32",
+                "training.device=cpu",
+                "training.compile=false",
+                f"training.output_dir={tmp_path / 'ckpt_split'}",
+                "training.batch_size=4",
+                f"training.max_steps={max_steps}",
+                "training.eval_every=2",
+                "training.save_every=2",
+                "training.eval_bleu_samples=2",
+                "optim.warmup_steps=1",
+            ]
+        )
+        cfg.training.canary_prompts = canaries
+        return cfg
+
+    # Reference uninterrupted 4-step batch sequence
+    ref_cfg = _make_cfg(4, [{"to": "da", "text": "Hello world"}])
+    ref_cfg.training.output_dir = str(tmp_path / "ckpt_uninterrupted")
+    t_full = Trainer(ref_cfg)
+    it_full = t_full._infinite_train_batches()
+    full_batches = [next(it_full).src_ids.clone() for _ in range(5)]
+
+    # Leg 1: Train 2 steps (mid-epoch, since 20 train pairs * 2 dirs / batch_size 4 = 10 batches/ep)
+    cfg1 = _make_cfg(2, [{"to": "da", "text": "Hello world"}])
+    t1 = Trainer(cfg1)
+    t1.train()
+    latest_pt = tmp_path / "ckpt_split" / "latest.pt"
+    assert latest_pt.exists()
+
+    # Leg 2: Resume from step 2 -> 4 with EXPANDED canary_prompts
+    cfg2 = _make_cfg(
+        4,
+        [
+            {"to": "da", "text": "Hello world"},
+            {"to": "en", "text": "Dansk sætning nummer 1."},
+        ],
+    )
+    t2 = Trainer(cfg2, resume_from=latest_pt)
+    assert t2.start_step == 2
+    it_resumed = t2._infinite_train_batches()
+    resumed_batches = [next(it_resumed).src_ids.clone() for _ in range(3)]
+    for b_expected, b_actual in zip(full_batches[2:5], resumed_batches, strict=True):
+        assert torch.equal(b_expected, b_actual)
+
+    res_metrics = t2.train()
+    assert len(res_metrics["canaries"]) == 2
