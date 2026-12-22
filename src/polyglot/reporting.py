@@ -1763,6 +1763,39 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       align-items: center;
       gap: 10px;
     }
+    .chart-svg {
+      width: 100%;
+      height: auto;
+      display: block;
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    .chart-svg.is-panning {
+      cursor: grabbing;
+    }
+    .chart-head-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .chart-head-row h2 {
+      margin: 0;
+    }
+    .chart-gesture-hint {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .zoom-reset-btn.is-zoomed {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--info-bg);
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -1830,32 +1863,55 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
       <div class="cards-grid" id="run-cards" style="display:none;"></div>
 
-      <div class="toolbar" style="margin-bottom: 10px; padding: 9px 14px;">
+      <div class="toolbar" style="margin-bottom: 10px; padding: 9px 14px; gap: 8px 14px;">
         <div class="btn-group" id="xaxis-group">
           <span class="sub" style="font-weight:600;margin-right:2px;">X-Axis:</span>
           <button type="button" data-xaxis="step" class="active">Steps (+ Epoch tags)</button>
           <button type="button" data-xaxis="epoch">Epochs (Linear)</button>
           <button type="button" data-xaxis="log_epoch">Epochs (Log₁₀)</button>
         </div>
+        <div class="btn-group" id="xwin-group">
+          <span class="sub" style="font-weight:600;margin-right:2px;">X-Window:</span>
+          <button type="button" data-xwin="full" class="active">Full</button>
+          <button type="button" data-xwin="15k" title="Zoom into early steps (1k–15k) with auto-fitted Y">Early ≤ 15k</button>
+          <button type="button" data-xwin="3k_25k" title="Zoom into steps 3k–25k (skips initial step-1k spike to magnify early run separation)">3k–25k</button>
+          <button type="button" data-xwin="40k" title="Zoom into steps 1k–40k">≤ 40k</button>
+          <button type="button" data-xwin="live" title="Match X-axis to the furthest currently running job (or ≤ 60k)">Live Tip</button>
+        </div>
+        <div class="btn-group" id="loss-mode-group">
+          <span class="sub" style="font-weight:600;margin-right:2px;">Curve:</span>
+          <button type="button" data-lmode="raw" class="active">Raw NLL</button>
+          <button type="button" data-lmode="delta" title="Plot Δ Val NLL relative to ★ anchor (flattens global slope to magnify fine differences)">Δ vs ★</button>
+        </div>
         <div class="btn-group" id="yzoom-group">
-          <span class="sub" style="font-weight:600;margin-right:2px;">NLL Zoom:</span>
+          <span class="sub" style="font-weight:600;margin-right:2px;">NLL Cap:</span>
           <button type="button" data-yzoom="full" class="active">Full Range</button>
           <button type="button" data-yzoom="mid">Mid (≤ 2.25)</button>
           <button type="button" data-yzoom="endgame">Endgame (≤ 1.75)</button>
         </div>
+        <div class="btn-group" style="margin-left:auto;">
+          <button type="button" id="wheel-zoom-btn" class="mini-btn active" title="Toggle mouse-wheel zoom directly on charts">🖱 Wheel Zoom</button>
+          <button type="button" id="reset-zoom-btn" class="mini-btn zoom-reset-btn" title="Reset X and Y chart zoom (or double-click any chart)">↺ Reset Zoom</button>
+        </div>
       </div>
 
       <div class="hover-inspector mono" id="chart-hover-bar">
-        <span class="sub">Hover any data point on the NLL or SacreBLEU chart to inspect exact step, fractional epoch, and Δ vs ★ anchor across runs.</span>
+        <span class="sub">Drag on either chart to box/range-zoom &middot; Wheel to zoom around cursor &middot; Shift+Drag to pan &middot; Double-click to reset.</span>
       </div>
 
       <div class="charts-grid">
         <div class="card">
-          <h2 id="loss-chart-title">Validation NLL Loss vs. Step (lower is better)</h2>
+          <div class="chart-head-row">
+            <h2 id="loss-chart-title">Validation NLL Loss vs. Step (lower is better)</h2>
+            <span class="chart-gesture-hint mono" id="loss-zoom-badge">Drag / Wheel to zoom</span>
+          </div>
           <div id="loss-chart"></div>
         </div>
         <div class="card">
-          <h2 id="bleu-chart-title">Validation SacreBLEU vs. Step (solid: da→en, dashed: en→da)</h2>
+          <div class="chart-head-row">
+            <h2 id="bleu-chart-title">Validation SacreBLEU vs. Step (solid: da→en, dashed: en→da)</h2>
+            <span class="chart-gesture-hint mono" id="bleu-zoom-badge">Synced X-zoom</span>
+          </div>
           <div id="bleu-chart"></div>
         </div>
       </div>
@@ -1948,6 +2004,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       module: "overview",
       xAxis: "step",
       yZoom: "full",
+      lossMode: "raw",
+      wheelZoom: true,
+      xWinPreset: "full",
+      zoomX: null,
+      zoomYLoss: null,
+      zoomYBleu: null,
       stepFilter: "changes",
       catFilter: "all",
       dirFilter: "all",
@@ -1966,6 +2028,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       snapshotIdx: Math.max(0, (DATA.sharedSteps.length || DATA.allSteps.length) - 1),
     };
 
+    function validRangePair(v) {
+      return Array.isArray(v) && v.length === 2 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && v[1] > v[0];
+    }
+
     function loadPersistedState() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
@@ -1981,6 +2047,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         }
         if (["step", "epoch", "log_epoch"].includes(saved.xAxis)) state.xAxis = saved.xAxis;
         if (["full", "mid", "endgame"].includes(saved.yZoom)) state.yZoom = saved.yZoom;
+        if (["raw", "delta"].includes(saved.lossMode)) state.lossMode = saved.lossMode;
+        if (typeof saved.wheelZoom === "boolean") state.wheelZoom = saved.wheelZoom;
+        if (["full", "15k", "3k_25k", "40k", "live", "custom"].includes(saved.xWinPreset)) state.xWinPreset = saved.xWinPreset;
+        if (validRangePair(saved.zoomX)) state.zoomX = saved.zoomX;
+        if (validRangePair(saved.zoomYLoss)) state.zoomYLoss = saved.zoomYLoss;
+        if (validRangePair(saved.zoomYBleu)) state.zoomYBleu = saved.zoomYBleu;
         if (["changes", "all", "shared", "5k", "10k"].includes(saved.stepFilter)) state.stepFilter = saved.stepFilter;
         if (["all", "pragmatics", "cultural", "syntax"].includes(saved.catFilter)) state.catFilter = saved.catFilter;
         if (["all", "en->da", "da->en"].includes(saved.dirFilter)) state.dirFilter = saved.dirFilter;
@@ -2026,6 +2098,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           module: state.module,
           xAxis: state.xAxis,
           yZoom: state.yZoom,
+          lossMode: state.lossMode,
+          wheelZoom: state.wheelZoom,
+          xWinPreset: state.xWinPreset,
+          zoomX: state.zoomX,
+          zoomYLoss: state.zoomYLoss,
+          zoomYBleu: state.zoomYBleu,
           stepFilter: state.stepFilter,
           catFilter: state.catFilter,
           dirFilter: state.dirFilter,
@@ -2456,6 +2534,99 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       });
     }
 
+    const chartControllers = {};
+
+    function formatXCoord(xv) {
+      if (state.xAxis === "epoch") return `${xv < 2 ? xv.toFixed(2) : xv.toFixed(1)} ep`;
+      if (state.xAxis === "log_epoch") {
+        const ep = Math.pow(10, xv);
+        return `${ep < 2 ? ep.toFixed(2) : ep.toFixed(1)} ep`;
+      }
+      return xv >= 1000 ? `${(xv / 1000).toFixed(xv % 1000 === 0 ? 0 : 1)}k` : `${Math.round(xv)}`;
+    }
+
+    function isChartZoomed() {
+      return Boolean(state.zoomX || state.zoomYLoss || state.zoomYBleu);
+    }
+
+    function resetChartZoom() {
+      state.zoomX = null;
+      state.zoomYLoss = null;
+      state.zoomYBleu = null;
+      state.xWinPreset = "full";
+      savePersistedState();
+      syncControlButtonsFromState();
+      renderCharts();
+    }
+
+    function applyXWinPreset(preset) {
+      state.zoomYLoss = null;
+      state.zoomYBleu = null;
+      if (preset === "full") {
+        state.zoomX = null;
+        state.xWinPreset = "full";
+      } else if (preset === "15k") {
+        state.xAxis = "step";
+        state.zoomX = [1000, 15000];
+        state.xWinPreset = "15k";
+      } else if (preset === "3k_25k") {
+        state.xAxis = "step";
+        state.zoomX = [3000, 25000];
+        state.xWinPreset = "3k_25k";
+      } else if (preset === "40k") {
+        state.xAxis = "step";
+        state.zoomX = [1000, 40000];
+        state.xWinPreset = "40k";
+      } else if (preset === "live") {
+        const liveRuns = DATA.runs.filter(r => r.isActive && Object.keys(r.evals).length > 0);
+        if (liveRuns.length > 0) {
+          const xs = liveRuns.flatMap(r => Object.values(r.evals).map(e => pointX(e)));
+          const minLive = state.xAxis === "step" ? 1000 : Math.min(...xs);
+          const maxLive = Math.max(...xs);
+          const pad = state.xAxis === "step" ? 1000 : Math.max(0.03, (maxLive - minLive) * 0.04);
+          state.zoomX = [minLive, maxLive + pad];
+        } else {
+          state.xAxis = "step";
+          state.zoomX = [1000, 60000];
+        }
+        state.xWinPreset = "live";
+      }
+      savePersistedState();
+      syncControlButtonsFromState();
+      renderCharts();
+    }
+
+    function updateZoomBadges() {
+      const zoomed = isChartZoomed();
+      const resetBtn = document.getElementById("reset-zoom-btn");
+      if (resetBtn) {
+        resetBtn.classList.toggle("is-zoomed", zoomed);
+        resetBtn.textContent = state.zoomX
+          ? `↺ Reset Zoom (${formatXCoord(state.zoomX[0])}–${formatXCoord(state.zoomX[1])})`
+          : (zoomed ? "↺ Reset Y-Zoom" : "↺ Reset Zoom");
+      }
+      const lossBadge = document.getElementById("loss-zoom-badge");
+      if (lossBadge) {
+        if (state.zoomYLoss) {
+          lossBadge.textContent = `2D Box Zoom (Y: ${state.zoomYLoss[0].toFixed(3)}..${state.zoomYLoss[1].toFixed(3)}) · dblclick reset`;
+        } else if (state.zoomX) {
+          lossBadge.textContent = `X: ${formatXCoord(state.zoomX[0])}..${formatXCoord(state.zoomX[1])} (Auto-Fit Y) · Shift+Drag pan`;
+        } else {
+          lossBadge.textContent = "Drag box/span or Wheel to zoom";
+        }
+      }
+      const bleuBadge = document.getElementById("bleu-zoom-badge");
+      if (bleuBadge) {
+        if (state.zoomYBleu) {
+          bleuBadge.textContent = `2D Box Zoom (Y: ${state.zoomYBleu[0].toFixed(1)}..${state.zoomYBleu[1].toFixed(1)}) · dblclick reset`;
+        } else if (state.zoomX) {
+          bleuBadge.textContent = `Synced X: ${formatXCoord(state.zoomX[0])}..${formatXCoord(state.zoomX[1])} (Auto-Fit Y)`;
+        } else {
+          bleuBadge.textContent = "Synced X-zoom";
+        }
+      }
+    }
+
     function updateHoverInspector(step) {
       const bar = document.getElementById("chart-hover-bar");
       const activeRuns = visibleRuns();
@@ -2463,79 +2634,199 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       const anchorEv = anchor && anchor.evals ? anchor.evals[String(step)] : null;
       const anchorLoss = anchorEv ? anchorEv.valLoss : null;
 
-      const items = activeRuns.map(r => {
+      const entries = activeRuns.map(r => {
         const ev = r.evals[String(step)];
         if (!ev) return null;
+        return { r, ev };
+      }).filter(Boolean);
+
+      if (!entries.length) return;
+      entries.sort((a, b) => a.ev.valLoss - b.ev.valLoss);
+
+      const items = entries.map(({ r, ev }, idx) => {
         let dTag = "";
         if (anchor && r.name !== anchor.name && anchorLoss != null) {
           const diff = ev.valLoss - anchorLoss;
           const cls = diff < -0.0005 ? "delta-good" : (diff > 0.0005 ? "delta-bad" : "sub");
-          dTag = ` <span class="${cls}">(${diff >= 0 ? "+" : ""}${diff.toFixed(3)})</span>`;
+          dTag = ` <span class="${cls}">(${diff >= 0 ? "+" : ""}${diff.toFixed(4)})</span>`;
+        } else if (anchor && r.name === anchor.name) {
+          dTag = ` <span class="sub">(★)</span>`;
         }
-        const bStr = (ev.daEnBleu != null && ev.enDaBleu != null) ? ` BLEU=${ev.daEnBleu.toFixed(1)}/${ev.enDaBleu.toFixed(1)}` : "";
-        return `<span><span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span><strong>${esc(r.name)}</strong>: ${ev.valLoss.toFixed(4)}${dTag}${bStr}</span>`;
-      }).filter(Boolean);
+        const bStr = (ev.daEnBleu != null && ev.enDaBleu != null) ? ` B=${ev.daEnBleu.toFixed(1)}/${ev.enDaBleu.toFixed(1)}` : "";
+        const rankStr = entries.length > 1 ? `<span class="sub">#${idx + 1}</span> ` : "";
+        return `<span>${rankStr}<span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span><strong>${esc(r.name)}</strong>: ${ev.valLoss.toFixed(4)}${dTag}${bStr}</span>`;
+      });
 
-      if (!items.length) return;
       bar.innerHTML = `<span style="color:var(--accent);font-weight:700;">@ Step ${Number(step).toLocaleString()}:</span> ` + items.join(" &middot; ");
+    }
+
+    function updateHoverInspectorAtEpochX(targetX, maxTolX) {
+      const bar = document.getElementById("chart-hover-bar");
+      const activeRuns = visibleRuns();
+      const entries = [];
+      activeRuns.forEach(r => {
+        let bestEv = null;
+        let bestDist = Infinity;
+        Object.values(r.evals).forEach(ev => {
+          if (ev.epoch == null) return;
+          const d = Math.abs(pointX(ev) - targetX);
+          if (d < bestDist) {
+            bestDist = d;
+            bestEv = ev;
+          }
+        });
+        if (bestEv && bestDist <= maxTolX) {
+          entries.push({ r, ev: bestEv });
+        }
+      });
+      if (!entries.length) return;
+      entries.sort((a, b) => a.ev.valLoss - b.ev.valLoss);
+      const epDisp = state.xAxis === "log_epoch" ? Math.pow(10, targetX) : targetX;
+      const items = entries.map(({ r, ev }, idx) => {
+        const rankStr = entries.length > 1 ? `<span class="sub">#${idx + 1}</span> ` : "";
+        return `<span>${rankStr}<span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span><strong>${esc(r.name)}</strong>: ${ev.valLoss.toFixed(4)} <span class="sub">(@${(ev.step / 1000).toFixed(0)}k)</span></span>`;
+      });
+      bar.innerHTML = `<span style="color:var(--accent);font-weight:700;">@ ~${fmtEpoch(epDisp)} ep:</span> ` + items.join(" &middot; ");
+    }
+
+    function syncChartsCrosshair(hoverX, spanX) {
+      const mode = state.xAxis || "step";
+      if (mode === "step") {
+        let bestStep = null;
+        let bestDist = Infinity;
+        visibleRuns().forEach(r => {
+          Object.keys(r.evals).forEach(sk => {
+            const s = Number(sk);
+            const d = Math.abs(s - hoverX);
+            if (d < bestDist) {
+              bestDist = d;
+              bestStep = s;
+            }
+          });
+        });
+        if (bestStep == null) return;
+        Object.values(chartControllers).forEach(ctrl => ctrl.showCrosshair(bestStep, bestStep));
+        updateHoverInspector(bestStep);
+      } else {
+        const tol = Math.max(0.02, spanX * 0.1);
+        Object.values(chartControllers).forEach(ctrl => ctrl.showCrosshair(hoverX, null, tol));
+        updateHoverInspectorAtEpochX(hoverX, tol);
+      }
+    }
+
+    function hideChartsCrosshair() {
+      Object.values(chartControllers).forEach(ctrl => ctrl.hideCrosshair());
     }
 
     function renderLineChart(containerId, seriesList, yLabelFmt, opts = {}) {
       const container = document.getElementById(containerId);
       const ptsAll = seriesList.flatMap(s => s.points);
       if (!ptsAll.length) {
+        delete chartControllers[containerId];
         container.innerHTML = `<div class="sub">No evaluation points logged yet.</div>`;
         return;
       }
       const mode = state.xAxis || "step";
       const showEndEpoch = Boolean(opts.showEndEpoch);
-      const W = 620, H = 244, padL = 46, padR = showEndEpoch ? 58 : 20, padT = 14, padB = 34;
-      let minX = Math.min(...ptsAll.map(p => p.x));
-      let maxX = Math.max(...ptsAll.map(p => p.x));
-      if (maxX <= minX) maxX = minX + (mode === "step" ? 1000 : 0.5);
-      let minY = Math.min(...ptsAll.map(p => p.y));
-      let maxY = Math.max(...ptsAll.map(p => p.y));
+      const W = 620, H = 276, padL = 50, padR = showEndEpoch ? 58 : 20, padT = 14, padB = 34;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
 
-      if (opts.yCap && maxY > opts.yCap) {
-        maxY = Math.max(minY + 0.08, opts.yCap);
+      const dataMinX = Math.min(...ptsAll.map(p => p.x));
+      const dataMaxX = Math.max(...ptsAll.map(p => p.x));
+      let minX = state.zoomX ? state.zoomX[0] : dataMinX;
+      let maxX = state.zoomX ? state.zoomX[1] : dataMaxX;
+      if (maxX <= minX) maxX = minX + (mode === "step" ? 1000 : 0.25);
+
+      const activeZoomY = opts.getZoomY ? opts.getZoomY() : null;
+      let minY, maxY;
+      if (activeZoomY) {
+        minY = activeZoomY[0];
+        maxY = activeZoomY[1];
+      } else {
+        const visY = [];
+        seriesList.forEach(s => {
+          const pts = s.points;
+          for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            if (p.x >= minX - 1e-9 && p.x <= maxX + 1e-9) {
+              visY.push(p.y);
+            }
+            if (i > 0) {
+              const p0 = pts[i - 1];
+              if (p0.x < minX && p.x > minX) {
+                visY.push(p0.y + ((minX - p0.x) / (p.x - p0.x)) * (p.y - p0.y));
+              }
+              if (p0.x < maxX && p.x > maxX) {
+                visY.push(p0.y + ((maxX - p0.x) / (p.x - p0.x)) * (p.y - p0.y));
+              }
+            }
+          }
+        });
+        const yPool = visY.length ? visY : ptsAll.map(p => p.y);
+        minY = Math.min(...yPool);
+        maxY = Math.max(...yPool);
+        if (opts.yCap != null && maxY > opts.yCap) {
+          maxY = Math.max(minY + 0.04, opts.yCap);
+        }
+        const minSpan = opts.minSpanY || 0.015;
+        const spanY = Math.max(minSpan, maxY - minY);
+        minY -= spanY * 0.07;
+        maxY += spanY * 0.06;
       }
-      const spanY = Math.max(0.05, maxY - minY);
-      minY -= spanY * 0.08;
-      maxY += spanY * 0.06;
+      if (maxY <= minY) maxY = minY + 0.02;
 
-      const sx = x => padL + ((x - minX) / (maxX - minX)) * (W - padL - padR);
-      const sy = y => padT + (1 - (y - minY) / (maxY - minY)) * (H - padT - padB);
+      const spanX = maxX - minX;
+      const spanY = maxY - minY;
+      const sx = x => padL + ((x - minX) / spanX) * plotW;
+      const sy = y => padT + (1 - (y - minY) / spanY) * plotH;
       const clipId = `clip-${containerId}`;
 
       let grid = "";
       for (let i = 0; i <= 4; i++) {
-        const yv = minY + (i / 4) * (maxY - minY);
+        const yv = minY + (i / 4) * spanY;
         const py = sy(yv).toFixed(1);
         grid += `<line x1="${padL}" y1="${py}" x2="${W - padR}" y2="${py}" stroke="var(--border)" stroke-dasharray="3,3" stroke-width="1"/>`;
-        grid += `<text x="${padL - 6}" y="${Number(py) + 4}" text-anchor="end" fill="var(--muted)" font-size="11">${yLabelFmt(yv)}</text>`;
+        grid += `<text x="${padL - 6}" y="${Number(py) + 4}" text-anchor="end" fill="var(--muted)" font-size="11">${yLabelFmt(yv, spanY)}</text>`;
+      }
+
+      if (opts.zeroLine && minY < 0 && maxY > 0) {
+        const py0 = sy(0).toFixed(1);
+        grid += `<line x1="${padL}" y1="${py0}" x2="${W - padR}" y2="${py0}" stroke="#facc15" stroke-dasharray="5,3" stroke-opacity="0.7" stroke-width="1.3"/>`;
       }
 
       if (mode === "log_epoch") {
-        const candidates = [0.02, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 40];
+        const candidates = [0.015, 0.02, 0.03, 0.05, 0.07, 0.1, 0.15, 0.25, 0.35, 0.5, 0.7, 1, 1.5, 2, 3, 5, 10, 20, 40];
+        let lastPx = -999;
         candidates.forEach(epTick => {
           const lx = Math.log10(epTick);
-          if (lx < minX - 0.02 || lx > maxX + 0.02) return;
-          const px = sx(Math.min(maxX, Math.max(minX, lx))).toFixed(1);
+          if (lx < minX - 0.01 || lx > maxX + 0.01) return;
+          const pxNum = sx(Math.min(maxX, Math.max(minX, lx)));
           const isOne = epTick === 1;
+          if (!isOne && pxNum - lastPx < 36) return;
+          lastPx = pxNum;
+          const px = pxNum.toFixed(1);
           grid += `<line x1="${px}" y1="${padT}" x2="${px}" y2="${H - padB}" stroke="${isOne ? 'var(--accent)' : 'var(--border)'}" stroke-dasharray="${isOne ? '4,3' : '2,4'}" stroke-opacity="${isOne ? '0.65' : '0.45'}" stroke-width="${isOne ? '1.3' : '1'}"/>`;
           grid += `<text x="${px}" y="${H - 10}" text-anchor="middle" fill="${isOne ? 'var(--accent)' : 'var(--muted)'}" font-weight="${isOne ? '700' : '400'}" font-size="10.5">${epTick}ep</text>`;
         });
       } else {
         const xTicks = 5;
         for (let i = 0; i <= xTicks; i++) {
-          const xv = minX + (i / xTicks) * (maxX - minX);
+          const xv = minX + (i / xTicks) * spanX;
           const px = sx(xv).toFixed(1);
-          const lbl = mode === "epoch"
-            ? `${xv < 2 ? xv.toFixed(1) : Math.round(xv)}ep`
-            : `${Math.round(xv / 1000)}k`;
+          let lbl = "";
+          if (mode === "epoch") {
+            lbl = spanX < 0.6 ? `${xv.toFixed(2)}ep` : (xv < 2.5 ? `${xv.toFixed(1)}ep` : `${Math.round(xv)}ep`);
+          } else if (spanX < 8000) {
+            lbl = Math.round(xv).toLocaleString();
+          } else if (spanX < 26000) {
+            lbl = `${(xv / 1000).toFixed(1)}k`;
+          } else {
+            lbl = `${Math.round(xv / 1000)}k`;
+          }
           grid += `<text x="${px}" y="${H - 10}" text-anchor="middle" fill="var(--muted)" font-size="11">${lbl}</text>`;
         }
-        if (mode === "epoch" && minX < 1.0 && maxX > 1.2) {
+        if (mode === "epoch" && minX < 1.0 && maxX > 1.05) {
           const px1 = sx(1.0).toFixed(1);
           grid += `<line x1="${px1}" y1="${padT}" x2="${px1}" y2="${H - padB}" stroke="var(--accent)" stroke-dasharray="4,3" stroke-opacity="0.55" stroke-width="1.2"/>`;
           grid += `<text x="${Number(px1) + 3}" y="${padT + 10}" text-anchor="start" fill="var(--accent)" font-size="10" font-weight="600">1ep</text>`;
@@ -2557,9 +2848,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
               const p0 = s.points[k - 1], p1 = s.points[k];
               if (p0.epoch != null && p1.epoch != null && p0.epoch < m && p1.epoch >= m) {
                 const t = (m - p0.epoch) / Math.max(1e-6, p1.epoch - p0.epoch);
+                const xInterp = p0.x + t * (p1.x - p0.x);
                 const yInterp = p0.y + t * (p1.y - p0.y);
-                if (yInterp >= minY && yInterp <= maxY) {
-                  const mx = sx(p0.x + t * (p1.x - p0.x)).toFixed(1);
+                if (xInterp >= minX && xInterp <= maxX && yInterp >= minY && yInterp <= maxY) {
+                  const mx = sx(xInterp).toFixed(1);
                   const my = sy(yInterp).toFixed(1);
                   rings += `<circle cx="${mx}" cy="${my}" r="3.1" fill="var(--surface)" stroke="${s.color}" stroke-width="1.8"><title>${esc(s.label)}: reached epoch ${m} (~step ${Math.round(p0.step + t * (p1.step - p0.step)).toLocaleString()})</title></circle>`;
                 }
@@ -2569,16 +2861,17 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           });
         }
 
-        const hits = s.points.filter(p => p.y >= minY && p.y <= maxY).map(p => {
-          const epTxt = p.epoch != null ? `, ep ${fmtEpoch(p.epoch)}` : "";
-          return `<circle class="pt-hit" data-hstep="${p.step}" cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="4.2" fill="${s.color}" fill-opacity="${s.points.length <= 16 ? '0.85' : '0'}"><title>${esc(s.label)} @ step ${p.step.toLocaleString()}${epTxt}: ${yLabelFmt(p.y)}</title></circle>`;
-        }).join("");
+        const visPts = s.points.filter(p => p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY);
+        const showDots = visPts.length <= 22;
+        const dots = showDots ? visPts.map(p =>
+          `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="2.7" fill="${s.color}" fill-opacity="0.88"/>`
+        ).join("") : "";
 
         if (showEndEpoch && !s.dashed) {
           const last = s.points[s.points.length - 1];
-          if (last && last.epoch != null) {
+          if (last && last.epoch != null && last.x >= minX && last.x <= maxX + spanX * 0.02 && last.y >= minY && last.y <= maxY) {
             endLabels.push({
-              x: sx(last.x),
+              x: sx(Math.min(maxX, last.x)),
               y: Math.min(H - padB, Math.max(padT + 6, sy(last.y))),
               color: s.color,
               text: `ep ${fmtEpoch(last.epoch)}`,
@@ -2586,7 +2879,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           }
         }
 
-        return `<g clip-path="url(#${clipId})"><path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.1" ${dash}/>${rings}</g>${hits}`;
+        return `<g clip-path="url(#${clipId})"><path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.1" ${dash}/>${dots}${rings}</g>`;
       }).join("");
 
       endLabels.sort((a, b) => a.y - b.y);
@@ -2608,17 +2901,278 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         </span>`).join("");
 
       container.innerHTML = `
-        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
-          <defs><clipPath id="${clipId}"><rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}"/></clipPath></defs>
+        <svg class="chart-svg" viewBox="0 0 ${W} ${H}">
+          <defs><clipPath id="${clipId}"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}"/></clipPath></defs>
+          <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent"/>
           ${grid}
           ${paths}
           ${endTagsSvg}
+          <line class="xhair-line" x1="0" y1="${padT}" x2="0" y2="${H - padB}" stroke="var(--accent)" stroke-width="1.15" stroke-dasharray="3,3" stroke-opacity="0.8" style="display:none;pointer-events:none;"/>
+          <g class="xhair-dots" clip-path="url(#${clipId})" style="pointer-events:none;"></g>
+          <rect class="zoom-box" x="0" y="0" width="0" height="0" fill="rgba(56, 189, 248, 0.16)" stroke="var(--accent)" stroke-width="1.3" stroke-dasharray="4,2" style="display:none;pointer-events:none;"/>
         </svg>
         <div style="margin-top:6px;">${legend}</div>`;
 
-      container.querySelectorAll("circle[data-hstep]").forEach(c => {
-        c.addEventListener("mouseenter", () => updateHoverInspector(c.dataset.hstep));
+      const svg = container.querySelector("svg");
+      const xhairLine = svg.querySelector(".xhair-line");
+      const xhairDots = svg.querySelector(".xhair-dots");
+      const zoomBox = svg.querySelector(".zoom-box");
+
+      function clientToSvg(ev, fixedRect) {
+        const rect = fixedRect || svg.getBoundingClientRect();
+        return {
+          x: ((ev.clientX - rect.left) / Math.max(1, rect.width)) * W,
+          y: ((ev.clientY - rect.top) / Math.max(1, rect.height)) * H,
+        };
+      }
+      const clampPlotX = px => Math.max(padL, Math.min(W - padR, px));
+      const clampPlotY = py => Math.max(padT, Math.min(H - padB, py));
+      const pxToDataX = px => minX + ((clampPlotX(px) - padL) / plotW) * spanX;
+      const pyToDataY = py => minY + (1 - (clampPlotY(py) - padT) / plotH) * spanY;
+
+      chartControllers[containerId] = {
+        showCrosshair(xCoord, exactStep, tolX = 0) {
+          if (xCoord < minX || xCoord > maxX) {
+            xhairLine.style.display = "none";
+            xhairDots.innerHTML = "";
+            return;
+          }
+          const px = sx(xCoord).toFixed(1);
+          xhairLine.setAttribute("x1", px);
+          xhairLine.setAttribute("x2", px);
+          xhairLine.style.display = "block";
+
+          const circles = [];
+          seriesList.forEach(s => {
+            let match = null;
+            if (exactStep != null) {
+              match = s.points.find(p => p.step === exactStep);
+            } else {
+              let bestD = Infinity;
+              s.points.forEach(p => {
+                const d = Math.abs(p.x - xCoord);
+                if (d < bestD && d <= tolX) {
+                  bestD = d;
+                  match = p;
+                }
+              });
+            }
+            if (match && match.y >= minY && match.y <= maxY) {
+              circles.push(`<circle cx="${sx(match.x).toFixed(1)}" cy="${sy(match.y).toFixed(1)}" r="4.2" fill="${s.color}" stroke="var(--surface)" stroke-width="1.6"/>`);
+            }
+          });
+          xhairDots.innerHTML = circles.join("");
+        },
+        hideCrosshair() {
+          xhairLine.style.display = "none";
+          xhairDots.innerHTML = "";
+        },
+      };
+
+      let dragSession = null;
+
+      svg.addEventListener("mousemove", ev => {
+        if (dragSession) return;
+        const pt = clientToSvg(ev);
+        if (pt.x < padL - 6 || pt.x > W - padR + 6 || pt.y < padT - 6 || pt.y > H - padB + 6) {
+          hideChartsCrosshair();
+          return;
+        }
+        syncChartsCrosshair(pxToDataX(pt.x), spanX);
       });
+
+      svg.addEventListener("mouseleave", () => {
+        if (!dragSession) hideChartsCrosshair();
+      });
+
+      svg.addEventListener("dblclick", ev => {
+        ev.preventDefault();
+        resetChartZoom();
+      });
+
+      svg.addEventListener("mousedown", ev => {
+        if (ev.button !== 0 && ev.button !== 1) return;
+        const initRect = svg.getBoundingClientRect();
+        const pt = clientToSvg(ev, initRect);
+        if (pt.x < padL || pt.x > W - padR || pt.y < padT || pt.y > H - padB) return;
+        ev.preventDefault();
+
+        const isPan = (ev.shiftKey || ev.button === 1) && (state.zoomX || activeZoomY);
+        dragSession = {
+          isPan,
+          svgRect: initRect,
+          rawStartX: pt.x,
+          rawStartY: pt.y,
+          startX: clampPlotX(pt.x),
+          startY: clampPlotY(pt.y),
+          curX: clampPlotX(pt.x),
+          curY: clampPlotY(pt.y),
+          initMinX: minX,
+          initMaxX: maxX,
+          initMinY: minY,
+          initMaxY: maxY,
+        };
+        if (isPan) {
+          svg.classList.add("is-panning");
+          document.body.style.cursor = "grabbing";
+        }
+
+        const onMove = moveEv => {
+          if (!dragSession) return;
+          const cur = clientToSvg(moveEv, dragSession.svgRect);
+          dragSession.curX = clampPlotX(cur.x);
+          dragSession.curY = clampPlotY(cur.y);
+
+          if (dragSession.isPan) {
+            const dxData = -((cur.x - dragSession.rawStartX) / plotW) * spanX;
+            const dyData = ((cur.y - dragSession.rawStartY) / plotH) * spanY;
+            if (state.zoomX) {
+              let nx0 = dragSession.initMinX + dxData;
+              let nx1 = dragSession.initMaxX + dxData;
+              const fullSpan = Math.max(1e-6, dataMaxX - dataMinX);
+              if (nx0 < dataMinX) { nx1 += (dataMinX - nx0); nx0 = dataMinX; }
+              if (nx1 > dataMaxX + fullSpan * 0.02) {
+                const over = nx1 - (dataMaxX + fullSpan * 0.02);
+                nx0 -= over;
+                nx1 -= over;
+              }
+              state.zoomX = [nx0, nx1];
+              state.xWinPreset = "custom";
+            }
+            if (activeZoomY && opts.setZoomY) {
+              opts.setZoomY([dragSession.initMinY + dyData, dragSession.initMaxY + dyData]);
+            }
+            renderCharts();
+            return;
+          }
+
+          const dx = Math.abs(dragSession.curX - dragSession.startX);
+          const dy = Math.abs(dragSession.curY - dragSession.startY);
+          if (dx < 6 && dy < 12) {
+            zoomBox.style.display = "none";
+            return;
+          }
+          hideChartsCrosshair();
+          const bx = Math.min(dragSession.startX, dragSession.curX);
+          const bw = Math.max(2, dx);
+          const is2D = dy >= 16 && dx >= 8;
+          const by = is2D ? Math.min(dragSession.startY, dragSession.curY) : padT;
+          const bh = is2D ? Math.max(2, dy) : plotH;
+          zoomBox.setAttribute("x", bx.toFixed(1));
+          zoomBox.setAttribute("y", by.toFixed(1));
+          zoomBox.setAttribute("width", bw.toFixed(1));
+          zoomBox.setAttribute("height", bh.toFixed(1));
+          zoomBox.style.display = "block";
+        };
+
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          svg.classList.remove("is-panning");
+          document.body.style.cursor = "";
+          zoomBox.style.display = "none";
+          if (!dragSession) return;
+          const sess = dragSession;
+          dragSession = null;
+
+          if (sess.isPan) {
+            savePersistedState();
+            syncControlButtonsFromState();
+            return;
+          }
+
+          const dx = Math.abs(sess.curX - sess.startX);
+          const dy = Math.abs(sess.curY - sess.startY);
+          if (dx < 8) return;
+
+          const x0 = pxToDataX(Math.min(sess.startX, sess.curX));
+          const x1 = pxToDataX(Math.max(sess.startX, sess.curX));
+          const minAllowedSpanX = mode === "step" ? 1200 : 0.02;
+          if (x1 - x0 >= minAllowedSpanX * 0.25) {
+            const cx = 0.5 * (x0 + x1);
+            const half = Math.max(0.5 * (x1 - x0), 0.5 * minAllowedSpanX);
+            state.zoomX = [Math.max(dataMinX, cx - half), cx + half];
+            state.xWinPreset = "custom";
+          }
+
+          if (dy >= 16 && opts.setZoomY) {
+            const y0 = pyToDataY(Math.max(sess.startY, sess.curY));
+            const y1 = pyToDataY(Math.min(sess.startY, sess.curY));
+            if (y1 > y0) {
+              if (opts.clearOtherZoomY) opts.clearOtherZoomY();
+              opts.setZoomY([y0, y1]);
+            }
+          } else {
+            state.zoomYLoss = null;
+            state.zoomYBleu = null;
+          }
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderCharts();
+        };
+
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+
+      svg.addEventListener("wheel", ev => {
+        if (!state.wheelZoom && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) return;
+        const pt = clientToSvg(ev);
+        if (pt.x < padL || pt.x > W - padR || pt.y < padT || pt.y > H - padB) return;
+        ev.preventDefault();
+
+        const fullSpanX = Math.max(mode === "step" ? 2000 : 0.1, dataMaxX - dataMinX);
+
+        if (ev.shiftKey && !ev.ctrlKey && !ev.metaKey && state.zoomX) {
+          const panStep = (ev.deltaY > 0 ? 0.16 : -0.16) * spanX;
+          let nx0 = minX + panStep;
+          let nx1 = maxX + panStep;
+          if (nx0 < dataMinX) { nx1 += (dataMinX - nx0); nx0 = dataMinX; }
+          if (nx1 > dataMaxX) { nx0 -= (nx1 - dataMaxX); nx1 = dataMaxX; }
+          state.zoomX = [Math.max(dataMinX, nx0), Math.min(dataMaxX, nx1)];
+          state.xWinPreset = "custom";
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderCharts();
+          return;
+        }
+
+        const factor = ev.deltaY < 0 ? 0.80 : 1.25;
+        const cursorX = pxToDataX(pt.x);
+        const cursorY = pyToDataY(pt.y);
+        const relX = (clampPlotX(pt.x) - padL) / plotW;
+        const relY = 1 - (clampPlotY(pt.y) - padT) / plotH;
+
+        const newSpanX = spanX * factor;
+        if (factor > 1 && newSpanX >= fullSpanX * 0.98) {
+          state.zoomX = null;
+          state.zoomYLoss = null;
+          state.zoomYBleu = null;
+          state.xWinPreset = "full";
+        } else {
+          const minAllowedX = mode === "step" ? 2000 : 0.03;
+          const clampedSpanX = Math.max(minAllowedX, Math.min(fullSpanX, newSpanX));
+          let nx0 = cursorX - relX * clampedSpanX;
+          let nx1 = nx0 + clampedSpanX;
+          if (nx0 < dataMinX) { nx1 += (dataMinX - nx0); nx0 = dataMinX; }
+          if (nx1 > dataMaxX) { nx0 -= (nx1 - dataMaxX); nx1 = dataMaxX; }
+          state.zoomX = [Math.max(dataMinX, nx0), Math.min(dataMaxX, nx1)];
+          state.xWinPreset = "custom";
+
+          if ((activeZoomY || ev.altKey) && opts.setZoomY) {
+            const newSpanY = Math.max(opts.minSpanY || 0.015, spanY * factor);
+            const ny0 = cursorY - relY * newSpanY;
+            opts.setZoomY([ny0, ny0 + newSpanY]);
+          } else {
+            state.zoomYLoss = null;
+            state.zoomYBleu = null;
+          }
+        }
+        savePersistedState();
+        syncControlButtonsFromState();
+        renderCharts();
+        syncChartsCrosshair(cursorX, state.zoomX ? (state.zoomX[1] - state.zoomX[0]) : fullSpanX);
+      }, { passive: false });
     }
 
     function pointX(ev) {
@@ -2631,27 +3185,59 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       const axisTitle = state.xAxis === "epoch"
         ? "Dataset Epoch"
         : (state.xAxis === "log_epoch" ? "Dataset Epoch (log₁₀)" : "Step");
-      document.getElementById("loss-chart-title").textContent =
-        `Validation NLL Loss vs. ${axisTitle} (lower is better)`;
+      const anchor = getAnchorRunObj();
+      const isDelta = state.lossMode === "delta" && anchor != null;
+
+      document.getElementById("loss-chart-title").textContent = isDelta
+        ? `Δ Validation NLL vs. ★ ${anchor.name} across ${axisTitle} (< 0 beats ★)`
+        : `Validation NLL Loss vs. ${axisTitle} (lower is better)`;
       document.getElementById("bleu-chart-title").textContent =
         `Validation SacreBLEU vs. ${axisTitle} (solid: da→en, dashed: en→da)`;
 
-      const yCap = state.yZoom === "endgame" ? 1.75 : (state.yZoom === "mid" ? 2.25 : null);
+      updateZoomBadges();
+
+      const yCap = (!isDelta && state.yZoom === "endgame")
+        ? 1.75
+        : ((!isDelta && state.yZoom === "mid") ? 2.25 : null);
       const activeRuns = visibleRuns();
+
       const lossSeries = activeRuns.map(r => {
         const epSuffix = r.latestEpoch != null ? ` (${fmtEpoch(r.latestEpoch)} ep)` : "";
         const evs = Object.values(r.evals).sort((a, b) => a.step - b.step);
+        const pts = [];
+        evs.forEach(e => {
+          if (state.xAxis !== "step" && e.epoch == null) return;
+          if (isDelta) {
+            const aEv = anchor.evals[String(e.step)];
+            if (!aEv) return;
+            pts.push({ x: pointX(e), y: e.valLoss - aEv.valLoss, step: e.step, epoch: e.epoch });
+          } else {
+            pts.push({ x: pointX(e), y: e.valLoss, step: e.step, epoch: e.epoch });
+          }
+        });
         return {
           label: r.name,
           legendLabel: `${r.name}${epSuffix}`,
           color: runColor(r),
-          dashed: false,
-          points: evs
-            .filter(e => state.xAxis === "step" || e.epoch != null)
-            .map(e => ({ x: pointX(e), y: e.valLoss, step: e.step, epoch: e.epoch })),
+          dashed: isDelta && anchor && r.name === anchor.name,
+          points: pts,
         };
       });
-      renderLineChart("loss-chart", lossSeries, v => v.toFixed(2), { showEndEpoch: true, yCap });
+
+      const lossFmt = (v, sp) => {
+        const dec = sp < 0.14 ? 3 : 2;
+        if (isDelta) return `${v > 0 ? "+" : ""}${v.toFixed(dec)}`;
+        return v.toFixed(dec);
+      };
+      renderLineChart("loss-chart", lossSeries, lossFmt, {
+        showEndEpoch: true,
+        yCap,
+        zeroLine: isDelta,
+        minSpanY: isDelta ? 0.01 : 0.015,
+        getZoomY: () => state.zoomYLoss,
+        setZoomY: v => { state.zoomYLoss = v; },
+        clearOtherZoomY: () => { state.zoomYBleu = null; },
+      });
 
       const bleuSeries = [];
       activeRuns.forEach(r => {
@@ -2675,7 +3261,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           points: evs.filter(e => e.enDaBleu != null).map(e => ({ x: pointX(e), y: e.enDaBleu, step: e.step, epoch: e.epoch })),
         });
       });
-      renderLineChart("bleu-chart", bleuSeries, v => v.toFixed(1), { showEndEpoch: false });
+      renderLineChart("bleu-chart", bleuSeries, (v, sp) => v.toFixed(sp < 2.5 ? 2 : 1), {
+        showEndEpoch: false,
+        minSpanY: 0.5,
+        getZoomY: () => state.zoomYBleu,
+        setZoomY: v => { state.zoomYBleu = v; },
+        clearOtherZoomY: () => { state.zoomYLoss = null; },
+      });
     }
 
     function promptPassesRowFilter(p, items) {
@@ -3216,9 +3808,18 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       document.querySelectorAll("#xaxis-group button[data-xaxis]").forEach(b => {
         b.classList.toggle("active", b.dataset.xaxis === state.xAxis);
       });
+      document.querySelectorAll("#xwin-group button[data-xwin]").forEach(b => {
+        b.classList.toggle("active", b.dataset.xwin === state.xWinPreset);
+      });
+      document.querySelectorAll("#loss-mode-group button[data-lmode]").forEach(b => {
+        b.classList.toggle("active", b.dataset.lmode === state.lossMode);
+      });
       document.querySelectorAll("#yzoom-group button[data-yzoom]").forEach(b => {
         b.classList.toggle("active", b.dataset.yzoom === state.yZoom);
       });
+      const wzBtn = document.getElementById("wheel-zoom-btn");
+      if (wzBtn) wzBtn.classList.toggle("active", Boolean(state.wheelZoom));
+      updateZoomBadges();
       document.querySelectorAll("#cat-filter-group button[data-cat]").forEach(b => {
         b.classList.toggle("active", b.dataset.cat === state.catFilter);
       });
@@ -3289,7 +3890,27 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
       document.querySelectorAll("#xaxis-group button[data-xaxis]").forEach(btn => {
         btn.addEventListener("click", () => {
-          state.xAxis = btn.dataset.xaxis;
+          if (state.xAxis !== btn.dataset.xaxis) {
+            state.xAxis = btn.dataset.xaxis;
+            state.zoomX = null;
+            state.zoomYLoss = null;
+            state.zoomYBleu = null;
+            state.xWinPreset = "full";
+          }
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderCharts();
+        });
+      });
+
+      document.querySelectorAll("#xwin-group button[data-xwin]").forEach(btn => {
+        btn.addEventListener("click", () => applyXWinPreset(btn.dataset.xwin));
+      });
+
+      document.querySelectorAll("#loss-mode-group button[data-lmode]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.lossMode = btn.dataset.lmode;
+          state.zoomYLoss = null;
           savePersistedState();
           syncControlButtonsFromState();
           renderCharts();
@@ -3299,10 +3920,27 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       document.querySelectorAll("#yzoom-group button[data-yzoom]").forEach(btn => {
         btn.addEventListener("click", () => {
           state.yZoom = btn.dataset.yzoom;
+          state.zoomYLoss = null;
           savePersistedState();
           syncControlButtonsFromState();
           renderCharts();
         });
+      });
+
+      document.getElementById("wheel-zoom-btn").addEventListener("click", () => {
+        state.wheelZoom = !state.wheelZoom;
+        savePersistedState();
+        syncControlButtonsFromState();
+      });
+
+      document.getElementById("reset-zoom-btn").addEventListener("click", () => {
+        resetChartZoom();
+      });
+
+      window.addEventListener("keydown", ev => {
+        if (ev.key === "Escape" && isChartZoomed() && document.activeElement !== document.getElementById("search-box")) {
+          resetChartZoom();
+        }
       });
 
       document.querySelectorAll("#cat-filter-group button[data-cat]").forEach(btn => {

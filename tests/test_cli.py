@@ -197,6 +197,9 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
     assert 'id="module-tabs"' in html_text
     assert 'data-mod="matrix"' in html_text
     assert 'data-yzoom="endgame"' in html_text
+    assert 'id="xwin-group"' in html_text
+    assert 'id="reset-zoom-btn"' in html_text
+    assert 'data-lmode="delta"' in html_text
     assert "polyglot_report_ui_state_v1" in html_text
     assert ckpt_dir.name in html_text
     cache_file = ckpt_dir / "backfill_cache.json"
