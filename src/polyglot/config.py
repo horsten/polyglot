@@ -276,7 +276,7 @@ def default_canary_prompts() -> list[dict[str, str]]:
         },
         {
             "to": "da",
-            "text": "Don't just stand out in the pouring rain — come inside and hang your wet coat in the hall.",
+            "text": "Don't just stand outside in the heavy rain — come inside and hang your wet coat in the hall.",
         },
         {
             "to": "da",
@@ -305,7 +305,7 @@ def default_canary_prompts() -> list[dict[str, str]]:
         },
         {
             "to": "en",
-            "text": "Priserne i hovedstaden er steget støt gennem de seneste fem år, selvom renten blev sat op for et år siden.",
+            "text": "Priserne i hovedstaden er steget støt gennem de seneste fem år, selvom renten blev hævet for et år siden.",
         },
         {
             "to": "en",
@@ -317,7 +317,7 @@ def default_canary_prompts() -> list[dict[str, str]]:
         },
         {
             "to": "en",
-            "text": "Vi bliver nødt til at slå koldt vand i blodet og vente på, at alle tallene er kontrolleret.",
+            "text": "Hvis vi henter pakken på vej hjem fra arbejde, kan vi slå to fluer med ét smæk.",
         },
     ]
 

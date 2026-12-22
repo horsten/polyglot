@@ -67,6 +67,7 @@ def test_benchmark_canary_suite_and_five_axis_scoring() -> None:
     from polyglot.reporting import (
         BENCHMARK_PROMPT_SPECS,
         CAPABILITY_AXES,
+        _SUPERSEDED_PROMPT_SRCS,
         _classify_prompt,
         compute_axis_scores,
         evaluate_prompt_hypothesis,
@@ -144,6 +145,22 @@ def test_benchmark_canary_suite_and_five_axis_scoring() -> None:
     for ax in CAPABILITY_AXES:
         assert scores[ax] == pytest.approx(100.0)
     assert all(v == 1.0 for v in credits.values())
+
+    # Verify the 3 corpus-fair replacement probes grade ✓ vs ⚠ traps accurately
+    assert len(_SUPERSEDED_PROMPT_SRCS) == 3
+    c_fluer_ok, _ = evaluate_prompt_hypothesis(
+        "da->en",
+        "Hvis vi henter pakken på vej hjem fra arbejde, kan vi slå to fluer med ét smæk.",
+        "If we pick up the package on the way home from work, we can kill two birds with one stone.",
+    )
+    c_fluer_trap, b_fluer_trap = evaluate_prompt_hypothesis(
+        "da->en",
+        "Hvis vi henter pakken på vej hjem fra arbejde, kan vi slå to fluer med ét smæk.",
+        "If we pick up the package on the way home from work, we can hit two flies with one blow.",
+    )
+    assert c_fluer_ok == 1.0
+    assert c_fluer_trap == 0.0
+    assert any(b["kind"] == "warn" for b in b_fluer_trap)
 
 
 def test_trainer_mid_epoch_resume_fast_forwards_batches_and_updates_canaries(tmp_path: Path) -> None:

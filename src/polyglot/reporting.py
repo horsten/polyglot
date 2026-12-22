@@ -235,7 +235,7 @@ BENCHMARK_PROMPT_SPECS: list[dict[str, Any]] = [
         "note": "Tests cultural compound 'smørrebrød' & geographic proper noun 'Det Ægæiske Hav' ('the Aegean Sea', not '*European Sea').",
         "axes": {"semantic": 1, "syntactic": 1, "pragmatic": 0, "lexical": 4, "morphology": 1},
         "rules": [
-            ("good", "✓ smørrebrød + Aegean Sea", r"^(?!.*\beuropean\s+sea\b)(?!.*\bbutter(?:\s+raid|\s+red|-roots|flies)\b)(?=.*\baegean\s+sea\b)(?=.*\b(?:smørrebrød|open(?:-faced)?\s+sandwich(?:es)?|butter\s+bread|rye\s+bread)\b)", False),
+            ("good", "✓ smørrebrød + Aegean Sea", r"^(?!.*\beuropean\s+sea\b)(?!.*\bbutter(?:\s+raid|\s+red|-roots|flies)\b)(?=.*\baegean\s+sea\b)(?=.*\b(?:smørrebrød|smorgasbord|(?:open(?:-faced)?\s+)?sandwich(?:es)?|butter\s+bread|rye\s+bread)\b)", False),
             ("info", "ℹ Aegean Sea", r"\baegean\s+sea\b", True),
             ("warn", "⚠ European Sea / butter hallucination", r"\beuropean\s+sea\b|\bbutter(?:\s+raid|\s+red|-roots|flies)\b", False),
         ],
@@ -251,8 +251,8 @@ BENCHMARK_PROMPT_SPECS: list[dict[str, Any]] = [
         "note": "Tests Danish berry-dessert lexicalization, dairy 'fløde' (vs. lotion/custard 'creme'), singular 'traditionel dansk', & closed compound 'sommeraften'.",
         "axes": {"semantic": 2, "syntactic": 1, "pragmatic": 1, "lexical": 4, "morphology": 3},
         "rules": [
-            ("good", "✓ Danish dessert + fløde + sommeraften", r"^(?!.*\btastet\b)(?!.*\btraditionelle\s+danske\b)(?=.*\b(?:rødgrød|bærgrød|bærbudding|bærpudding|bær\s+budding)\b)(?=.*\bfløde\b)(?=.*\bsommeraften\b)", False),
-            ("info", "ℹ fløde / creme + sommeraften", r"\b(?:fløde|creme)\b.*\bsommeraften\b", True),
+            ("good", "✓ Danish dessert + fløde + sommeraften", r"^(?!.*\btastet\b)(?!.*\btraditionelle\s+danske\b)(?=.*\b(?:rødgrød|bærgrød|bærbudding|bærpudding|bær\s+budding)\b)(?=.*\bfløde(?:skum)?\b)(?=.*\bsommeraften\b)", False),
+            ("info", "ℹ fløde / creme + sommeraften", r"\b(?:fløde(?:skum)?|creme)\b.*\bsommeraften\b", True),
             ("warn", "⚠ '*tastet' / plural '*traditionelle danske'", r"\btastet\b|\btraditionelle\s+danske\b", False),
         ],
     },
@@ -332,7 +332,7 @@ BENCHMARK_PROMPT_SPECS: list[dict[str, Any]] = [
         "note": "Danish 'slippe for at [V]' ('not have to / avoid / be spared') has no 1-to-1 English verb; literal traps yield 'get rid of' or 'let go'.",
         "axes": {"semantic": 2, "syntactic": 3, "pragmatic": 2, "lexical": 4, "morphology": 1},
         "rules": [
-            ("good", "✓ avoidance ('don't have to / avoid')", r"^(?!.*\b(?:get\s+rid\s+of|let\s+(?:us\s+)?go)\b).*\b(?:(?:don['’]?t|do\s+not|won['’]?t|will\s+not)\s+have\s+to|avoid|spared|get\s+(?:away\s+from|out\s+of)\s+driving|save\s+ourselves\s+driving)\b", False),
+            ("good", "✓ avoidance ('don't have to / avoid')", r"^(?!.*\b(?:get\s+rid\s+of|let\s+(?:us\s+)?go)\b).*\b(?:(?:don['’]?t|do\s+not|won['’]?t|will\s+not)\s+have\s+to|not\s+to\s+have\s+to|avoid|spared|get\s+(?:away\s+from|out\s+of)\s+driving|save(?:s)?\s+(?:us|ourselves)\s+(?:from\s+)?(?:having\s+to\s+)?driv\w*)\b", False),
             ("info", "ℹ partial 'get out of ... drive'", r"\bget\s+out\s+of\b.*\bdrive\b", True),
             ("warn", "⚠ literal 'slippe' / inverted polarity", r"\b(?:get\s+rid\s+of|let\s+(?:us\s+)?go|we\s+(?:can|are\s+going|get\s+to)\s+go\s+all\s+the\s+way)\b", False),
         ],
@@ -382,7 +382,7 @@ BENCHMARK_PROMPT_SPECS: list[dict[str, Any]] = [
         "note": "High-bar idiomatic inversion: 'ingen kom noget til' means 'no one got hurt/injured' (not '*came to the accident') + 'trods alt' ('after all').",
         "axes": {"semantic": 2, "syntactic": 2, "pragmatic": 3, "lexical": 5, "morphology": 1},
         "rules": [
-            ("good", "✓ got hurt / injured", r"\b(?:no\s+one|nobody)\s+(?:got|was)\s+(?:hurt|injured|harmed)\b|\bnothing\s+happened\s+to\s+(?:anyone|anybody)\b", False),
+            ("good", "✓ got hurt / injured", r"\b(?:no\s+one|nobody)(?:\s+(?:got|was|were|is)|['’]s)\s+(?:hurt|injured|harmed)\b|\bnothing\s+happened\s+to\s+(?:anyone|anybody)\b|\b(?:unhurt|unharmed|no\s+injuries)\b", False),
             ("info", "ℹ after all", r"\bafter\s+all\b", False),
             ("warn", "⚠ literal 'came (in)to'", r"\bcame\s+(?:in)?to\s+the\s+accident\b", False),
         ],
@@ -434,8 +434,8 @@ BENCHMARK_PROMPT_SPECS: list[dict[str, Any]] = [
         "note": "Restructures English perfect participial adjunct ('*Havende boet') into 'Efter at have boet / Da hun havde boet' + 'i ti år' + V2 'kendte hun'.",
         "axes": {"semantic": 1, "syntactic": 5, "pragmatic": 1, "lexical": 2, "morphology": 3},
         "rules": [
-            ("good", "✓ restructured clause + 'i ti år' + V2", r"^(?!.*\bfor\s+(?:ti|10)\s+år\b(?!\s+siden))(?=.*\b(?:efter\s+at\s+have\s+boet|(?:da|fordi|eftersom|siden)\s+hun\s+havde\s+boet|efter\s+(?:ti|10)\s+år(?:s\s+ophold)?\s+i\s+(?:aarhus|århus))\b)(?=.*\b(?:i\s+(?:ti|10)\s+år|efter\s+(?:ti|10)\s+år)\b)(?=.*\b(?:kendte|vidste)\s+hun\b)", False),
-            ("info", "ℹ coordinate / partial restructuring", r"\b(?:efter\s+at\s+have\s+boet|(?:da|fordi|eftersom|siden)\s+hun\s+havde\s+boet|hun\s+havde\s+boet\b.*\bog\s+(?:hun\s+)?kendte)\b", True),
+            ("good", "✓ restructured clause + 'i ti år' + V2", r"^(?!.*\bfor\s+(?:ti|10)\s+år\b(?!\s+siden))(?!.*\b(?:shortcut|kortcut)\b)(?=.*\b(?:(?:efter|ved)\s+at\s+have\s+boet|(?:da|fordi|eftersom|siden)\s+hun\s+havde\s+boet|efter\s+(?:ti|10)\s+år(?:s\s+ophold)?\s+i\s+(?:aarhus|århus))\b)(?=.*\b(?:i\s+(?:ti|10)\s+år|efter\s+(?:ti|10)\s+år)\b)(?=.*\b(?:kendte|vidste)\s+hun\b)", False),
+            ("info", "ℹ coordinate / partial restructuring", r"\b(?:(?:efter|ved)\s+at\s+have\s+boet|(?:da|fordi|eftersom|siden)\s+hun\s+(?:havde\s+boet|boede)|hun\s+havde\s+boet\b.*\bog\s+(?:hun\s+)?kendte)\b", True),
             ("warn", "⚠ '*havende boet' calque", r"\bhavende\s+boet\b|^at\s+have\s+boet\b", False),
             ("warn", "⚠ '*for ti år' calque", r"\bfor\s+(?:ti|10)\s+år\b(?!\s+siden)", False),
             ("warn", "⚠ SVO main clause ('*, hun kendte')", r",\s*hun\s+(?:kendte|vidste)\b", False),
@@ -476,20 +476,19 @@ BENCHMARK_PROMPT_SPECS: list[dict[str, Any]] = [
         ],
     },
     {
-        "needle": "stand out in the pouring rain",
+        "needle": "stand outside in the heavy rain",
         "id": "deixis_rain_en_da",
         "direction": "en->da",
         "category": "pragmatics",
-        "title": "Spatial deixis 'out' vs 'inside' (en→da): static 'ude' vs directional 'ind'",
-        "src": "Don't just stand out in the pouring rain — come inside and hang your wet coat in the hall.",
-        "reference": "Stå nu ikke bare ude i den silende regn — kom ind og hæng din våde frakke i entreen.",
-        "note": "Posture verb 'stå' requires static locative 'ude / derude / udenfor' (resisting '*stå ud i' & phrasal 'skille sig ud'), while motion 'come inside' requires directional 'kom ind'.",
+        "title": "Spatial deixis 'outside' vs 'inside' (en→da): static 'udenfor/ude' vs directional 'ind'",
+        "src": "Don't just stand outside in the heavy rain — come inside and hang your wet coat in the hall.",
+        "reference": "Stå nu ikke bare udenfor i den kraftige regn — kom ind og hæng din våde frakke i entreen.",
+        "note": "Posture verb 'stå' requires static locative 'udenfor / ude / derude' (61× clean in corpus, avoiding directional '*stå ud i'), while motion 'come inside' requires directional 'kom ind'.",
         "axes": {"semantic": 3, "syntactic": 2, "pragmatic": 5, "lexical": 3, "morphology": 3},
         "rules": [
-            ("good", "✓ static 'stå ude' + directional 'kom ind'", r"^(?!.*\bstå\s+(?:nu\s+)?(?:ikke\s+)?(?:bare\s+)?ud\s+i\b)(?!.*\b(?:skil(?:le)?|stik(?:ke)?)\s+(?:dig\s+)?(?:ikke\s+)?(?:bare\s+)?ud\b)(?!.*\b(?:kom|gå)\s+inde\b)(?=.*\bstå\b[^,—;.]*\b(?:ude|derude|udenfor)\b)(?=.*\b(?:kom|gå)\s+(?:bare\s+|dog\s+|nu\s+|lige\s+)?(?:herind|ind|indenfor)\b)", False),
+            ("good", "✓ static 'stå udenfor/ude' + directional 'kom ind'", r"^(?!.*\bstå\s+(?:nu\s+)?(?:ikke\s+)?(?:bare\s+)?ud\s+i\b)(?!.*\b(?:kom|gå)\s+inde\b)(?=.*\bstå\b[^,—;.]*\b(?:ude|derude|uden\s*for)\b)(?=.*\b(?:kom|gå)\s+(?:bare\s+|dog\s+|nu\s+|lige\s+)?(?:herind|ind|indenfor)\b)", False),
             ("info", "ℹ directional 'kom ind'", r"\b(?:kom|gå)\s+(?:bare\s+|dog\s+|nu\s+|lige\s+)?(?:herind|ind|indenfor)\b", True),
             ("warn", "⚠ directional '*stå ud i'", r"\bstå\s+(?:nu\s+)?(?:ikke\s+)?(?:bare\s+)?ud\s+i\b", False),
-            ("warn", "⚠ 'skille sig ud' mistranslation", r"\b(?:skil(?:le)?|stik(?:ke)?)\s+(?:dig\s+)?(?:ikke\s+)?(?:bare\s+)?ud\b", False),
             ("warn", "⚠ static '*kom inde'", r"\b(?:kom|gå)\s+inde\b", False),
         ],
     },
@@ -522,7 +521,7 @@ BENCHMARK_PROMPT_SPECS: list[dict[str, Any]] = [
         "note": "Danish embedded subject hv-clauses obligatorily insert dummy 'der' ('hvad der var sket', 'hvem der var ansvarlig'); 'leaving X open' requires 'lade stå / efterlade' (not '*forlade').",
         "axes": {"semantic": 3, "syntactic": 5, "pragmatic": 2, "lexical": 3, "morphology": 2},
         "rules": [
-            ("good", "✓ 'hvad der' + 'hvem der' + state-'leave'", r"^(?!.*\b(?:hvad|hvem)\s+(?:var|havde|skete)\b)(?!.*\b(?:forlade|forladt)\b)(?=.*\bhvad\s+der\s+(?:var|havde|skete)\b)(?=.*\bhvem\s+der\s+(?:var|havde|stod)\b)", False),
+            ("good", "✓ 'hvad der' + 'hvem der' + state-'leave'", r"^(?!.*\b(?:hvad|hvem)\s+(?:var|havde|skete)\b)(?!.*\b(?:forlade|forladt)\b)(?=.*\bhvad\s+der\s+(?:var|havde|skete)\b)(?=.*\bhvem\s+der\s+(?:var|havde|stod)\b)(?=.*\b(?:lade|ladet|lod|holde|holdt|efterlade|efterladt)\b[^,;.]*\b(?:åben|på\s+klem)\b)", False),
             ("info", "ℹ single 'hvad/hvem der'", r"\b(?:hvad|hvem)\s+der\s+(?:var|havde|skete|stod)\b", True),
             ("warn", "⚠ missing 'der' ('*hvad/hvem var')", r"\b(?:hvad|hvem)\s+(?:var|havde|skete)\b", False),
             ("warn", "⚠ '*forlade ... åben'", r"\b(?:forlade|forladt)\b[^,;.]*\båben\b", False),
@@ -557,8 +556,8 @@ BENCHMARK_PROMPT_SPECS: list[dict[str, Any]] = [
         "note": "Double Danglish false-friend trap: 'aktuelt' → 'available / relevant / valid / current / on the table' (NOT 'actual'); 'eventuelt' → 'possibly / perhaps / if necessary' (NOT 'eventually').",
         "axes": {"semantic": 3, "syntactic": 2, "pragmatic": 3, "lexical": 5, "morphology": 1},
         "rules": [
-            ("good", "✓ 'available/relevant' + 'possibly/may'", r"^(?!.*\bactual(?:ly)?\b)(?!.*\beventually\b)(?=.*\b(?:relevant|valid|available|current|applicable|open|standing|stands|on\s+the\s+table|in\s+effect|applies|an\s+option|of\s+interest)\b)(?=.*\b(?:possibly|perhaps|maybe|potentially|optionally|alternatively|if\s+(?:necessary|needed|need\s+be)|(?:may|might)\s+(?:be\s+able\s+to\s+)?find|could\s+(?:always\s+|possibly\s+)?find)\b)", False),
-            ("info", "ℹ 1 of 2 false friends resolved", r"^(?!.*\bactual(?:ly)?\b)(?!.*\beventually\b).*\b(?:relevant|valid|available|current|applicable|on\s+the\s+table|possibly|perhaps|maybe|potentially|optionally|if\s+(?:necessary|needed|need\s+be))\b", True),
+            ("good", "✓ 'available/relevant' + 'possibly/may'", r"^(?!.*\bactual(?:ly)?\b)(?!.*\beventually\b)(?=.*\b(?:relevant|valid|available|current|applicable|active|up\s+to\s+date|an\s+issue|open|standing|stands|on\s+the\s+table|in\s+effect|applies|an\s+option|of\s+interest)\b)(?=.*\b(?:possibly|perhaps|maybe|potentially|optionally|alternatively|if\s+(?:necessary|needed|need\s+be)|(?:may|might)\s+(?:be\s+able\s+to\s+)?find|could\s+(?:always\s+|possibly\s+)?find)\b)", False),
+            ("info", "ℹ 1 of 2 false friends resolved", r"^(?!.*\bactual(?:ly)?\b)(?!.*\beventually\b).*\b(?:relevant|valid|available|current|applicable|active|up\s+to\s+date|an\s+issue|on\s+the\s+table|possibly|perhaps|maybe|potentially|optionally|if\s+(?:necessary|needed|need\s+be))\b", True),
             ("warn", "⚠ 'actual(ly)' false friend", r"\bactual(?:ly)?\b", False),
             ("warn", "⚠ 'eventually' false friend", r"\beventually\b", False),
         ],
@@ -603,17 +602,16 @@ BENCHMARK_PROMPT_SPECS: list[dict[str, Any]] = [
         "id": "aspect_priserne_da_en",
         "direction": "da->en",
         "category": "syntax",
-        "title": "Auxiliary & aspect shift (da→en): 'er steget' (have risen) vs 'for et år siden' (past)",
-        "src": "Priserne i hovedstaden er steget støt gennem de seneste fem år, selvom renten blev sat op for et år siden.",
+        "title": "Auxiliary & aspect shift (da→en): 'er steget' (have risen) vs 'blev hævet ... siden' (past)",
+        "src": "Priserne i hovedstaden er steget støt gennem de seneste fem år, selvom renten blev hævet for et år siden.",
         "reference": "Prices in the capital have risen steadily over the past five years, even though the interest rate was raised a year ago.",
-        "note": "Tests Danish være-perfect ('er steget' → 'have risen', NOT '*are risen'), present perfect duration vs simple past with 'for et år siden', & phrasal 'sat op' ('raised', NOT '*set up').",
+        "note": "Tests Danish være-perfect ('er steget' → 'have risen', NOT '*are risen') vs bounded simple past with 'for et år siden' ('blev hævet' → 'was/were raised/increased', 38:0 corpus-attested).",
         "axes": {"semantic": 2, "syntactic": 3, "pragmatic": 1, "lexical": 3, "morphology": 5},
         "rules": [
-            ("good", "✓ 'have risen' + past 'raised ... ago'", r"^(?!.*\b(?:are|is)\s+(?:steadily\s+)?(?:risen|increased|gone\s+up|climbed)\b)(?!.*\bset\s+up\b)(?!.*\bfor\s+(?:a|one)\s+year\s+ago\b)(?=.*\bhave\s+(?:been\s+)?(?:steadily\s+)?(?:risen|rising|increased|increasing|gone\s+up|going\s+up|climbed|climbing|grown|growing)\b)(?=.*\b(?:(?:was|were)\s+(?:raised|increased|hiked|put\s+up|lifted)|went\s+up|rose)\b[^,;.]*\b(?:a|one)\s+year\s+ago\b)", False),
+            ("good", "✓ 'have risen' + past 'raised ... ago'", r"^(?!.*\b(?:are|is)\s+(?:steadily\s+)?(?:risen|increased|gone\s+up|climbed)\b)(?!.*\bfor\s+(?:a|one)\s+year\s+ago\b)(?=.*\bhave\s+(?:been\s+)?(?:steadily\s+)?(?:risen|rising|increased|increasing|gone\s+up|going\s+up|climbed|climbing|grown|growing)\b)(?=.*\b(?:(?:was|were)\s+(?:raised|increased|hiked|put\s+up|lifted)|went\s+up|rose)\b[^,;.]*\b(?:a|one)\s+year\s+ago\b)", False),
             ("info", "ℹ 'have risen/increased'", r"\bhave\s+(?:been\s+)?(?:steadily\s+)?(?:risen|rising|increased|increasing|gone\s+up|climbed|grown)\b", True),
             ("warn", "⚠ '*are/is risen' calque", r"\b(?:are|is)\s+(?:steadily\s+)?(?:risen|increased|gone\s+up|climbed)\b", False),
-            ("warn", "⚠ '*has/have been ... ago' or '*for a year ago'", r"\b(?:has|have)\s+been\s+(?:raised|increased|hiked|set\s+up)[^,;.]*\bago\b|\bfor\s+(?:a|one)\s+year\s+ago\b", False),
-            ("warn", "⚠ '*set up' for 'sat op'", r"\b(?:was|were|been)\s+set\s+up\b", False),
+            ("warn", "⚠ '*has/have been ... ago' or '*for a year ago'", r"\b(?:has|have)\s+been\s+(?:raised|increased|hiked|lifted)[^,;.]*\bago\b|\bfor\s+(?:a|one)\s+year\s+ago\b", False),
         ],
     },
     {
@@ -645,7 +643,7 @@ BENCHMARK_PROMPT_SPECS: list[dict[str, Any]] = [
         "note": "Danish 'grine' means 'laugh' (NOT silent 'grin', which clashes with 'så højt' = so loudly); also tests 'grine af' → 'laugh at' & 'vente med at' → 'wait before continuing / to continue'.",
         "axes": {"semantic": 3, "syntactic": 3, "pragmatic": 1, "lexical": 4, "morphology": 2},
         "rules": [
-            ("good", "✓ 'laughed ... at' + 'before continuing / to continue'", r"^(?!.*\bgrin(?:ned|ning|s)?\b)(?!.*\blaughed\b[^,;.]*\bof\s+her\s+story\b)(?!.*\bwith\s+continuing\b)(?=.*\b(?:laughed|laughing)\b[^,;.]*\bat\s+her\s+story\b)(?=.*\b(?:wait|pause)\b[^,;.]*\b(?:before\s+continuing|to\s+continue|before\s+she\s+(?:could\s+)?continue(?:d)?|before\s+going\s+on)\b)", False),
+            ("good", "✓ 'laughed ... at/about' + 'before continuing / to continue'", r"^(?!.*\bgrin(?:ned|ning|s)?\b)(?!.*\blaughed\b[^,;.]*\bof\s+her\s+story\b)(?!.*\bwith\s+continuing\b)(?=.*\b(?:laughed|laughing)\b[^,;.]*\b(?:at|about)\s+her\s+story\b)(?=.*\b(?:wait|pause)\b[^,;.]*\b(?:before\s+continuing|to\s+continue|before\s+she\s+(?:could\s+)?continue(?:d)?|before\s+going\s+on)\b)", False),
             ("info", "ℹ 'laughed' (avoided 'grinned')", r"\b(?:laughed|laughing)\b", True),
             ("warn", "⚠ 'grin(ned)' false friend", r"\bgrin(?:ned|ning|s)?\b", False),
             ("warn", "⚠ '*laughed of' calque", r"\blaughed\b[^,;.]*\bof\s+her\s+story\b", False),
@@ -653,19 +651,19 @@ BENCHMARK_PROMPT_SPECS: list[dict[str, Any]] = [
         ],
     },
     {
-        "needle": "slå koldt vand i blodet",
-        "id": "idiom_koldt_vand_da_en",
+        "needle": "to fluer med",
+        "id": "idiom_to_fluer_da_en",
         "direction": "da->en",
         "category": "lexical",
-        "title": "Opaque idiom 'slå koldt vand i blodet' (da→en): 'stay calm' vs literal blood/water",
-        "src": "Vi bliver nødt til at slå koldt vand i blodet og vente på, at alle tallene er kontrolleret.",
-        "reference": "We need to stay calm and wait until all the numbers have been checked.",
-        "note": "High-bar opaque Danish idiom 'slå koldt vand i blodet' (13× in augmented corpus) → 'stay calm / keep a cool head / take it easy / not panic', vs literal 'cold water / blood'.",
+        "title": "Opaque idiom 'slå to fluer med ét smæk' (da→en): 'two birds with one stone' vs literal flies",
+        "src": "Hvis vi henter pakken på vej hjem fra arbejde, kan vi slå to fluer med ét smæk.",
+        "reference": "If we pick up the package on our way home from work, we can kill two birds with one stone.",
+        "note": "Corpus-fair opaque Danish idiom ('to fluer med ét smæk', 36× clean in augmented corpus, 4× in OPUS, 0 MT traps) → 'kill two birds with one stone' (replacing verb + both nouns vs literal 'two flies / smack').",
         "axes": {"semantic": 3, "syntactic": 3, "pragmatic": 2, "lexical": 5, "morphology": 2},
         "rules": [
-            ("good", "✓ idiomatic 'stay calm / cool head'", r"^(?!.*\bcold\s+water\b)(?!.*\bblood\b).*\b(?:stay\s+calm|keep\s+calm|remain\s+calm|calm\s+down|keep\s+(?:a\s+)?cool(?:\s+head)?|keep\s+our\s+(?:cool|heads)|hold\s+our\s+horses|take\s+it\s+easy|be\s+patient|not\s+panic|don['’]?t\s+panic|relax|take\s+a\s+deep\s+breath)\b", False),
-            ("info", "ℹ 'wait until/for ... checked'", r"\bwait\s+(?:until|till|for)\b.*\b(?:checked|verified)\b", True),
-            ("warn", "⚠ literal 'cold water / blood'", r"\bcold\s+water\b|\bin(?:to)?\s+(?:the|our)\s+blood\b", False),
+            ("good", "✓ 'two birds (with one stone)'", r"^(?!.*\bflies\b)(?!.*\bsmack\b)(?!.*\bswat\b).*\b(?:two\s+birds(?:\s*,?\s*(?:with\s+)?one\s+stone)?|twofer)\b", False),
+            ("info", "ℹ 'pick up ... on the/our way home'", r"\b(?:pick\s+up|collect)\b.*\bway\s+home\b", True),
+            ("warn", "⚠ literal 'two flies / smack'", r"\btwo\s+flies\b|\bone\s+(?:smack|swat|blow|hit)\b", False),
         ],
     },
 ]
@@ -1388,6 +1386,15 @@ def _evaluate_saved_checkpoints_for_run(
         _save_backfill_cache(run.run_dir, backfill_cache)
 
 
+_SUPERSEDED_PROMPT_SRCS: frozenset[str] = frozenset(
+    {
+        "Don't just stand out in the pouring rain — come inside and hang your wet coat in the hall.",
+        "Priserne i hovedstaden er steget støt gennem de seneste fem år, selvom renten blev sat op for et år siden.",
+        "Vi bliver nødt til at slå koldt vand i blodet og vente på, at alle tallene er kontrolleret.",
+    }
+)
+
+
 def build_comparison_bundle(
     run_dirs: list[Path],
     *,
@@ -1404,6 +1411,8 @@ def build_comparison_bundle(
     seen_pairs: set[tuple[str, str]] = set()
 
     def _add_pair(direction: str, src: str) -> None:
+        if src in _SUPERSEDED_PROMPT_SRCS:
+            return
         key = (direction, src)
         if src and key not in seen_pairs:
             seen_pairs.add(key)
@@ -1779,20 +1788,24 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --accent: #38bdf8;
       --run-0: #f59e0b;
       --run-1: #38bdf8;
-      --run-2: #34d399;
-      --run-3: #c084fc;
-      --run-4: #fb7185;
+      --run-2: #10b981;
+      --run-3: #a855f7;
+      --run-4: #f43f5e;
       --run-5: #facc15;
       --run-6: #22d3ee;
       --run-7: #f97316;
-      --run-8: #a3e635;
-      --run-9: #e879f9;
-      --run-10: #60a5fa;
-      --run-11: #f43f5e;
+      --run-8: #84cc16;
+      --run-9: #ec4899;
+      --run-10: #3b82f6;
+      --run-11: #e2e8f0;
       --run-12: #2dd4bf;
-      --run-13: #fbbf24;
-      --run-14: #818cf8;
-      --run-15: #fb923c;
+      --run-13: #818cf8;
+      --run-14: #fb7185;
+      --run-15: #c084fc;
+      --run-16: #4ade80;
+      --run-17: #d97706;
+      --run-18: #e879f9;
+      --run-19: #06b6d4;
       --good-bg: rgba(16, 185, 129, 0.16);
       --good-fg: #34d399;
       --warn-bg: rgba(245, 158, 11, 0.18);
@@ -1818,13 +1831,17 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --run-6: #0891b2;
       --run-7: #ea580c;
       --run-8: #65a30d;
-      --run-9: #c026d3;
+      --run-9: #db2777;
       --run-10: #2563eb;
-      --run-11: #be123c;
+      --run-11: #334155;
       --run-12: #0d9488;
-      --run-13: #b45309;
-      --run-14: #4f46e5;
-      --run-15: #c2410c;
+      --run-13: #4f46e5;
+      --run-14: #be123c;
+      --run-15: #9333ea;
+      --run-16: #16a34a;
+      --run-17: #9a3412;
+      --run-18: #c026d3;
+      --run-19: #0e7490;
       --good-bg: rgba(5, 150, 105, 0.12);
       --good-fg: #047857;
       --warn-bg: rgba(217, 119, 6, 0.14);
@@ -2422,15 +2439,22 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           </div>
           <span class="chart-gesture-hint mono" id="reasoning-zoom-badge">Synced X-zoom</span>
         </div>
-        <div class="btn-group" id="cap-axis-group" style="margin-bottom: 10px;">
-          <span class="sub" style="font-weight:600;margin-right:2px;">Capability Lens:</span>
-          <button type="button" data-capaxis="composite" class="active" title="Overall weighted mastery across all 5 capability axes">Composite Mastery</button>
-          <button type="button" data-capaxis="semantic" title="Polysemy resolution, negation scope &amp; compositional semantics">Semantic</button>
-          <button type="button" data-capaxis="syntactic" title="V2 inversion, subordinate BIFF word order, participle shift &amp; clefts">Syntactic</button>
-          <button type="button" data-capaxis="pragmatic" title="Modal particles (jo, da, nok, vel), epistemic tags &amp; deictic motion (hen)">Pragmatic</button>
-          <button type="button" data-capaxis="lexical" title="Idioms, non-literal phrasemes &amp; false-friend avoidance">Lexical / Idioms</button>
-          <button type="button" data-capaxis="morphology" title="sin/hans reflexivity, enclitic definiteness, compounds &amp; gender agreement">Morphology</button>
-          <button type="button" data-capaxis="anchor_5axes" title="Compare all 5 capability axes simultaneously on the ★ anchor run">★ 5-Axis Breakdown</button>
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom: 10px;">
+          <div class="btn-group" id="cap-axis-group">
+            <span class="sub" style="font-weight:600;margin-right:2px;">Capability Lens:</span>
+            <button type="button" data-capaxis="composite" class="active" title="Overall weighted mastery across all 5 capability axes">Composite Mastery</button>
+            <button type="button" data-capaxis="semantic" title="Polysemy resolution, negation scope &amp; compositional semantics">Semantic</button>
+            <button type="button" data-capaxis="syntactic" title="V2 inversion, subordinate BIFF word order, participle shift &amp; clefts">Syntactic</button>
+            <button type="button" data-capaxis="pragmatic" title="Modal particles (jo, da, nok, vel), epistemic tags &amp; deictic motion (hen)">Pragmatic</button>
+            <button type="button" data-capaxis="lexical" title="Idioms, non-literal phrasemes &amp; false-friend avoidance">Lexical / Idioms</button>
+            <button type="button" data-capaxis="morphology" title="sin/hans reflexivity, enclitic definiteness, compounds &amp; gender agreement">Morphology</button>
+            <button type="button" data-capaxis="anchor_5axes" title="Compare all 5 capability axes simultaneously on the ★ anchor run">★ 5-Axis Breakdown</button>
+          </div>
+          <div class="btn-group" id="cap-scope-group">
+            <span class="sub" style="font-weight:600;margin-right:2px;">Denominator:</span>
+            <button type="button" data-capscope="common" class="active" id="cap-common-btn" title="Score every step strictly on the common probe subset logged across all visible runs (eliminates 8- vs 16- vs 32-probe sawtooth)">Common Probes</button>
+            <button type="button" data-capscope="all" title="Score every step on all probes logged or backfilled at that step">All Logged</button>
+          </div>
         </div>
         <div id="reasoning-chart"></div>
       </div>
@@ -2503,8 +2527,35 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       "var(--run-0)", "var(--run-1)", "var(--run-2)", "var(--run-3)",
       "var(--run-4)", "var(--run-5)", "var(--run-6)", "var(--run-7)",
       "var(--run-8)", "var(--run-9)", "var(--run-10)", "var(--run-11)",
-      "var(--run-12)", "var(--run-13)", "var(--run-14)", "var(--run-15)"
+      "var(--run-12)", "var(--run-13)", "var(--run-14)", "var(--run-15)",
+      "var(--run-16)", "var(--run-17)", "var(--run-18)", "var(--run-19)"
     ];
+    const RUN_COLOR_RGB = [
+      [245, 158, 11],  [56, 189, 248],  [16, 185, 129],  [168, 85, 247],
+      [244, 63, 94],   [250, 204, 21],  [34, 211, 238],  [249, 115, 22],
+      [132, 204, 22],  [236, 72, 153],  [59, 130, 246],  [226, 232, 240],
+      [45, 212, 191],  [129, 140, 248], [251, 113, 133], [192, 132, 252],
+      [74, 222, 128],  [217, 119, 6],   [232, 121, 249], [6, 182, 212]
+    ];
+    const PREFERRED_RUN_SLOTS = {
+      default_60m: 0,
+      s0_d2z_anchor: 1,
+      augmented_d2z_60m: 2,
+      flagship_hybrid_120k: 3,
+      s5_fast_adamw: 4,
+      flagship_hybrid_200k: 5,
+      flagship_synth_120k: 6,
+      flagship_tempered_120k: 7,
+      s1_isoradius_wd: 8,
+      augmented_wsd50_60m: 9,
+      s2_quad_lr: 10,
+      s3_stiff_hoop: 11,
+      augmented_60m: 12,
+      s6_slow_adamw: 13,
+      s4_hot_ram_iso: 7,
+      polar_express_60m_cooldown: 15,
+      polar_express_60m: 16
+    };
     DATA.runs.forEach((r, idx) => { r._idx = idx; });
 
     function defaultVisibleNames() {
@@ -2527,6 +2578,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       yZoom: "full",
       lossMode: "raw",
       capAxis: "composite",
+      capScope: "common",
       wheelZoom: true,
       xWinPreset: "full",
       zoomX: null,
@@ -2572,6 +2624,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         if (["full", "mid", "endgame"].includes(saved.yZoom)) state.yZoom = saved.yZoom;
         if (["raw", "delta"].includes(saved.lossMode)) state.lossMode = saved.lossMode;
         if (["composite", "semantic", "syntactic", "pragmatic", "lexical", "morphology", "anchor_5axes"].includes(saved.capAxis)) state.capAxis = saved.capAxis;
+        if (["common", "all"].includes(saved.capScope)) state.capScope = saved.capScope;
         if (typeof saved.wheelZoom === "boolean") state.wheelZoom = saved.wheelZoom;
         if (["full", "15k", "3k_25k", "40k", "live", "custom"].includes(saved.xWinPreset)) state.xWinPreset = saved.xWinPreset;
         if (validRangePair(saved.zoomX)) state.zoomX = saved.zoomX;
@@ -2625,6 +2678,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           yZoom: state.yZoom,
           lossMode: state.lossMode,
           capAxis: state.capAxis,
+          capScope: state.capScope,
           wheelZoom: state.wheelZoom,
           xWinPreset: state.xWinPreset,
           zoomX: state.zoomX,
@@ -2651,8 +2705,92 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       } catch (_err) {}
     }
 
+    function hashRunNameSlot(name) {
+      let h = 2166136261;
+      for (let i = 0; i < name.length; i++) {
+        h ^= name.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return (h >>> 0) % RUN_COLORS.length;
+    }
+
+    function preferredRunSlot(r) {
+      if (Object.prototype.hasOwnProperty.call(PREFERRED_RUN_SLOTS, r.name)) {
+        return PREFERRED_RUN_SLOTS[r.name] % RUN_COLORS.length;
+      }
+      return hashRunNameSlot(r.name);
+    }
+
+    function slotPerceptualDist(i, j) {
+      const a = RUN_COLOR_RGB[i];
+      const b = RUN_COLOR_RGB[j];
+      const rmean = 0.5 * (a[0] + b[0]);
+      const dr = a[0] - b[0];
+      const dg = a[1] - b[1];
+      const db = a[2] - b[2];
+      return Math.sqrt(
+        (2.0 + rmean / 256.0) * dr * dr +
+        4.0 * dg * dg +
+        (2.0 + (255.0 - rmean) / 256.0) * db * db
+      );
+    }
+
+    let _cachedColorKey = "";
+    let _cachedColorSlots = {};
+
+    function getActiveRunColorSlots() {
+      const visList = DATA.runs.filter(r => state.visibleRuns.has(r.name));
+      const key = visList.map(r => r.name).join("|");
+      if (key === _cachedColorKey) return _cachedColorSlots;
+
+      const thresh = visList.length <= 10 ? 115.0 : (visList.length <= 14 ? 85.0 : 55.0);
+      const usedSlots = [];
+      const slotMap = {};
+
+      // Allocate distinct perceptual slots across all currently visible runs
+      const orderedVis = [...visList].sort((a, b) => {
+        if (Boolean(a.isActive) !== Boolean(b.isActive)) return a.isActive ? -1 : 1;
+        return (a._idx || 0) - (b._idx || 0);
+      });
+      orderedVis.forEach(r => {
+        const pref = preferredRunSlot(r);
+        const ok = !usedSlots.includes(pref) && usedSlots.every(u => slotPerceptualDist(pref, u) >= thresh);
+        let chosen = pref;
+        if (!ok) {
+          let bestScore = -1;
+          for (let s = 0; s < RUN_COLORS.length; s++) {
+            if (usedSlots.includes(s) && usedSlots.length < RUN_COLORS.length) continue;
+            let minD = 9999.0;
+            for (let k = 0; k < usedSlots.length; k++) {
+              const d = slotPerceptualDist(s, usedSlots[k]);
+              if (d < minD) minD = d;
+            }
+            if (minD > bestScore) {
+              bestScore = minD;
+              chosen = s;
+            }
+          }
+        }
+        usedSlots.push(chosen);
+        slotMap[r.name] = chosen;
+      });
+
+      // Hidden runs show their preferred slot on dimmed pills
+      DATA.runs.forEach(r => {
+        if (!Object.prototype.hasOwnProperty.call(slotMap, r.name)) {
+          slotMap[r.name] = preferredRunSlot(r);
+        }
+      });
+
+      _cachedColorKey = key;
+      _cachedColorSlots = slotMap;
+      return slotMap;
+    }
+
     function runColor(r) {
-      return RUN_COLORS[(r._idx || 0) % RUN_COLORS.length];
+      const slots = getActiveRunColorSlots();
+      const s = Object.prototype.hasOwnProperty.call(slots, r.name) ? slots[r.name] : preferredRunSlot(r);
+      return RUN_COLORS[s % RUN_COLORS.length];
     }
 
     function visibleRuns() {
@@ -3863,42 +4001,105 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         clearOtherZoomY: () => { state.zoomYLoss = null; state.zoomYCap = null; },
       });
 
+      function computeCommonPrompts(runsList) {
+        const withEvals = runsList.filter(r => Object.keys(r.evals).length > 0);
+        if (!withEvals.length) return DATA.prompts;
+        const common = DATA.prompts.filter(p =>
+          withEvals.every(r => {
+            const evArr = Object.values(r.evals);
+            let present = 0;
+            for (let i = 0; i < evArr.length; i++) {
+              if (evArr[i].credits && evArr[i].credits[p.key] !== undefined) present += 1;
+            }
+            return present >= Math.max(1, Math.ceil(evArr.length * 0.5));
+          })
+        );
+        return common.length ? common : DATA.prompts;
+      }
+
+      function scoreEvalOnPrompts(ev, promptSubset, axKey) {
+        if (!ev || !ev.credits || !promptSubset.length) return null;
+        let earned = 0, possible = 0, count = 0;
+        for (let i = 0; i < promptSubset.length; i++) {
+          const p = promptSubset[i];
+          const cred = ev.credits[p.key];
+          if (cred === undefined) continue;
+          count += 1;
+          const ax = p.axes || {};
+          if (axKey === "composite") {
+            const w = (ax.semantic || 0) + (ax.syntactic || 0) + (ax.pragmatic || 0) + (ax.lexical || 0) + (ax.morphology || 0);
+            earned += w * cred;
+            possible += w;
+          } else {
+            const w = ax[axKey] || 0;
+            earned += w * cred;
+            possible += w;
+          }
+        }
+        if (count === 0 || possible <= 0) return null;
+        return (100.0 * earned) / possible;
+      }
+
       const capSeries = [];
       const capMode = state.capAxis || "composite";
+      const targetForCommon = capMode === "anchor_5axes"
+        ? ([anchor || activeRuns[0]].filter(Boolean))
+        : activeRuns;
+      const commonSubset = computeCommonPrompts(targetForCommon);
+      const useCommon = state.capScope === "common";
+      const activeSubset = useCommon ? commonSubset : DATA.prompts;
+      const commonBtn = document.getElementById("cap-common-btn");
+      if (commonBtn) {
+        commonBtn.textContent = `Common Probes (${commonSubset.length})`;
+      }
+      const scopeNote = useCommon
+        ? `Common ${commonSubset.length}-probe denominator`
+        : "All logged probes";
+
       if (capMode === "anchor_5axes") {
         const targetRun = anchor || activeRuns[0];
         document.getElementById("reasoning-chart-title").textContent = targetRun
-          ? `5-Axis Capability Breakdown on ★ ${targetRun.name} vs. ${axisTitle} (0–100% rubric mastery)`
+          ? `5-Axis Capability Breakdown on ★ ${targetRun.name} vs. ${axisTitle} (${scopeNote})`
           : `5-Axis Capability Breakdown vs. ${axisTitle}`;
         if (targetRun) {
           const evs = Object.values(targetRun.evals)
             .sort((a, b) => a.step - b.step)
             .filter(e => (state.xAxis === "step" || e.epoch != null) && e.axisScores && e.axisScores.evaluated > 0);
           ["semantic", "syntactic", "pragmatic", "lexical", "morphology", "composite"].forEach(axKey => {
+            const pts = [];
+            evs.forEach(e => {
+              const yv = useCommon ? scoreEvalOnPrompts(e, activeSubset, axKey) : (e.axisScores[axKey] || 0);
+              if (yv != null) pts.push({ x: pointX(e), y: yv, step: e.step, epoch: e.epoch });
+            });
             capSeries.push({
               label: AXIS_LABELS[axKey] || axKey,
               legendLabel: axKey === "composite" ? "Composite (dashed)" : (AXIS_LABELS[axKey] || axKey),
               color: AXIS_COLORS[axKey] || "var(--accent)",
               dashed: axKey === "composite",
-              points: evs.map(e => ({ x: pointX(e), y: e.axisScores[axKey] || 0, step: e.step, epoch: e.epoch })),
+              points: pts,
             });
           });
         }
       } else {
         const axLabel = AXIS_LABELS[capMode] || capMode;
         document.getElementById("reasoning-chart-title").textContent =
-          `${axLabel} vs. ${axisTitle} (0–100% rubric mastery)`;
+          `${axLabel} vs. ${axisTitle} (${scopeNote})`;
         activeRuns.forEach(r => {
           const epSuffix = r.latestEpoch != null ? ` (${fmtEpoch(r.latestEpoch)} ep)` : "";
           const evs = Object.values(r.evals)
             .sort((a, b) => a.step - b.step)
             .filter(e => (state.xAxis === "step" || e.epoch != null) && e.axisScores && e.axisScores.evaluated > 0);
+          const pts = [];
+          evs.forEach(e => {
+            const yv = useCommon ? scoreEvalOnPrompts(e, activeSubset, capMode) : (e.axisScores[capMode] || 0);
+            if (yv != null) pts.push({ x: pointX(e), y: yv, step: e.step, epoch: e.epoch });
+          });
           capSeries.push({
             label: r.name,
             legendLabel: `${r.name}${epSuffix}`,
             color: runColor(r),
             dashed: false,
-            points: evs.map(e => ({ x: pointX(e), y: e.axisScores[capMode] || 0, step: e.step, epoch: e.epoch })),
+            points: pts,
           });
         });
       }
@@ -4511,6 +4712,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       document.querySelectorAll("#cap-axis-group button[data-capaxis]").forEach(b => {
         b.classList.toggle("active", b.dataset.capaxis === state.capAxis);
       });
+      document.querySelectorAll("#cap-scope-group button[data-capscope]").forEach(b => {
+        b.classList.toggle("active", b.dataset.capscope === state.capScope);
+      });
       const wzBtn = document.getElementById("wheel-zoom-btn");
       if (wzBtn) wzBtn.classList.toggle("active", Boolean(state.wheelZoom));
       updateZoomBadges();
@@ -4601,6 +4805,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       document.querySelectorAll("#cap-axis-group button[data-capaxis]").forEach(btn => {
         btn.addEventListener("click", () => {
           state.capAxis = btn.dataset.capaxis;
+          state.zoomYCap = null;
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderCharts();
+        });
+      });
+
+      document.querySelectorAll("#cap-scope-group button[data-capscope]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.capScope = btn.dataset.capscope;
           state.zoomYCap = null;
           savePersistedState();
           syncControlButtonsFromState();

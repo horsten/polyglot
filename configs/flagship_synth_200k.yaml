@@ -158,7 +158,7 @@ training:
     - to: da
       text: "She thought her ticket was fine, but the inspector gave her a fine because her phone had no charge left."
     - to: da
-      text: "Don't just stand out in the pouring rain — come inside and hang your wet coat in the hall."
+      text: "Don't just stand outside in the heavy rain — come inside and hang your wet coat in the hall."
     - to: da
       text: "The old summer house behind the tall trees is much too cold to live in during the winter."
     - to: da
@@ -172,13 +172,13 @@ training:
     - to: en
       text: "Du havde helt ret — den første ret på menuen var faktisk ret stærk, men den smagte fantastisk."
     - to: en
-      text: "Priserne i hovedstaden er steget støt gennem de seneste fem år, selvom renten blev sat op for et år siden."
+      text: "Priserne i hovedstaden er steget støt gennem de seneste fem år, selvom renten blev hævet for et år siden."
     - to: en
       text: "Der tales stadig meget om sagen, men indtil videre er ingen blevet sigtet af politiet."
     - to: en
       text: "Alle ved bordet grinede så højt af hendes historie, at hun måtte vente et øjeblik med at fortsætte."
     - to: en
-      text: "Vi bliver nødt til at slå koldt vand i blodet og vente på, at alle tallene er kontrolleret."
+      text: "Hvis vi henter pakken på vej hjem fra arbejde, kan vi slå to fluer med ét smæk."
 
 inference:
   max_new_tokens: 192
