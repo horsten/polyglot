@@ -157,7 +157,17 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
     assert res_cmp.exit_code == 0, res_cmp.stdout
     assert "Delta (B - A)" in res_cmp.stdout
 
-    # 7. Export side-by-side HTML & Markdown canary comparison report
+    # 7. Export side-by-side HTML & Markdown canary comparison report (default --no-backfill)
+    # Simulate a historical step-2 eval logged before new canary prompts were added:
+    metrics_path = ckpt_dir / "metrics.jsonl"
+    patched_lines = []
+    for raw_line in metrics_path.read_text(encoding="utf-8").splitlines():
+        row = json.loads(raw_line)
+        if row.get("type") == "eval" and row.get("step") == 2:
+            row.pop("canaries", None)
+        patched_lines.append(json.dumps(row))
+    metrics_path.write_text("\n".join(patched_lines) + "\n", encoding="utf-8")
+
     html_report = tmp_path / "report.html"
     md_report = tmp_path / "report.md"
     res_rep = runner.invoke(
@@ -184,9 +194,35 @@ def test_cli_prepare_train_translate_and_evaluate_pipeline(tmp_path: Path) -> No
     assert 'data-xaxis="epoch"' in html_text
     assert 'data-xaxis="log_epoch"' in html_text
     assert 'id="run-toggle-bar"' in html_text
+    assert 'id="module-tabs"' in html_text
+    assert 'data-mod="matrix"' in html_text
+    assert 'data-yzoom="endgame"' in html_text
     assert "polyglot_report_ui_state_v1" in html_text
     assert ckpt_dir.name in html_text
-    assert (ckpt_dir / "backfill_cache.json").exists()
+    cache_file = ckpt_dir / "backfill_cache.json"
+    assert cache_file.exists()
+    # Default (--no-backfill) caches saved_beams for best.pt, without scanning step_*.pt into greedy_steps
+    cache_default = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert cache_default.get("greedy_steps") == {}
+
+    # Passing --backfill explicitly populates historical greedy_steps from archived step_*.pt
+    res_rep_bf = runner.invoke(
+        app,
+        [
+            "report",
+            str(ckpt_dir),
+            "--html", str(html_report),
+            "--markdown", str(md_report),
+            "--archive-dir", str(archive_dir),
+            "--beams", "1",
+            "--device", "cpu",
+            "--backfill",
+        ],
+    )
+    assert res_rep_bf.exit_code == 0, res_rep_bf.stdout
+    cache_bf = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert "2" in cache_bf.get("greedy_steps", {})
+    assert len(cache_bf["greedy_steps"]["2"]) >= 14
 
     # 8. Audit corpus coverage (OOV vs. reasoning diagnostic)
     res_cov = runner.invoke(

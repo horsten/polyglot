@@ -686,9 +686,16 @@ def report_cmd(
         bool,
         typer.Option(
             "--eval-saved/--no-eval-saved",
-            help="Also decode all canary prompts on saved best.pt/latest.pt checkpoints with beam search.",
+            help="Decode canary prompts on saved best.pt/latest.pt checkpoints with beam search (cached in backfill_cache.json).",
         ),
     ] = True,
+    backfill: Annotated[
+        bool,
+        typer.Option(
+            "--backfill/--no-backfill",
+            help="Scan local and archived step_XXXXXX.pt checkpoints to backfill missing historical canary prompts (off by default).",
+        ),
+    ] = False,
     beams: Annotated[
         int,
         typer.Option("--beams", "-b", help="Beam width when evaluating saved .pt checkpoints."),
@@ -734,6 +741,7 @@ def report_cmd(
         html_out=html_out,
         markdown_out=markdown_out,
         eval_saved=eval_saved,
+        backfill=backfill,
         beams=beams,
         device=device,
         archive_dir=archive_dir,

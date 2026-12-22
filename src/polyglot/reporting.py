@@ -41,6 +41,7 @@ class CanaryPrompt:
     target_lang: str  # "en" or "da"
     src: str
     note: str = ""
+    category: str = "pragmatics"  # "pragmatics", "cultural", "syntax", or "custom"
 
     @property
     def key(self) -> str:
@@ -91,6 +92,7 @@ class RunSummary:
     latest_epoch: float | None = None
     max_epochs: float | None = None
     default_visible: bool = True
+    group: str = "other"  # "flagship", "multi_epoch", "sweep_60k", "baseline", or "other"
     evals: dict[int, EvalRecord] = field(default_factory=dict)
     saved_checkpoints: list[SavedCheckpointResult] = field(default_factory=list)
 
@@ -106,102 +108,118 @@ class ComparisonBundle:
     shared_steps: list[int]
 
 
-_KNOWN_PROMPT_META: list[tuple[str, str, str, str]] = [
+_KNOWN_PROMPT_META: list[tuple[str, str, str, str, str]] = [
     (
         "nødt til at finde bilen",
         "car_da_en",
         "Car #1 (da→en): 'nødt til'",
         "OPUS-100 val[0] — tests modal obligation ('has to' / 'needs to') & subject agreement.",
+        "syntax",
     ),
     (
         "get to the car",
         "car_en_da",
         "Car #2 (en→da): 'hen' watch",
         "OPUS-100 val[0] — tests zero-trigger Danish directional particle ('hen til bilen') & 'nødt til'.",
+        "pragmatics",
     ),
     (
         "leave Copenhagen tonight",
         "copenhagen_en_da",
         "Copenhagen (en→da): clause & adverb",
         "Tests single 'desværre' placement (avoiding double-adverb repetition) & 'forlade København i aften'.",
+        "syntax",
     ),
     (
         "get over to the station",
         "station_en_da",
         "Station / Train (en→da): 'over til'",
         "Tests spatial particle 'over til stationen' & temporal 'før det sidste tog kører/går'.",
+        "syntax",
     ),
     (
         "rødgrød med fløde",
         "roedgroed_da_en",
         "Rødgrød med fløde (da→en): cultural OOV",
         "Tests Danish idiom 'Det kan da slet ikke passe' + culinary compound 'rødgrød med fløde'.",
+        "cultural",
     ),
     (
         "toget til Aarhus",
         "aarhus_da_en",
         "Aarhus / Weather (da→en): V2 & 'ellers'",
         "Tests Danish V2 inversion ('I morgen tager vi...') & conditional 'hvis vejret ellers tillader det'.",
+        "syntax",
     ),
     (
         "klassisk dansk smørrebrød",
         "smoerrebroed_da_en",
         "Smørrebrød & Aegean (da→en): compounds",
         "Tests cultural compound 'smørrebrød' & geographic proper noun 'Det Ægæiske Hav' ('the Aegean Sea').",
+        "cultural",
     ),
     (
         "Danish berry pudding with cream",
         "berry_pudding_en_da",
         "Berry pudding (en→da): culinary reverse",
         "Tests 'bærpudding / rødgrød med fløde' & compound 'sommeraften'.",
+        "cultural",
     ),
     (
         "as easy as it looked",
         "told_you_jo_en_da",
         "Presupposition 'jo' (en→da): 'sagde jo'",
         "Zero-trigger particle: English stress on 'I told you...' naturally elicits Danish 'Jeg sagde jo...'.",
+        "pragmatics",
     ),
     (
         "appointment tomorrow morning, have you",
         "tag_vel_en_da",
         "Epistemic tag 'vel' (en→da): 'have you?' → 'vel?'",
         "Non-isomorphic tag question: idiomatic Danish replaces English 'have you?' with 'vel?' (avoiding calque 'har du?').",
+        "pragmatics",
     ),
     (
         "quiet weekend at home",
         "weekend_glaeder_en_da",
         "Reflexive & locative (en→da): 'glæder mig' & 'derhjemme'",
         "Tests idiomatic Danish reflexive 'glæder mig til' (vs. 'ser frem til') & static locative '(der)hjemme' (vs. directional 'hjem').",
+        "pragmatics",
     ),
     (
         "back door is locked",
         "back_door_lige_en_da",
         "Minimizer 'lige' (en→da): 'Vent lige...'",
         "High-bar zero-trigger immediacy particle: idiomatic Danish inserts 'lige' ('Vent lige...') & compound 'bagdøren'.",
+        "pragmatics",
     ),
     (
         "slipper vi i det mindste for",
         "slippe_for_da_en",
         "Untranslatable 'slippe for' (da→en): 'don't have to'",
         "Danish 'slippe for at [V]' ('not have to / avoid') has no 1-to-1 English verb; literal traps yield 'get rid of' or 'let go'.",
+        "pragmatics",
     ),
     (
         "åbner vinduet et øjeblik",
         "vel_vinduet_da_en",
         "Modal 'vel' + 'gør ikke noget' (da→en): politeness",
         "Stacks 'Det gør ikke noget' ('doesn't matter / don't mind', not 'do anything') + epistemic particle 'vel' ('I guess / ...?').",
+        "pragmatics",
     ),
     (
         "bænken nede ved havnen og spillede skak",
         "sad_spillede_da_en",
         "Postural 'sad ... og spillede' (da→en): progressive & dropped 'og'",
         "Danish postural pseudo-coordination ('sad ... og spillede') maps best to English 'sitting ... playing chess' (dropping pseudo-coordinator 'og').",
+        "pragmatics",
     ),
     (
         "ingen kom noget til i ulykken",
         "kom_noget_til_da_en",
         "Idiom 'kom noget til' (da→en): 'got hurt'",
         "High-bar idiomatic inversion: 'ingen kom noget til' means 'no one got hurt/injured' (not 'came to the accident') + 'trods alt' ('after all').",
+        "pragmatics",
     ),
 ]
 
@@ -209,7 +227,7 @@ _KNOWN_PROMPT_META: list[tuple[str, str, str, str]] = [
 def _classify_prompt(direction: str, src: str, index: int) -> CanaryPrompt:
     target_lang = "en" if direction == "da->en" else "da"
     src_lower = src.lower()
-    for needle, pid, title, note in _KNOWN_PROMPT_META:
+    for needle, pid, title, note, category in _KNOWN_PROMPT_META:
         if needle.lower() in src_lower:
             return CanaryPrompt(
                 id=pid,
@@ -218,6 +236,7 @@ def _classify_prompt(direction: str, src: str, index: int) -> CanaryPrompt:
                 target_lang=target_lang,
                 src=src,
                 note=note,
+                category=category,
             )
     short = src if len(src) <= 38 else (src[:35] + "...")
     return CanaryPrompt(
@@ -227,7 +246,21 @@ def _classify_prompt(direction: str, src: str, index: int) -> CanaryPrompt:
         target_lang=target_lang,
         src=src,
         note="",
+        category="custom",
     )
+
+
+def _classify_run_group(name: str, max_steps: int) -> str:
+    low = name.lower()
+    if low.startswith("flagship"):
+        return "flagship"
+    if re.match(r"^s\d+_", low):
+        return "sweep_60k"
+    if max_steps >= 100_000:
+        return "multi_epoch"
+    if low in ("default_60m", "augmented_60m") or low.startswith("polar_express"):
+        return "baseline"
+    return "other"
 
 
 def detect_milestones(direction: str, src: str, hyp: str) -> list[dict[str, str]]:
@@ -710,6 +743,7 @@ def _parse_single_run_logs(
         latest_epoch=latest_epoch,
         max_epochs=max_epochs,
         default_visible=(run_dir.name not in _SUPERSEDED_RUN_NAMES),
+        group=_classify_run_group(run_dir.name, max_steps),
         evals=dict(sorted(evals_by_step.items())),
     )
     return summary, cfg, discovered_prompts
@@ -719,12 +753,14 @@ def _evaluate_saved_checkpoints_for_run(
     run: RunSummary,
     prompts: list[CanaryPrompt],
     *,
+    eval_saved: bool = True,
+    backfill: bool = False,
     beams: int,
     device_spec: str,
     archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
 ) -> None:
-    """Evaluate `best.pt` / `latest.pt` and backfill missing canaries from local/archived `step_*.pt`."""
-    if not prompts:
+    """Evaluate `best.pt` / `latest.pt` (if `eval_saved`) and optionally backfill `step_*.pt` (if `backfill`)."""
+    if not prompts or (not eval_saved and not backfill):
         return
 
     backfill_cache = _load_backfill_cache(run.run_dir)
@@ -741,16 +777,23 @@ def _evaluate_saved_checkpoints_for_run(
             configure_cuda_performance(resolved_dev)
         return resolved_dev
 
-    step_ckpt_map: dict[str, Path] = {}
-    if archive_dir is not None:
-        arch_run = archive_dir / run.name
-        if arch_run.exists():
-            for p in sorted(arch_run.glob("step_*.pt")):
-                step_ckpt_map[p.name] = p
-    for p in sorted(run.run_dir.glob("step_*.pt")):
-        step_ckpt_map[p.name] = p
-    step_ckpts = [step_ckpt_map[k] for k in sorted(step_ckpt_map)]
-    named_ckpts = [p for name in ("best.pt", "latest.pt") if (p := run.run_dir / name).exists()]
+    step_ckpts: list[Path] = []
+    if backfill:
+        step_ckpt_map: dict[str, Path] = {}
+        if archive_dir is not None:
+            arch_run = archive_dir / run.name
+            if arch_run.exists():
+                for p in sorted(arch_run.glob("step_*.pt")):
+                    step_ckpt_map[p.name] = p
+        for p in sorted(run.run_dir.glob("step_*.pt")):
+            step_ckpt_map[p.name] = p
+        step_ckpts = [step_ckpt_map[k] for k in sorted(step_ckpt_map)]
+
+    named_ckpts = (
+        [p for name in ("best.pt", "latest.pt") if (p := run.run_dir / name).exists()]
+        if eval_saved
+        else []
+    )
 
     def _drop_file_page_cache(ckpt_path: Path) -> None:
         """Evict one-shot 590 MB checkpoint pages from Linux cgroup page cache after loading."""
@@ -904,24 +947,25 @@ def _evaluate_saved_checkpoints_for_run(
             )
         )
 
-        # Also backfill greedy translations for that exact step if missing from metrics.jsonl
-        rec = run.evals.get(step)
-        if rec is not None:
-            missing_greedy = [p for p in prompts if p.key not in rec.translations]
-            if missing_greedy:
-                if beams == 1:
-                    g_sub = {p.key: cached_trans[p.key] for p in missing_greedy if p.key in cached_trans}
-                else:
-                    try:
-                        g_sub, _ = _translate_subset(ckpt_path, missing_greedy, num_beams=1)
-                    except Exception:
-                        g_sub = {}
-                step_bucket = greedy_cache.setdefault(str(step), {})
-                for k, v in g_sub.items():
-                    rec.translations.setdefault(k, v)
-                    if step_bucket.get(k) != v:
-                        step_bucket[k] = v
-                        cache_dirty = True
+        # Also backfill greedy translations for that exact step ONLY when `--backfill` is enabled
+        if backfill:
+            rec = run.evals.get(step)
+            if rec is not None:
+                missing_greedy = [p for p in prompts if p.key not in rec.translations]
+                if missing_greedy:
+                    if beams == 1:
+                        g_sub = {p.key: cached_trans[p.key] for p in missing_greedy if p.key in cached_trans}
+                    else:
+                        try:
+                            g_sub, _ = _translate_subset(ckpt_path, missing_greedy, num_beams=1)
+                        except Exception:
+                            g_sub = {}
+                    step_bucket = greedy_cache.setdefault(str(step), {})
+                    for k, v in g_sub.items():
+                        rec.translations.setdefault(k, v)
+                        if step_bucket.get(k) != v:
+                            step_bucket[k] = v
+                            cache_dirty = True
 
     if cache_dirty:
         _save_backfill_cache(run.run_dir, backfill_cache)
@@ -931,6 +975,7 @@ def build_comparison_bundle(
     run_dirs: list[Path],
     *,
     eval_saved: bool = True,
+    backfill: bool = False,
     beams: int = 4,
     device: str = "cpu",
     archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
@@ -976,11 +1021,13 @@ def build_comparison_bundle(
         for idx, (direction, src) in enumerate(ordered_pairs)
     ]
 
-    if eval_saved:
+    if eval_saved or backfill:
         for run in runs:
             _evaluate_saved_checkpoints_for_run(
                 run,
                 prompts,
+                eval_saved=eval_saved,
+                backfill=backfill,
                 beams=beams,
                 device_spec=device,
                 archive_dir=archive_dir,
@@ -1171,6 +1218,7 @@ def _bundle_to_json_dict(bundle: ComparisonBundle) -> dict[str, Any]:
             "targetLang": p.target_lang,
             "src": p.src,
             "note": p.note,
+            "category": p.category,
         }
         for p in bundle.prompts
     ]
@@ -1231,6 +1279,8 @@ def _bundle_to_json_dict(bundle: ComparisonBundle) -> dict[str, Any]:
                 "latestEpoch": r.latest_epoch,
                 "maxEpochs": r.max_epochs,
                 "defaultVisible": r.default_visible,
+                "group": r.group,
+                "isActive": bool(0 < r.latest_step < r.max_steps),
                 "meanTokPerSec": r.mean_tok_per_sec,
                 "bestEvalStep": r.best_eval_step,
                 "bestValLoss": r.best_val_loss,
@@ -1596,7 +1646,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       transition: opacity 0.12s, border-color 0.12s, background 0.12s;
     }
     .run-pill.off {
-      opacity: 0.48;
+      opacity: 0.45;
       background: transparent;
       border-style: dashed;
       color: var(--muted);
@@ -1608,75 +1658,260 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       border-radius: 5px;
       color: var(--muted);
     }
+    .live-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--good-bg);
+      color: var(--good-fg);
+      letter-spacing: 0.03em;
+    }
+    .module-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 8px 10px;
+      margin-bottom: 14px;
+      position: sticky;
+      top: 8px;
+      z-index: 20;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.22);
+    }
+    .module-nav button {
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 8px;
+    }
+    .cat-tag {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+    .cat-pragmatics { background: rgba(192, 132, 252, 0.14); color: #d8b4fe; border-color: rgba(192, 132, 252, 0.3); }
+    html.light .cat-pragmatics { background: rgba(124, 58, 237, 0.1); color: #6d28d9; }
+    .cat-cultural { background: rgba(251, 146, 60, 0.14); color: #fdba74; border-color: rgba(251, 146, 60, 0.3); }
+    html.light .cat-cultural { background: rgba(234, 88, 12, 0.1); color: #c2410c; }
+    .cat-syntax { background: var(--info-bg); color: var(--info-fg); border-color: rgba(56, 189, 248, 0.28); }
+    .select-box {
+      background: var(--code-bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 5px 9px;
+      font-size: 12px;
+    }
+    .mini-btn {
+      padding: 2px 7px;
+      font-size: 11px;
+      border-radius: 5px;
+    }
+    .star-btn {
+      padding: 1px 6px;
+      font-size: 12px;
+      border-radius: 5px;
+      border-color: transparent;
+      background: transparent;
+      color: var(--muted);
+    }
+    .star-btn.is-anchor {
+      color: #facc15;
+      background: rgba(250, 204, 21, 0.12);
+      border-color: rgba(250, 204, 21, 0.35);
+    }
+    .delta-good { color: var(--good-fg); font-weight: 650; }
+    .delta-bad { color: var(--warn-fg); }
+    .sortable-th { cursor: pointer; user-select: none; }
+    .sortable-th:hover { color: var(--text); }
+    .matrix-cell-good { background: rgba(16, 185, 129, 0.08); cursor: pointer; }
+    .matrix-cell-warn { background: rgba(245, 158, 11, 0.09); cursor: pointer; }
+    .matrix-cell-neutral { cursor: pointer; }
+    .stacked-row {
+      display: grid;
+      grid-template-columns: 230px 1fr;
+      gap: 12px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border);
+      align-items: baseline;
+    }
+    .stacked-row:last-child { border-bottom: none; }
+    .stacked-row.same-as-anchor { opacity: 0.72; }
+    @media (max-width: 720px) {
+      .stacked-row { grid-template-columns: 1fr; gap: 3px; }
+    }
+    .hover-inspector {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 13px;
+      margin-bottom: 14px;
+      font-size: 12px;
+      min-height: 36px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
   </style>
 </head>
 <body>
   <div class="wrap">
     <header>
       <div>
-        <h1>Polyglot — Side-by-Side Canary &amp; Checkpoint Report</h1>
+        <h1>Polyglot — Interactive Canary &amp; Optimizer Comparison</h1>
         <div class="sub">
           Generated <span class="mono" id="gen-time"></span> &middot;
-          Refresh anytime with <code class="cmd-pill">uv run polyglot report</code>
+          <span class="mono" id="summary-counts"></span> &middot;
+          Refresh fast: <code class="cmd-pill">uv run polyglot report --device 5090</code>
+          <span style="opacity:0.8;">(add <code>--backfill</code> only for archived <code>step_*.pt</code>)</span>
         </div>
       </div>
       <div class="btn-group">
-        <button id="theme-btn" type="button">Toggle Light / Dark</button>
+        <button id="theme-btn" type="button">Light / Dark</button>
       </div>
     </header>
 
-    <div class="toolbar" id="run-toggle-bar" style="margin-bottom: 14px; padding: 9px 14px;">
-      <div class="btn-group" id="run-pills" style="flex: 1;"></div>
-      <div class="btn-group">
-        <button type="button" id="runs-default-btn" title="Show default_60m, augmented_60m, and new runs">Default Runs</button>
-        <button type="button" id="runs-all-btn" title="Show all runs">All Runs</button>
+    <div class="toolbar" id="run-toggle-bar" style="margin-bottom: 12px; padding: 10px 14px; flex-direction: column; align-items: stretch; gap: 9px;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+        <div class="btn-group" id="run-preset-group">
+          <span class="sub" style="font-weight:600;margin-right:2px;">Run Presets:</span>
+          <button type="button" data-rpreset="flagships" title="Active live runs, flagships, augmented_d2z_60m, s5_fast_adamw & s2_quad_lr">Flagships &amp; Winners</button>
+          <button type="button" data-rpreset="top5" title="Top 5 runs by Best Val NLL + any active runs">Top 5 NLL</button>
+          <button type="button" data-rpreset="multi_epoch" title="120k+ multi-epoch runs + active runs">120k+ Multi-Epoch</button>
+          <button type="button" data-rpreset="sweep_60k" title="Controlled 60k factorial sweep (S0..S6)">60k Sweep (S0–S6)</button>
+          <button type="button" data-rpreset="baselines" title="OPUS-100 vs Augmented baselines + active runs">Baselines</button>
+          <button type="button" id="runs-default-btn" data-rpreset="default" title="Default visible runs">Default</button>
+          <button type="button" id="runs-all-btn" data-rpreset="all" title="Show every run">All</button>
+        </div>
+        <div class="btn-group">
+          <label class="sub" for="anchor-select">★ Δ Anchor:</label>
+          <select id="anchor-select" class="select-box mono"></select>
+          <button type="button" id="toggle-pills-drawer" class="mini-btn" title="Collapse or expand individual run pills">Pills ▾</button>
+        </div>
       </div>
+      <div class="btn-group" id="run-pills" style="padding-top:2px;"></div>
     </div>
 
-    <section class="cards-grid" id="run-cards"></section>
+    <nav class="module-nav" id="module-tabs">
+      <button type="button" data-mod="overview" class="active">1. Overview &amp; Curves</button>
+      <button type="button" data-mod="matrix">2. Milestone Matrix</button>
+      <button type="button" data-mod="saved">3. Beam Head-to-Head</button>
+      <button type="button" id="view-timeline" data-mod="timeline">4. Canary Timelines</button>
+      <button type="button" id="view-snapshot" data-mod="snapshot">5. Step Snapshot</button>
+      <button type="button" data-mod="all">All-in-One</button>
+    </nav>
 
-    <div class="toolbar" style="margin-bottom: 12px; padding: 9px 14px;">
-      <div class="sub">
-        <strong style="color:var(--text);">Validation Trajectories</strong>
-        &middot; open rings mark epoch milestones (<code>1ep</code>, <code>5ep</code>, <code>10ep</code>, <code>20ep</code>); hover any point for exact step &amp; epoch
+    <section id="sec-overview">
+      <div class="prompt-block" style="margin-bottom: 16px;">
+        <div class="prompt-head" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+          <div>
+            <div class="prompt-title">Run Leaderboard <span class="sub" id="leaderboard-subtitle" style="font-weight:400;"></span></div>
+          </div>
+          <div class="btn-group">
+            <span class="sub">Click ★ to set Δ anchor &middot; Alt+Click any run pill to solo</span>
+            <button type="button" id="toggle-cards-btn" class="mini-btn">Show Cards</button>
+          </div>
+        </div>
+        <div class="table-scroll" style="max-height:none;">
+          <table id="leaderboard-table"></table>
+        </div>
       </div>
-      <div class="btn-group" id="xaxis-group">
-        <span class="sub" style="margin-right:4px;">X-Axis:</span>
-        <button type="button" data-xaxis="step" class="active">Steps (+ Epoch tags)</button>
-        <button type="button" data-xaxis="epoch">Epochs (Linear)</button>
-        <button type="button" data-xaxis="log_epoch">Epochs (Log₁₀)</button>
-      </div>
-    </div>
 
-    <section class="charts-grid">
-      <div class="card">
-        <h2 id="loss-chart-title">Validation NLL Loss vs. Step (lower is better)</h2>
-        <div id="loss-chart"></div>
+      <div class="cards-grid" id="run-cards" style="display:none;"></div>
+
+      <div class="toolbar" style="margin-bottom: 10px; padding: 9px 14px;">
+        <div class="btn-group" id="xaxis-group">
+          <span class="sub" style="font-weight:600;margin-right:2px;">X-Axis:</span>
+          <button type="button" data-xaxis="step" class="active">Steps (+ Epoch tags)</button>
+          <button type="button" data-xaxis="epoch">Epochs (Linear)</button>
+          <button type="button" data-xaxis="log_epoch">Epochs (Log₁₀)</button>
+        </div>
+        <div class="btn-group" id="yzoom-group">
+          <span class="sub" style="font-weight:600;margin-right:2px;">NLL Zoom:</span>
+          <button type="button" data-yzoom="full" class="active">Full Range</button>
+          <button type="button" data-yzoom="mid">Mid (≤ 2.25)</button>
+          <button type="button" data-yzoom="endgame">Endgame (≤ 1.75)</button>
+        </div>
       </div>
-      <div class="card">
-        <h2 id="bleu-chart-title">Validation SacreBLEU vs. Step (solid: da→en, dashed: en→da)</h2>
-        <div id="bleu-chart"></div>
+
+      <div class="hover-inspector mono" id="chart-hover-bar">
+        <span class="sub">Hover any data point on the NLL or SacreBLEU chart to inspect exact step, fractional epoch, and Δ vs ★ anchor across runs.</span>
+      </div>
+
+      <div class="charts-grid">
+        <div class="card">
+          <h2 id="loss-chart-title">Validation NLL Loss vs. Step (lower is better)</h2>
+          <div id="loss-chart"></div>
+        </div>
+        <div class="card">
+          <h2 id="bleu-chart-title">Validation SacreBLEU vs. Step (solid: da→en, dashed: en→da)</h2>
+          <div id="bleu-chart"></div>
+        </div>
       </div>
     </section>
 
-    <section id="saved-section" style="margin-bottom: 22px;"></section>
+    <div class="toolbar" id="prompt-filter-bar" style="display:none; margin-bottom:12px;">
+      <div class="btn-group" id="cat-filter-group">
+        <span class="sub" style="font-weight:600;margin-right:2px;">Probes:</span>
+        <button type="button" data-cat="all" class="active">All</button>
+        <button type="button" data-cat="pragmatics">Subtle Pragmatics</button>
+        <button type="button" data-cat="cultural">Cultural / OOV</button>
+        <button type="button" data-cat="syntax">Core Syntax</button>
+      </div>
+      <div class="btn-group" id="dir-filter-group">
+        <span class="sub" style="font-weight:600;margin-right:2px;">Dir:</span>
+        <button type="button" data-dir="all" class="active">Both</button>
+        <button type="button" data-dir="en->da">en → da</button>
+        <button type="button" data-dir="da->en">da → en</button>
+      </div>
+      <div class="btn-group" id="row-filter-group">
+        <span class="sub" style="font-weight:600;margin-right:2px;">Show:</span>
+        <button type="button" data-rowf="all" class="active">All</button>
+        <button type="button" data-rowf="diff" title="Only prompts where visible runs differ">Differences</button>
+        <button type="button" data-rowf="good" title="Rows with ✓ milestone hits">✓ Hits</button>
+        <button type="button" data-rowf="warn" title="Rows with ⚠ warnings">⚠ Warnings</button>
+      </div>
+      <div>
+        <input type="search" id="search-box" placeholder="Search source / translation / badge (e.g. hen, jo, vel)..." />
+      </div>
+    </div>
 
-    <section>
-      <div class="toolbar">
-        <div class="btn-group">
-          <span class="sub" style="margin-right:4px;">View:</span>
-          <button type="button" id="view-timeline" class="active">By Prompt (Timeline)</button>
-          <button type="button" id="view-snapshot">By Checkpoint Step</button>
+    <section id="sec-matrix" style="display:none; margin-bottom: 22px;"></section>
+
+    <section id="sec-saved" style="display:none; margin-bottom: 22px;">
+      <div class="toolbar" id="saved-controls" style="padding:8px 14px; margin-bottom:12px;">
+        <div class="sub">Direct beam-search decoding on each run's saved <code>best.pt</code> (and <code>latest.pt</code> if newer).</div>
+        <div class="btn-group" id="saved-layout-group">
+          <span class="sub">Layout:</span>
+          <button type="button" data-slayout="stacked" class="active">Stacked (Rows = Runs)</button>
+          <button type="button" data-slayout="table">Wide Matrix (Cols = Runs)</button>
         </div>
+      </div>
+      <div id="saved-section"></div>
+    </section>
+
+    <section id="sec-evolution" style="display:none;">
+      <div class="toolbar" id="timeline-controls" style="padding:8px 14px; margin-bottom:12px;">
         <div class="btn-group" id="step-filter-group">
-          <span class="sub" style="margin-right:4px;">Steps:</span>
-          <button type="button" data-stepfilter="all" class="active">All Logged</button>
-          <button type="button" data-stepfilter="shared">Shared Steps Only</button>
-          <button type="button" data-stepfilter="5k">Every 5,000</button>
+          <span class="sub" style="font-weight:600;margin-right:2px;">Steps:</span>
+          <button type="button" data-stepfilter="changes" class="active" title="Collapse consecutive steps with identical translations across visible runs">Changes Only</button>
+          <button type="button" data-stepfilter="all">All Logged</button>
+          <button type="button" data-stepfilter="shared">Shared Steps</button>
+          <button type="button" data-stepfilter="5k">Every 5k</button>
+          <button type="button" data-stepfilter="10k">Every 10k</button>
         </div>
-        <div>
-          <input type="search" id="search-box" placeholder="Filter translations (e.g. hen, cream, station)..." />
-        </div>
+        <div class="sub" id="timeline-hint">Sticky headers stay pinned while scrolling vertically or horizontally.</div>
       </div>
 
       <div class="tabs" id="prompt-tabs"></div>
@@ -1700,14 +1935,32 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       return pref.length ? pref : DATA.runs.map(r => r.name);
     }
 
+    function pickDefaultAnchor() {
+      for (const cand of ["augmented_d2z_60m", "s0_d2z_anchor", "default_60m"]) {
+        if (DATA.runs.some(r => r.name === cand)) return cand;
+      }
+      return DATA.runs.length ? DATA.runs[0].name : "";
+    }
+
     const STORAGE_KEY = "polyglot_report_ui_state_v1";
 
     const state = {
-      view: "timeline",
+      module: "overview",
       xAxis: "step",
-      stepFilter: "all",
+      yZoom: "full",
+      stepFilter: "changes",
+      catFilter: "all",
+      dirFilter: "all",
+      rowFilter: "all",
+      savedLayout: "stacked",
       promptId: "all",
       search: "",
+      anchorRun: pickDefaultAnchor(),
+      sortBy: "nll",
+      sortAsc: true,
+      showCards: DATA.runs.length <= 6,
+      showPillsDrawer: true,
+      highlightDiff: true,
       visibleRuns: new Set(defaultVisibleNames()),
       snapshotStep: "latest",
       snapshotIdx: Math.max(0, (DATA.sharedSteps.length || DATA.allSteps.length) - 1),
@@ -1720,22 +1973,32 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         const saved = JSON.parse(raw);
         if (!saved || typeof saved !== "object") return;
 
-        if (saved.view === "timeline" || saved.view === "snapshot") {
-          state.view = saved.view;
+        const validMods = ["overview", "matrix", "saved", "timeline", "snapshot", "all"];
+        if (validMods.includes(saved.module)) {
+          state.module = saved.module;
+        } else if (saved.view === "snapshot") {
+          state.module = "snapshot";
         }
-        if (saved.xAxis === "step" || saved.xAxis === "epoch" || saved.xAxis === "log_epoch") {
-          state.xAxis = saved.xAxis;
-        }
-        if (saved.stepFilter === "all" || saved.stepFilter === "shared" || saved.stepFilter === "5k") {
-          state.stepFilter = saved.stepFilter;
+        if (["step", "epoch", "log_epoch"].includes(saved.xAxis)) state.xAxis = saved.xAxis;
+        if (["full", "mid", "endgame"].includes(saved.yZoom)) state.yZoom = saved.yZoom;
+        if (["changes", "all", "shared", "5k", "10k"].includes(saved.stepFilter)) state.stepFilter = saved.stepFilter;
+        if (["all", "pragmatics", "cultural", "syntax"].includes(saved.catFilter)) state.catFilter = saved.catFilter;
+        if (["all", "en->da", "da->en"].includes(saved.dirFilter)) state.dirFilter = saved.dirFilter;
+        if (["all", "diff", "good", "warn"].includes(saved.rowFilter)) state.rowFilter = saved.rowFilter;
+        if (["stacked", "table"].includes(saved.savedLayout)) state.savedLayout = saved.savedLayout;
+        if (["nll", "bleu", "prag", "step", "speed", "name"].includes(saved.sortBy)) state.sortBy = saved.sortBy;
+        if (typeof saved.sortAsc === "boolean") state.sortAsc = saved.sortAsc;
+        if (typeof saved.showCards === "boolean") state.showCards = saved.showCards;
+        if (typeof saved.showPillsDrawer === "boolean") state.showPillsDrawer = saved.showPillsDrawer;
+        if (typeof saved.highlightDiff === "boolean") state.highlightDiff = saved.highlightDiff;
+        if (typeof saved.anchorRun === "string" && DATA.runs.some(r => r.name === saved.anchorRun)) {
+          state.anchorRun = saved.anchorRun;
         }
         if (typeof saved.promptId === "string") {
           const validPrompt = saved.promptId === "all" || DATA.prompts.some(p => p.id === saved.promptId);
           if (validPrompt) state.promptId = saved.promptId;
         }
-        if (typeof saved.search === "string") {
-          state.search = saved.search;
-        }
+        if (typeof saved.search === "string") state.search = saved.search;
         if (saved.snapshotStep === "latest" || typeof saved.snapshotStep === "number") {
           state.snapshotStep = saved.snapshotStep;
         }
@@ -1745,17 +2008,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             if (typeof saved.runVisibility[r.name] === "boolean") {
               if (saved.runVisibility[r.name]) restored.add(r.name);
             } else if (r.defaultVisible !== false) {
-              // Newly appeared runs (e.g. overnight sweep arms) default to visible automatically
               restored.add(r.name);
             }
           });
-          if (restored.size > 0) {
-            state.visibleRuns = restored;
-          }
+          if (restored.size > 0) state.visibleRuns = restored;
         }
-      } catch (_err) {
-        // Ignore malformed or unavailable localStorage
-      }
+      } catch (_err) {}
     }
 
     function savePersistedState() {
@@ -1765,18 +2023,27 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           runVisibility[r.name] = state.visibleRuns.has(r.name);
         });
         const payload = {
-          view: state.view,
+          module: state.module,
           xAxis: state.xAxis,
+          yZoom: state.yZoom,
           stepFilter: state.stepFilter,
+          catFilter: state.catFilter,
+          dirFilter: state.dirFilter,
+          rowFilter: state.rowFilter,
+          savedLayout: state.savedLayout,
           promptId: state.promptId,
           search: state.search,
+          anchorRun: state.anchorRun,
+          sortBy: state.sortBy,
+          sortAsc: state.sortAsc,
+          showCards: state.showCards,
+          showPillsDrawer: state.showPillsDrawer,
+          highlightDiff: state.highlightDiff,
           snapshotStep: state.snapshotStep,
           runVisibility,
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-      } catch (_err) {
-        // Ignore quota / private-browsing storage errors
-      }
+      } catch (_err) {}
     }
 
     function runColor(r) {
@@ -1787,41 +2054,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       return DATA.runs.filter(r => state.visibleRuns.has(r.name));
     }
 
-    function toggleRun(name) {
-      if (state.visibleRuns.has(name)) {
-        if (state.visibleRuns.size <= 1) return; // Keep at least 1 run visible
-        state.visibleRuns.delete(name);
-      } else {
-        state.visibleRuns.add(name);
-      }
-      savePersistedState();
-      renderAll();
-    }
-
-    function renderRunToggles() {
-      const pillsEl = document.getElementById("run-pills");
-      pillsEl.innerHTML = `<span class="sub" style="margin-right:4px;font-weight:600;">Runs:</span>` +
-        DATA.runs.map(r => {
-          const on = state.visibleRuns.has(r.name);
-          const col = runColor(r);
-          const epTag = r.latestEpoch != null ? ` <span class="mono" style="font-size:11px;opacity:0.8;">(${fmtEpoch(r.latestEpoch)}ep)</span>` : "";
-          const dotStyle = on
-            ? `background:${col};border:1.5px solid ${col};`
-            : `background:transparent;border:1.5px solid ${col};`;
-          const pillBorder = on ? `border-color:${col};` : "";
-          return `<button type="button" class="run-pill ${on ? 'on' : 'off'}" data-rname="${esc(r.name)}" style="${pillBorder}" title="Click to toggle ${esc(r.name)}">` +
-            `<span class="run-dot" style="margin-right:0;${dotStyle}"></span>` +
-            `<span>${esc(r.name)}</span>${epTag}</button>`;
-        }).join("");
-      pillsEl.querySelectorAll("button[data-rname]").forEach(btn => {
-        btn.addEventListener("click", () => toggleRun(btn.dataset.rname));
-      });
-
-      const defNames = defaultVisibleNames();
-      const isDefault = state.visibleRuns.size === defNames.length && defNames.every(n => state.visibleRuns.has(n));
-      const isAll = state.visibleRuns.size === DATA.runs.length;
-      document.getElementById("runs-default-btn").classList.toggle("active", isDefault && !isAll);
-      document.getElementById("runs-all-btn").classList.toggle("active", isAll);
+    function getAnchorRunObj() {
+      return DATA.runs.find(r => r.name === state.anchorRun) || visibleRuns()[0] || DATA.runs[0] || null;
     }
 
     function fmtEpoch(ep) {
@@ -1845,8 +2079,324 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }).join("");
     }
 
+    function catBadge(cat) {
+      if (cat === "pragmatics") return `<span class="cat-tag cat-pragmatics">pragmatics</span>`;
+      if (cat === "cultural") return `<span class="cat-tag cat-cultural">cultural/OOV</span>`;
+      if (cat === "syntax") return `<span class="cat-tag cat-syntax">syntax</span>`;
+      return `<span class="cat-tag">${esc(cat || "custom")}</span>`;
+    }
+
+    function matchesSearch(text) {
+      if (!state.search) return true;
+      return String(text || "").toLowerCase().includes(state.search);
+    }
+
+    function runPromptStats(r, p) {
+      const evSteps = Object.keys(r.evals).map(Number).sort((a, b) => a - b);
+      let goodCount = 0;
+      let warnCount = 0;
+      let loggedCount = 0;
+      let firstGoodStep = null;
+      let latestHyp = "";
+      let latestMs = [];
+      let latestStep = 0;
+
+      evSteps.forEach(s => {
+        const ev = r.evals[String(s)];
+        const hyp = ev && ev.translations ? ev.translations[p.key] : "";
+        if (!hyp) return;
+        loggedCount += 1;
+        latestHyp = hyp;
+        latestStep = s;
+        const ms = (ev.milestones && ev.milestones[p.key]) || [];
+        latestMs = ms;
+        if (ms.some(b => b.kind === "good")) {
+          goodCount += 1;
+          if (firstGoodStep === null) firstGoodStep = s;
+        }
+        if (ms.some(b => b.kind === "warn")) warnCount += 1;
+      });
+
+      let finalHyp = latestHyp;
+      let finalMs = latestMs;
+      let finalLabel = latestStep ? `s=${(latestStep / 1000).toFixed(0)}k (G)` : "";
+      if (r.savedCheckpoints && r.savedCheckpoints.length) {
+        const bestSc = r.savedCheckpoints.find(sc => sc.label === "best.pt") || r.savedCheckpoints[0];
+        if (bestSc && bestSc.translations && bestSc.translations[p.key]) {
+          finalHyp = bestSc.translations[p.key];
+          finalMs = (bestSc.milestones && bestSc.milestones[p.key]) || [];
+          finalLabel = `${bestSc.label} (B${bestSc.beams})`;
+        }
+      }
+      const finalHasGood = finalMs.some(b => b.kind === "good");
+      const finalHasWarn = finalMs.some(b => b.kind === "warn");
+      return {
+        goodCount,
+        warnCount,
+        loggedCount,
+        firstGoodStep,
+        finalHyp,
+        finalMs,
+        finalLabel,
+        finalHasGood,
+        finalHasWarn,
+      };
+    }
+
+    function runTotalGoodBadges(r) {
+      let count = 0;
+      DATA.prompts.forEach(p => {
+        const st = runPromptStats(r, p);
+        if (st.finalHasGood) count += 1;
+      });
+      return count;
+    }
+
+    function presetNames(preset) {
+      const all = DATA.runs;
+      if (preset === "all") return all.map(r => r.name);
+      if (preset === "default") return defaultVisibleNames();
+      if (preset === "sweep_60k") {
+        const s = all.filter(r => r.group === "sweep_60k").map(r => r.name);
+        return s.length ? s : defaultVisibleNames();
+      }
+      if (preset === "multi_epoch") {
+        const m = all.filter(r => r.isActive || r.maxSteps >= 100000 || r.group === "flagship").map(r => r.name);
+        return m.length ? m : defaultVisibleNames();
+      }
+      if (preset === "baselines") {
+        const b = all.filter(r => r.isActive || ["default_60m", "augmented_60m", "augmented_d2z_60m"].includes(r.name) || r.group === "flagship").map(r => r.name);
+        return b.length ? b : defaultVisibleNames();
+      }
+      if (preset === "top5") {
+        const active = all.filter(r => r.isActive).map(r => r.name);
+        const top = [...all]
+          .filter(r => r.bestValLoss != null)
+          .sort((a, b) => a.bestValLoss - b.bestValLoss)
+          .slice(0, 5)
+          .map(r => r.name);
+        const merged = Array.from(new Set([...active, ...top]));
+        return merged.length ? merged : defaultVisibleNames();
+      }
+      if (preset === "flagships") {
+        const fav = new Set(["augmented_d2z_60m", "s5_fast_adamw", "s2_quad_lr", "s0_d2z_anchor"]);
+        const f = all.filter(r => r.isActive || r.group === "flagship" || fav.has(r.name)).map(r => r.name);
+        return f.length ? f : defaultVisibleNames();
+      }
+      return defaultVisibleNames();
+    }
+
+    function applyRunPreset(preset) {
+      const names = presetNames(preset);
+      if (!names.length) return;
+      state.visibleRuns = new Set(names);
+      state.snapshotStep = "latest";
+      savePersistedState();
+      renderAll();
+    }
+
+    function toggleRun(name, solo = false) {
+      if (solo) {
+        if (state.visibleRuns.size === 1 && state.visibleRuns.has(name)) {
+          state.visibleRuns = new Set(defaultVisibleNames());
+        } else {
+          state.visibleRuns = new Set([name]);
+        }
+      } else if (state.visibleRuns.has(name)) {
+        if (state.visibleRuns.size <= 1) return;
+        state.visibleRuns.delete(name);
+      } else {
+        state.visibleRuns.add(name);
+      }
+      savePersistedState();
+      renderAll();
+    }
+
+    function filteredPromptsBase() {
+      return DATA.prompts.filter(p => {
+        if (state.catFilter !== "all" && (p.category || "custom") !== state.catFilter) return false;
+        if (state.dirFilter !== "all" && p.direction !== state.dirFilter) return false;
+        return true;
+      });
+    }
+
+    function renderRunToggles() {
+      document.getElementById("summary-counts").textContent =
+        `${state.visibleRuns.size}/${DATA.runs.length} runs · ${DATA.prompts.length} probes`;
+
+      const anchorSel = document.getElementById("anchor-select");
+      anchorSel.innerHTML = DATA.runs.map(r =>
+        `<option value="${esc(r.name)}" ${r.name === state.anchorRun ? "selected" : ""}>${esc(r.name)}</option>`
+      ).join("");
+
+      const pillsEl = document.getElementById("run-pills");
+      pillsEl.style.display = state.showPillsDrawer ? "flex" : "none";
+      document.getElementById("toggle-pills-drawer").textContent =
+        state.showPillsDrawer ? `Pills (${state.visibleRuns.size}/${DATA.runs.length}) ▴` : `Pills (${state.visibleRuns.size}/${DATA.runs.length}) ▾`;
+
+      pillsEl.innerHTML = DATA.runs.map(r => {
+        const on = state.visibleRuns.has(r.name);
+        const col = runColor(r);
+        const epTag = r.latestEpoch != null ? ` <span class="mono" style="font-size:11px;opacity:0.8;">(${fmtEpoch(r.latestEpoch)}ep)</span>` : "";
+        const liveTag = r.isActive ? ` <span class="live-badge">● LIVE</span>` : "";
+        const starTag = r.name === state.anchorRun ? ` <span style="color:#facc15;" title="Δ Anchor">★</span>` : "";
+        const dotStyle = on
+          ? `background:${col};border:1.5px solid ${col};`
+          : `background:transparent;border:1.5px solid ${col};`;
+        const pillBorder = on ? `border-color:${col};` : "";
+        const nllTip = r.bestValLoss != null ? `Best NLL=${r.bestValLoss.toFixed(4)} — ` : "";
+        return `<button type="button" class="run-pill ${on ? 'on' : 'off'}" data-rname="${esc(r.name)}" style="${pillBorder}" title="${nllTip}Click to toggle · Alt+Click to solo">` +
+          `<span class="run-dot" style="margin-right:0;${dotStyle}"></span>` +
+          `<span>${esc(r.name)}</span>${epTag}${liveTag}${starTag}</button>`;
+      }).join("");
+
+      pillsEl.querySelectorAll("button[data-rname]").forEach(btn => {
+        btn.addEventListener("click", ev => toggleRun(btn.dataset.rname, ev.altKey || ev.metaKey));
+      });
+
+      document.querySelectorAll("#run-preset-group button[data-rpreset]").forEach(btn => {
+        const names = presetNames(btn.dataset.rpreset);
+        const match = names.length === state.visibleRuns.size && names.every(n => state.visibleRuns.has(n));
+        btn.classList.toggle("active", match);
+      });
+    }
+
+    function renderLeaderboard() {
+      const table = document.getElementById("leaderboard-table");
+      const activeRuns = visibleRuns();
+      const anchor = getAnchorRunObj();
+      const anchorLoss = anchor && anchor.bestValLoss != null ? anchor.bestValLoss : null;
+
+      document.getElementById("leaderboard-subtitle").textContent =
+        anchor ? `(Δ measured vs ★ ${anchor.name}${anchorLoss != null ? " = " + anchorLoss.toFixed(4) : ""})` : "";
+
+      const rowsData = activeRuns.map(r => {
+        const meanBleu = (r.bestDaEnBleu != null && r.bestEnDaBleu != null)
+          ? 0.5 * (r.bestDaEnBleu + r.bestEnDaBleu)
+          : (r.bestDaEnBleu ?? r.bestEnDaBleu ?? -1);
+        return {
+          r,
+          nll: r.bestValLoss != null ? r.bestValLoss : 999,
+          bleu: meanBleu,
+          prag: runTotalGoodBadges(r),
+          step: r.latestStep,
+          speed: r.meanTokPerSec || 0,
+        };
+      });
+
+      rowsData.sort((a, b) => {
+        let cmp = 0;
+        if (state.sortBy === "nll") cmp = a.nll - b.nll;
+        else if (state.sortBy === "bleu") cmp = b.bleu - a.bleu;
+        else if (state.sortBy === "prag") cmp = b.prag - a.prag;
+        else if (state.sortBy === "step") cmp = b.step - a.step;
+        else if (state.sortBy === "speed") cmp = b.speed - a.speed;
+        else cmp = a.r.name.localeCompare(b.r.name);
+        return state.sortAsc ? cmp : -cmp;
+      });
+
+      const arrow = col => state.sortBy === col ? (state.sortAsc ? " ▴" : " ▾") : "";
+
+      const trs = rowsData.map(({ r, prag }) => {
+        const col = runColor(r);
+        const pct = Math.min(100, (100 * r.latestStep / Math.max(1, r.maxSteps))).toFixed(0);
+        const epTxt = r.latestEpoch != null ? `${fmtEpoch(r.latestEpoch)} ep` : "—";
+        const nllTxt = r.bestValLoss != null
+          ? `<strong>${r.bestValLoss.toFixed(4)}</strong> <span class="sub mono">@${(r.bestEvalStep / 1000).toFixed(0)}k</span>`
+          : "<span class='sub'>warming up…</span>";
+        let deltaHtml = "—";
+        if (anchor && r.name === anchor.name) {
+          deltaHtml = `<span class="sub mono">★ anchor</span>`;
+        } else if (r.bestValLoss != null && anchorLoss != null) {
+          const d = r.bestValLoss - anchorLoss;
+          const cls = d < -0.0005 ? "delta-good" : (d > 0.0005 ? "delta-bad" : "sub");
+          deltaHtml = `<span class="mono ${cls}">${d >= 0 ? "+" : ""}${d.toFixed(4)}</span>`;
+        }
+        const bleuTxt = (r.bestDaEnBleu != null || r.bestEnDaBleu != null)
+          ? `${r.bestDaEnBleu != null ? r.bestDaEnBleu.toFixed(1) : "—"} / ${r.bestEnDaBleu != null ? r.bestEnDaBleu.toFixed(1) : "—"}`
+          : "—";
+        const tps = r.meanTokPerSec > 0 ? `${Math.round(r.meanTokPerSec / 1000)}k/s` : "—";
+        const live = r.isActive ? ` <span class="live-badge">● LIVE</span>` : "";
+        const isAnchor = anchor && r.name === anchor.name;
+
+        return `<tr>
+          <td style="white-space:nowrap;">
+            <button type="button" class="star-btn ${isAnchor ? 'is-anchor' : ''}" data-set-anchor="${esc(r.name)}" title="Set ${esc(r.name)} as ★ Δ Anchor">★</button>
+            <span class="run-dot" style="background:${col};margin-left:3px;"></span>
+            <strong>${esc(r.name)}</strong>${live}
+          </td>
+          <td class="mono sub" style="font-size:11.5px;max-width:340px;">${esc(r.optimizerDesc)}</td>
+          <td style="min-width:140px;">
+            <div class="mono" style="font-size:11.5px;">${r.latestStep.toLocaleString()} / ${r.maxSteps.toLocaleString()} (${pct}%)</div>
+            <div class="progress-track" style="margin:4px 0 0 0;height:5px;">
+              <div class="progress-bar" style="width:${pct}%;background:${col};"></div>
+            </div>
+          </td>
+          <td class="mono">${esc(epTxt)}</td>
+          <td class="mono">${nllTxt}</td>
+          <td>${deltaHtml}</td>
+          <td class="mono">${esc(bleuTxt)}</td>
+          <td class="mono"><span class="badge badge-good" style="margin-left:0;">✓ ${prag}/${DATA.prompts.length}</span></td>
+          <td class="mono sub">${esc(tps)}</td>
+          <td style="white-space:nowrap;">
+            <button type="button" class="mini-btn" data-solo-run="${esc(r.name)}" title="Solo this run">Solo</button>
+            ${activeRuns.length > 1 ? `<button type="button" class="mini-btn" data-hide-run="${esc(r.name)}" title="Hide this run">Hide</button>` : ""}
+          </td>
+        </tr>`;
+      }).join("");
+
+      table.innerHTML = `
+        <thead>
+          <tr>
+            <th class="sortable-th" data-sort="name">Run${arrow("name")}</th>
+            <th>Optimizer &amp; Schedule</th>
+            <th class="sortable-th" data-sort="step">Progress${arrow("step")}</th>
+            <th>Epochs</th>
+            <th class="sortable-th" data-sort="nll">Best Val NLL${arrow("nll")}</th>
+            <th>Δ vs ★</th>
+            <th class="sortable-th" data-sort="bleu">Peak BLEU (da→en / en→da)${arrow("bleu")}</th>
+            <th class="sortable-th" data-sort="prag">Probes ✓${arrow("prag")}</th>
+            <th class="sortable-th" data-sort="speed">Speed${arrow("speed")}</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>${trs}</tbody>`;
+
+      table.querySelectorAll("th[data-sort]").forEach(th => {
+        th.addEventListener("click", () => {
+          const col = th.dataset.sort;
+          if (state.sortBy === col) state.sortAsc = !state.sortAsc;
+          else {
+            state.sortBy = col;
+            state.sortAsc = (col === "nll" || col === "name");
+          }
+          savePersistedState();
+          renderLeaderboard();
+        });
+      });
+      table.querySelectorAll("button[data-set-anchor]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.anchorRun = btn.dataset.setAnchor;
+          savePersistedState();
+          renderAll();
+        });
+      });
+      table.querySelectorAll("button[data-solo-run]").forEach(btn => {
+        btn.addEventListener("click", () => toggleRun(btn.dataset.soloRun, true));
+      });
+      table.querySelectorAll("button[data-hide-run]").forEach(btn => {
+        btn.addEventListener("click", () => toggleRun(btn.dataset.hideRun, false));
+      });
+    }
+
     function renderRunCards() {
       const el = document.getElementById("run-cards");
+      document.getElementById("toggle-cards-btn").textContent = state.showCards ? "Hide Cards" : "Show Cards";
+      if (!state.showCards) {
+        el.style.display = "none";
+        return;
+      }
+      el.style.display = "grid";
       const activeRuns = visibleRuns();
       el.innerHTML = activeRuns.map(r => {
         const color = runColor(r);
@@ -1872,8 +2422,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         return `
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <div style="font-weight:700;font-size:15.5px;">
-                <span class="run-dot" style="background:${color}"></span>${esc(r.name)}
+              <div style="font-weight:700;font-size:15px;">
+                <span class="run-dot" style="background:${color}"></span>${esc(r.name)}${r.isActive ? ' <span class="live-badge">● LIVE</span>' : ''}
               </div>
               <div style="display:flex;align-items:center;gap:7px;">
                 <span class="mono sub">${r.latestStep.toLocaleString()} / ${r.maxSteps.toLocaleString()} (${pct}%)</span>
@@ -1906,6 +2456,30 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       });
     }
 
+    function updateHoverInspector(step) {
+      const bar = document.getElementById("chart-hover-bar");
+      const activeRuns = visibleRuns();
+      const anchor = getAnchorRunObj();
+      const anchorEv = anchor && anchor.evals ? anchor.evals[String(step)] : null;
+      const anchorLoss = anchorEv ? anchorEv.valLoss : null;
+
+      const items = activeRuns.map(r => {
+        const ev = r.evals[String(step)];
+        if (!ev) return null;
+        let dTag = "";
+        if (anchor && r.name !== anchor.name && anchorLoss != null) {
+          const diff = ev.valLoss - anchorLoss;
+          const cls = diff < -0.0005 ? "delta-good" : (diff > 0.0005 ? "delta-bad" : "sub");
+          dTag = ` <span class="${cls}">(${diff >= 0 ? "+" : ""}${diff.toFixed(3)})</span>`;
+        }
+        const bStr = (ev.daEnBleu != null && ev.enDaBleu != null) ? ` BLEU=${ev.daEnBleu.toFixed(1)}/${ev.enDaBleu.toFixed(1)}` : "";
+        return `<span><span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span><strong>${esc(r.name)}</strong>: ${ev.valLoss.toFixed(4)}${dTag}${bStr}</span>`;
+      }).filter(Boolean);
+
+      if (!items.length) return;
+      bar.innerHTML = `<span style="color:var(--accent);font-weight:700;">@ Step ${Number(step).toLocaleString()}:</span> ` + items.join(" &middot; ");
+    }
+
     function renderLineChart(containerId, seriesList, yLabelFmt, opts = {}) {
       const container = document.getElementById(containerId);
       const ptsAll = seriesList.flatMap(s => s.points);
@@ -1915,18 +2489,23 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }
       const mode = state.xAxis || "step";
       const showEndEpoch = Boolean(opts.showEndEpoch);
-      const W = 620, H = 232, padL = 46, padR = showEndEpoch ? 58 : 20, padT = 14, padB = 34;
+      const W = 620, H = 244, padL = 46, padR = showEndEpoch ? 58 : 20, padT = 14, padB = 34;
       let minX = Math.min(...ptsAll.map(p => p.x));
       let maxX = Math.max(...ptsAll.map(p => p.x));
       if (maxX <= minX) maxX = minX + (mode === "step" ? 1000 : 0.5);
       let minY = Math.min(...ptsAll.map(p => p.y));
       let maxY = Math.max(...ptsAll.map(p => p.y));
+
+      if (opts.yCap && maxY > opts.yCap) {
+        maxY = Math.max(minY + 0.08, opts.yCap);
+      }
       const spanY = Math.max(0.05, maxY - minY);
       minY -= spanY * 0.08;
-      maxY += spanY * 0.08;
+      maxY += spanY * 0.06;
 
       const sx = x => padL + ((x - minX) / (maxX - minX)) * (W - padL - padR);
       const sy = y => padT + (1 - (y - minY) / (maxY - minY)) * (H - padT - padB);
+      const clipId = `clip-${containerId}`;
 
       let grid = "";
       for (let i = 0; i <= 4; i++) {
@@ -1944,8 +2523,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           const px = sx(Math.min(maxX, Math.max(minX, lx))).toFixed(1);
           const isOne = epTick === 1;
           grid += `<line x1="${px}" y1="${padT}" x2="${px}" y2="${H - padB}" stroke="${isOne ? 'var(--accent)' : 'var(--border)'}" stroke-dasharray="${isOne ? '4,3' : '2,4'}" stroke-opacity="${isOne ? '0.65' : '0.45'}" stroke-width="${isOne ? '1.3' : '1'}"/>`;
-          const lbl = epTick < 1 ? `${epTick}ep` : `${epTick}ep`;
-          grid += `<text x="${px}" y="${H - 10}" text-anchor="middle" fill="${isOne ? 'var(--accent)' : 'var(--muted)'}" font-weight="${isOne ? '700' : '400'}" font-size="10.5">${lbl}</text>`;
+          grid += `<text x="${px}" y="${H - 10}" text-anchor="middle" fill="${isOne ? 'var(--accent)' : 'var(--muted)'}" font-weight="${isOne ? '700' : '400'}" font-size="10.5">${epTick}ep</text>`;
         });
       } else {
         const xTicks = 5;
@@ -1972,7 +2550,6 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         const d = s.points.map((p, idx) => `${idx === 0 ? "M" : "L"}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ");
         const dash = s.dashed ? `stroke-dasharray="5,4"` : "";
 
-        // Open rings at integer epoch crossings (1ep, 5ep, 10ep, 15ep, 20ep) in Step view
         let rings = "";
         if (!s.dashed && mode === "step") {
           milestoneTargets.forEach(m => {
@@ -1980,18 +2557,21 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
               const p0 = s.points[k - 1], p1 = s.points[k];
               if (p0.epoch != null && p1.epoch != null && p0.epoch < m && p1.epoch >= m) {
                 const t = (m - p0.epoch) / Math.max(1e-6, p1.epoch - p0.epoch);
-                const mx = sx(p0.x + t * (p1.x - p0.x)).toFixed(1);
-                const my = sy(p0.y + t * (p1.y - p0.y)).toFixed(1);
-                rings += `<circle cx="${mx}" cy="${my}" r="3.1" fill="var(--surface)" stroke="${s.color}" stroke-width="1.8"><title>${esc(s.label)}: reached epoch ${m} (~step ${Math.round(p0.step + t * (p1.step - p0.step)).toLocaleString()})</title></circle>`;
+                const yInterp = p0.y + t * (p1.y - p0.y);
+                if (yInterp >= minY && yInterp <= maxY) {
+                  const mx = sx(p0.x + t * (p1.x - p0.x)).toFixed(1);
+                  const my = sy(yInterp).toFixed(1);
+                  rings += `<circle cx="${mx}" cy="${my}" r="3.1" fill="var(--surface)" stroke="${s.color}" stroke-width="1.8"><title>${esc(s.label)}: reached epoch ${m} (~step ${Math.round(p0.step + t * (p1.step - p0.step)).toLocaleString()})</title></circle>`;
+                }
                 break;
               }
             }
           });
         }
 
-        const hits = s.points.map(p => {
+        const hits = s.points.filter(p => p.y >= minY && p.y <= maxY).map(p => {
           const epTxt = p.epoch != null ? `, ep ${fmtEpoch(p.epoch)}` : "";
-          return `<circle class="pt-hit" cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="3.8" fill="${s.color}" fill-opacity="${s.points.length <= 16 ? '0.85' : '0'}"><title>${esc(s.label)} @ step ${p.step.toLocaleString()}${epTxt}: ${yLabelFmt(p.y)}</title></circle>`;
+          return `<circle class="pt-hit" data-hstep="${p.step}" cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="4.2" fill="${s.color}" fill-opacity="${s.points.length <= 16 ? '0.85' : '0'}"><title>${esc(s.label)} @ step ${p.step.toLocaleString()}${epTxt}: ${yLabelFmt(p.y)}</title></circle>`;
         }).join("");
 
         if (showEndEpoch && !s.dashed) {
@@ -1999,17 +2579,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           if (last && last.epoch != null) {
             endLabels.push({
               x: sx(last.x),
-              y: sy(last.y),
+              y: Math.min(H - padB, Math.max(padT + 6, sy(last.y))),
               color: s.color,
               text: `ep ${fmtEpoch(last.epoch)}`,
             });
           }
         }
 
-        return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.1" ${dash}/>` + rings + hits;
+        return `<g clip-path="url(#${clipId})"><path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.1" ${dash}/>${rings}</g>${hits}`;
       }).join("");
 
-      // De-collide end-of-curve epoch tags vertically
       endLabels.sort((a, b) => a.y - b.y);
       const minGap = 11.5;
       for (let i = 1; i < endLabels.length; i++) {
@@ -2019,8 +2598,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }
       const endTagsSvg = endLabels.map(lbl => {
         const clampedY = Math.min(H - padB + 2, Math.max(padT + 6, lbl.y));
-        return `<circle cx="${lbl.x.toFixed(1)}" cy="${sy !== null ? lbl.y.toFixed(1) : clampedY}" r="0" fill="none"/>` +
-          `<text x="${(lbl.x + 5).toFixed(1)}" y="${(clampedY + 3.5).toFixed(1)}" fill="${lbl.color}" font-size="10.2" font-weight="700" font-family="ui-monospace,monospace">${esc(lbl.text)}</text>`;
+        return `<text x="${(lbl.x + 5).toFixed(1)}" y="${(clampedY + 3.5).toFixed(1)}" fill="${lbl.color}" font-size="10.2" font-weight="700" font-family="ui-monospace,monospace">${esc(lbl.text)}</text>`;
       }).join("");
 
       const legend = seriesList.map(s => `
@@ -2031,11 +2609,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
       container.innerHTML = `
         <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;">
+          <defs><clipPath id="${clipId}"><rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}"/></clipPath></defs>
           ${grid}
           ${paths}
           ${endTagsSvg}
         </svg>
         <div style="margin-top:6px;">${legend}</div>`;
+
+      container.querySelectorAll("circle[data-hstep]").forEach(c => {
+        c.addEventListener("mouseenter", () => updateHoverInspector(c.dataset.hstep));
+      });
     }
 
     function pointX(ev) {
@@ -2053,6 +2636,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       document.getElementById("bleu-chart-title").textContent =
         `Validation SacreBLEU vs. ${axisTitle} (solid: da→en, dashed: en→da)`;
 
+      const yCap = state.yZoom === "endgame" ? 1.75 : (state.yZoom === "mid" ? 2.25 : null);
       const activeRuns = visibleRuns();
       const lossSeries = activeRuns.map(r => {
         const epSuffix = r.latestEpoch != null ? ` (${fmtEpoch(r.latestEpoch)} ep)` : "";
@@ -2067,7 +2651,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             .map(e => ({ x: pointX(e), y: e.valLoss, step: e.step, epoch: e.epoch })),
         };
       });
-      renderLineChart("loss-chart", lossSeries, v => v.toFixed(2), { showEndEpoch: true });
+      renderLineChart("loss-chart", lossSeries, v => v.toFixed(2), { showEndEpoch: true, yCap });
 
       const bleuSeries = [];
       activeRuns.forEach(r => {
@@ -2094,67 +2678,253 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       renderLineChart("bleu-chart", bleuSeries, v => v.toFixed(1), { showEndEpoch: false });
     }
 
-    function renderSavedCheckpoints() {
-      const cols = [];
-      visibleRuns().forEach(r => {
-        (r.savedCheckpoints || []).forEach(sc => {
-          cols.push({ runName: r.name, color: runColor(r), sc });
+    function promptPassesRowFilter(p, items) {
+      if (state.search) {
+        const hitPrompt = matchesSearch(p.title) || matchesSearch(p.src) || matchesSearch(p.note);
+        const hitItems = items.some(it =>
+          matchesSearch(it.hyp) || ((it.ms || []).some(b => matchesSearch(b.text)))
+        );
+        if (!hitPrompt && !hitItems) return false;
+      }
+      if (state.rowFilter === "diff") {
+        const hyps = items.map(it => (it.hyp || "").trim()).filter(Boolean);
+        if (new Set(hyps).size <= 1) return false;
+      } else if (state.rowFilter === "good") {
+        if (!items.some(it => (it.ms || []).some(b => b.kind === "good"))) return false;
+      } else if (state.rowFilter === "warn") {
+        if (!items.some(it => (it.ms || []).some(b => b.kind === "warn"))) return false;
+      }
+      return true;
+    }
+
+    function bindTimelineJumpButtons(root) {
+      root.querySelectorAll("[data-jump-pid]").forEach(el => {
+        el.addEventListener("click", () => {
+          state.module = "timeline";
+          state.promptId = el.dataset.jumpPid;
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderVisibleModules();
+          const sec = document.getElementById("sec-evolution");
+          if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
         });
       });
-      const sec = document.getElementById("saved-section");
-      if (!cols.length) {
-        sec.style.display = "none";
-        return;
-      }
-      sec.style.display = "block";
-      const ths = cols.map(c => `
-        <th>
-          <span class="run-dot" style="background:${c.color}"></span>
-          ${esc(c.runName)}/${esc(c.sc.label)}
-          <span class="mono">(s=${c.sc.step.toLocaleString()}, beams=${c.sc.beams})</span>
-        </th>`).join("");
+    }
 
-      const rows = DATA.prompts.map(p => {
-        const tds = cols.map(c => {
-          const hyp = c.sc.translations[p.key] || "";
-          const ms = (c.sc.milestones && c.sc.milestones[p.key]) || [];
-          return `<td>${hyp ? esc(hyp) : '<span class="missing">—</span>'}${renderBadges(ms)}</td>`;
+    function renderMilestoneMatrix() {
+      const sec = document.getElementById("sec-matrix");
+      const activeRuns = visibleRuns();
+      const basePrompts = filteredPromptsBase();
+
+      const filteredRows = [];
+      basePrompts.forEach(p => {
+        const runStats = activeRuns.map(r => ({ r, st: runPromptStats(r, p) }));
+        const filterItems = runStats.map(x => ({ hyp: x.st.finalHyp, ms: x.st.finalMs }));
+        if (!promptPassesRowFilter(p, filterItems)) return;
+        filteredRows.push({ p, runStats });
+      });
+
+      const ths = activeRuns.map(r => {
+        const tot = runTotalGoodBadges(r);
+        return `<th>
+          <div style="white-space:nowrap;">
+            <span class="run-dot" style="background:${runColor(r)}"></span>${esc(r.name)}
+          </div>
+          <div class="mono" style="margin-top:3px;font-weight:500;">
+            <span class="badge badge-good" style="margin-left:0;">✓ ${tot}/${DATA.prompts.length}</span>
+          </div>
+        </th>`;
+      }).join("");
+
+      const trs = filteredRows.map(({ p, runStats }) => {
+        const tds = runStats.map(({ r, st }) => {
+          if (!st.finalHyp && !st.loggedCount) {
+            return `<td class="missing">—</td>`;
+          }
+          const cellCls = st.finalHasGood
+            ? "matrix-cell-good"
+            : (st.finalHasWarn ? "matrix-cell-warn" : "matrix-cell-neutral");
+          const badgesHtml = st.finalMs.length
+            ? renderBadges(st.finalMs).replace('margin-left: 6px', 'margin-left: 0')
+            : `<span class="sub mono" style="font-size:11px;">neutral</span>`;
+          let timingHtml = "";
+          if (st.firstGoodStep != null) {
+            timingHtml = `<div class="step-meta mono">1st ✓ @ ${(st.firstGoodStep / 1000).toFixed(0)}k &middot; ${st.goodCount}/${st.loggedCount} evals</div>`;
+          } else if (st.loggedCount > 0) {
+            timingHtml = `<div class="step-meta mono">0/${st.loggedCount} ✓ evals</div>`;
+          }
+          const tip = `${r.name} [${st.finalLabel}]: ${st.finalHyp}\n(Click to open full timeline)`;
+          return `<td class="${cellCls}" data-jump-pid="${esc(p.id)}" title="${esc(tip)}">
+            <div>${badgesHtml}</div>
+            ${timingHtml}
+          </td>`;
         }).join("");
-        return `
-          <tr>
-            <td style="width:240px;">
-              <div style="font-weight:600;">${esc(p.title)}</div>
-              <div class="sub" style="margin-top:2px;">${esc(p.src)}</div>
-            </td>
-            ${tds}
-          </tr>`;
+
+        return `<tr>
+          <td style="min-width:250px;max-width:310px;cursor:pointer;" data-jump-pid="${esc(p.id)}" title="Click to inspect full step-by-step timeline">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong>${esc(p.title)}</strong>
+              <span class="dir-tag mono">${esc(p.direction)}</span>
+              ${catBadge(p.category)}
+            </div>
+            <div class="sub" style="margin-top:3px;font-size:11.5px;">${esc(p.src)}</div>
+          </td>
+          ${tds}
+        </tr>`;
       }).join("");
 
       sec.innerHTML = `
         <div class="prompt-block">
-          <div class="prompt-head">
-            <div class="prompt-title">Saved Checkpoints Head-to-Head (Beam Search Evaluation)</div>
-            <div class="prompt-note">Direct beam-search decoding across all ${DATA.prompts.length} canary prompts on each run's saved <code>.pt</code> checkpoint(s).</div>
+          <div class="prompt-head" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <div class="prompt-title">Pragmatic &amp; Lexical Milestone Matrix (${filteredRows.length} / ${DATA.prompts.length} probes)</div>
+              <div class="prompt-note">Hover any cell to preview the run's saved beam translation; click any cell or probe title to jump straight to its step-by-step Canary Timeline.</div>
+            </div>
           </div>
-          <div class="table-scroll">
+          ${filteredRows.length ? `
+          <div class="table-scroll" style="max-height:74vh;">
             <table>
-              <thead><tr><th>Canary Prompt</th>${ths}</tr></thead>
-              <tbody>${rows}</tbody>
+              <thead><tr><th>Probe / Canary</th>${ths}</tr></thead>
+              <tbody>${trs}</tbody>
             </table>
-          </div>
+          </div>` : `<div style="padding:16px;" class="sub">No probes match the active category / direction / search filter.</div>`}
         </div>`;
+
+      bindTimelineJumpButtons(sec);
+    }
+
+    function renderSavedCheckpoints() {
+      const cols = [];
+      visibleRuns().forEach(r => {
+        (r.savedCheckpoints || []).forEach(sc => {
+          cols.push({ runName: r.name, color: runColor(r), isActive: r.isActive, sc });
+        });
+      });
+      const sec = document.getElementById("saved-section");
+      if (!cols.length) {
+        sec.innerHTML = `<div class="card sub">No saved <code>best.pt</code> / <code>latest.pt</code> beam-search evaluations available for the selected runs.</div>`;
+        return;
+      }
+
+      const anchorObj = getAnchorRunObj();
+      const anchorCol = (anchorObj && cols.find(c => c.runName === anchorObj.name && c.sc.label === "best.pt"))
+        || (anchorObj && cols.find(c => c.runName === anchorObj.name))
+        || cols[0];
+
+      const prompts = filteredPromptsBase().filter(p => {
+        const items = cols.map(c => ({
+          hyp: c.sc.translations[p.key] || "",
+          ms: (c.sc.milestones && c.sc.milestones[p.key]) || [],
+        }));
+        return promptPassesRowFilter(p, items);
+      });
+
+      if (!prompts.length) {
+        sec.innerHTML = `<div class="card sub">No prompts match the current filter in Beam Head-to-Head view.</div>`;
+        return;
+      }
+
+      if (state.savedLayout === "stacked") {
+        sec.innerHTML = prompts.map(p => {
+          const anchorHyp = anchorCol ? (anchorCol.sc.translations[p.key] || "").trim() : "";
+          const rowsHtml = cols.map(c => {
+            const hyp = c.sc.translations[p.key] || "";
+            const ms = (c.sc.milestones && c.sc.milestones[p.key]) || [];
+            const isAnchorCol = anchorCol && c === anchorCol;
+            const sameAsAnchor = !isAnchorCol && anchorHyp && hyp.trim() === anchorHyp && cols.length >= 3;
+            const starHtml = isAnchorCol ? ` <span style="color:#facc15;" title="★ Δ Anchor">★</span>` : "";
+            const sameTag = sameAsAnchor ? ` <span class="sub mono" style="font-size:10.5px;">(= ★)</span>` : "";
+            return `
+              <div class="stacked-row ${sameAsAnchor ? 'same-as-anchor' : ''}">
+                <div class="mono" style="font-size:12px;">
+                  <span class="run-dot" style="background:${c.color}"></span>
+                  <strong>${esc(c.runName)}</strong><span class="sub">/${esc(c.sc.label)}</span>${starHtml}
+                  <div class="sub" style="font-size:11px;margin-left:15px;">s=${c.sc.step.toLocaleString()} &middot; B${c.sc.beams}</div>
+                </div>
+                <div style="font-size:13.5px;">
+                  ${hyp ? esc(hyp) : '<span class="missing">—</span>'}${renderBadges(ms)}${sameTag}
+                </div>
+              </div>`;
+          }).join("");
+
+          return `
+            <div class="prompt-block">
+              <div class="prompt-head" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:8px;">
+                <div>
+                  <div class="prompt-title">
+                    <span>${esc(p.title)}</span>
+                    <span class="dir-tag mono">${esc(p.direction)}</span>
+                    ${catBadge(p.category)}
+                  </div>
+                  <div class="prompt-src">SRC: ${esc(p.src)}</div>
+                  ${p.note ? `<div class="prompt-note">${esc(p.note)}</div>` : ""}
+                </div>
+                <button type="button" class="mini-btn" data-jump-pid="${esc(p.id)}">Timeline →</button>
+              </div>
+              <div>${rowsHtml}</div>
+            </div>`;
+        }).join("");
+      } else {
+        const ths = cols.map(c => `
+          <th>
+            <span class="run-dot" style="background:${c.color}"></span>
+            ${esc(c.runName)}/${esc(c.sc.label)}
+            <span class="mono">(s=${c.sc.step.toLocaleString()}, B${c.sc.beams})</span>
+          </th>`).join("");
+
+        const rows = prompts.map(p => {
+          const tds = cols.map(c => {
+            const hyp = c.sc.translations[p.key] || "";
+            const ms = (c.sc.milestones && c.sc.milestones[p.key]) || [];
+            return `<td>${hyp ? esc(hyp) : '<span class="missing">—</span>'}${renderBadges(ms)}</td>`;
+          }).join("");
+          return `
+            <tr>
+              <td style="min-width:250px;max-width:300px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <strong>${esc(p.title)}</strong>
+                  <button type="button" class="mini-btn" data-jump-pid="${esc(p.id)}">Timeline →</button>
+                </div>
+                <div style="margin-top:3px;">
+                  <span class="dir-tag mono">${esc(p.direction)}</span> ${catBadge(p.category)}
+                </div>
+                <div class="sub" style="margin-top:3px;">${esc(p.src)}</div>
+              </td>
+              ${tds}
+            </tr>`;
+        }).join("");
+
+        sec.innerHTML = `
+          <div class="prompt-block">
+            <div class="prompt-head">
+              <div class="prompt-title">Saved Checkpoints Head-to-Head (${prompts.length} probes &times; ${cols.length} checkpoints)</div>
+            </div>
+            <div class="table-scroll" style="max-height:74vh;">
+              <table>
+                <thead><tr><th>Canary Prompt</th>${ths}</tr></thead>
+                <tbody>${rows}</tbody>
+              </table>
+            </div>
+          </div>`;
+      }
+
+      bindTimelineJumpButtons(sec);
     }
 
     function renderPromptTabs() {
       const el = document.getElementById("prompt-tabs");
-      if (state.view !== "timeline") {
+      if (state.module !== "timeline" && state.module !== "all") {
         el.style.display = "none";
         return;
       }
       el.style.display = "flex";
-      const items = [{ id: "all", title: `All Prompts (${DATA.prompts.length})` }, ...DATA.prompts];
+      const base = filteredPromptsBase();
+      const items = [{ id: "all", title: `All Filtered (${base.length})` }, ...base];
+      const activeId = (state.promptId === "all" || base.some(p => p.id === state.promptId))
+        ? state.promptId
+        : "all";
       el.innerHTML = items.map(p => `
-        <button type="button" data-pid="${esc(p.id)}" class="${state.promptId === p.id ? 'active' : ''}">
+        <button type="button" data-pid="${esc(p.id)}" class="${activeId === p.id ? 'active' : ''}">
           ${esc(p.title)}
         </button>`).join("");
       el.querySelectorAll("button").forEach(btn => {
@@ -2162,80 +2932,116 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           state.promptId = btn.dataset.pid;
           savePersistedState();
           renderPromptTabs();
-          renderMain();
+          renderTimelineView();
         });
       });
     }
 
-    function filteredSteps() {
+    function candidateSteps(forSnapshot = false) {
       const activeRuns = visibleRuns();
       const stepSets = activeRuns
         .map(r => Object.keys(r.evals).map(Number))
         .filter(arr => arr.length > 0);
       const unionSet = new Set(stepSets.flat());
       const allActiveSteps = Array.from(unionSet).sort((a, b) => a - b);
+      if (!allActiveSteps.length) return [];
+
       let sharedActiveSteps = allActiveSteps;
       if (stepSets.length >= 2) {
         sharedActiveSteps = stepSets[0]
           .filter(s => stepSets.every(arr => arr.includes(s)))
           .sort((a, b) => a - b);
       }
-
-      let steps = allActiveSteps;
+      const maxS = allActiveSteps[allActiveSteps.length - 1];
       if (state.stepFilter === "shared" && sharedActiveSteps.length) {
-        steps = sharedActiveSteps;
-      } else if (state.stepFilter === "5k") {
-        steps = allActiveSteps.filter(s => s % 5000 === 0 || s === 1000);
+        return sharedActiveSteps;
       }
-      return steps;
-    }
-
-    function matchesSearch(text) {
-      if (!state.search) return true;
-      return String(text || "").toLowerCase().includes(state.search);
+      if (!forSnapshot && state.stepFilter === "5k") {
+        return allActiveSteps.filter(s => s % 5000 === 0 || s === 1000 || s === maxS);
+      }
+      if (!forSnapshot && state.stepFilter === "10k") {
+        return allActiveSteps.filter(s => s % 10000 === 0 || s === 1000 || s === maxS);
+      }
+      return allActiveSteps;
     }
 
     function renderTimelineView() {
       const activeRuns = visibleRuns();
-      const steps = filteredSteps();
-      const prompts = state.promptId === "all"
-        ? DATA.prompts
-        : DATA.prompts.filter(p => p.id === state.promptId);
+      const steps = candidateSteps(false);
+      const base = filteredPromptsBase();
+      const prompts = (state.promptId !== "all" && base.some(p => p.id === state.promptId))
+        ? base.filter(p => p.id === state.promptId)
+        : base;
 
       const blocks = prompts.map(p => {
         const ths = activeRuns.map(r => `
           <th><span class="run-dot" style="background:${runColor(r)}"></span>${esc(r.name)}</th>`).join("");
 
-        const rows = [];
+        const rawEntries = [];
         steps.forEach(step => {
           const cells = activeRuns.map(r => {
             const ev = r.evals[String(step)];
             const hyp = ev && ev.translations ? ev.translations[p.key] : "";
             const ms = ev && ev.milestones ? ev.milestones[p.key] : [];
-            return { ev, hyp: hyp || "", ms: ms || [] };
+            return { r, ev, hyp: hyp || "", ms: ms || [] };
           });
           if (!cells.some(c => c.hyp)) return;
-          if (state.search && !matchesSearch(p.src) && !cells.some(c => matchesSearch(c.hyp))) return;
+          const sig = cells.map(c => c.hyp.trim()).join("\u0001");
+          rawEntries.push({ step, endStep: step, spanCount: 1, cells, sig });
+        });
 
-          const tds = cells.map(c => {
-            if (!c.hyp) return `<td class="missing">not logged at step ${step.toLocaleString()}</td>`;
+        let entries = rawEntries;
+        if (state.stepFilter === "changes" && rawEntries.length > 1) {
+          const collapsed = [Object.assign({}, rawEntries[0])];
+          for (let i = 1; i < rawEntries.length; i++) {
+            const prev = collapsed[collapsed.length - 1];
+            const cur = rawEntries[i];
+            if (cur.sig === prev.sig) {
+              prev.endStep = cur.step;
+              prev.spanCount += 1;
+            } else {
+              collapsed.push(Object.assign({}, cur));
+            }
+          }
+          entries = collapsed;
+        }
+
+        const rows = [];
+        entries.forEach(entry => {
+          const filterItems = entry.cells.map(c => ({ hyp: c.hyp, ms: c.ms }));
+          if (!promptPassesRowFilter(p, filterItems)) return;
+
+          const tds = entry.cells.map(c => {
+            if (!c.hyp) return `<td class="missing">—</td>`;
             const epBit = c.ev && c.ev.epoch != null ? `ep=${fmtEpoch(c.ev.epoch)} &middot; ` : "";
+            const bleuVal = p.direction === "da->en" ? (c.ev && c.ev.daEnBleu) : (c.ev && c.ev.enDaBleu);
+            const bleuBit = bleuVal != null ? ` &middot; BLEU=${bleuVal.toFixed(1)}` : "";
             const meta = c.ev
-              ? `<span class="step-meta mono">${epBit}val_nll=${c.ev.valLoss.toFixed(4)} &middot; BLEU=${p.direction === 'da->en' ? (c.ev.daEnBleu ?? '—') : (c.ev.enDaBleu ?? '—')}</span>`
+              ? `<span class="step-meta mono">${epBit}NLL=${c.ev.valLoss.toFixed(4)}${bleuBit}</span>`
               : "";
             return `<td><div>${esc(c.hyp)}${renderBadges(c.ms)}</div>${meta}</td>`;
           }).join("");
 
-          rows.push(`<tr><td class="step-cell mono">s=${step.toLocaleString()}</td>${tds}</tr>`);
+          const spanMeta = entry.endStep > entry.step
+            ? `<div class="sub mono" style="font-size:10.5px;font-weight:400;">..${(entry.endStep / 1000).toFixed(0)}k (${entry.spanCount}&times;)</div>`
+            : "";
+          rows.push(`<tr><td class="step-cell mono">s=${entry.step.toLocaleString()}${spanMeta}</td>${tds}</tr>`);
         });
 
         if (!rows.length) return "";
+        const collapsedNote = (state.stepFilter === "changes" && rawEntries.length > entries.length)
+          ? `<span class="sub mono" style="font-size:11.5px;">(${rows.length} distinct transitions from ${rawEntries.length} eval steps)</span>`
+          : "";
         return `
           <div class="prompt-block">
             <div class="prompt-head">
-              <div class="prompt-title">
-                <span>${esc(p.title)}</span>
-                <span class="dir-tag mono">${esc(p.direction)}</span>
+              <div class="prompt-title" style="justify-content:space-between;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span>${esc(p.title)}</span>
+                  <span class="dir-tag mono">${esc(p.direction)}</span>
+                  ${catBadge(p.category)}
+                </div>
+                ${collapsedNote}
               </div>
               <div class="prompt-src">SRC: ${esc(p.src)}</div>
               ${p.note ? `<div class="prompt-note">${esc(p.note)}</div>` : ""}
@@ -2250,12 +3056,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }).filter(Boolean);
 
       document.getElementById("main-content").innerHTML =
-        blocks.length ? blocks.join("") : `<div class="card sub">No canary rows match the current filter.</div>`;
+        blocks.length ? blocks.join("") : `<div class="card sub">No canary timeline rows match the current filter.</div>`;
     }
 
     function renderSnapshotView() {
       const activeRuns = visibleRuns();
-      const steps = filteredSteps();
+      const steps = candidateSteps(true);
       const ctrl = document.getElementById("snapshot-controls");
       if (!steps.length) {
         ctrl.style.display = "none";
@@ -2282,91 +3088,154 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       ctrl.style.display = "block";
       ctrl.innerHTML = `
         <div class="slider-bar">
-          <span class="mono" style="font-weight:700;min-width:120px;">Step ${activeStep.toLocaleString()}</span>
+          <div class="btn-group">
+            <button type="button" id="snap-prev-btn" class="mini-btn" ${state.snapshotIdx <= 0 ? "disabled" : ""}>◀</button>
+            <span class="mono" style="font-weight:700;min-width:112px;text-align:center;">Step ${activeStep.toLocaleString()}</span>
+            <button type="button" id="snap-next-btn" class="mini-btn" ${state.snapshotIdx >= steps.length - 1 ? "disabled" : ""}>▶</button>
+            <button type="button" id="snap-latest-btn" class="mini-btn ${state.snapshotIdx >= steps.length - 1 ? 'active' : ''}">Latest</button>
+          </div>
           <input type="range" id="step-slider" min="0" max="${steps.length - 1}" value="${state.snapshotIdx}" />
           <span class="sub mono">${steps[0].toLocaleString()} .. ${steps[steps.length - 1].toLocaleString()} (${steps.length} evals)</span>
         </div>`;
-      document.getElementById("step-slider").addEventListener("input", e => {
-        state.snapshotIdx = Number(e.target.value);
-        state.snapshotStep = (state.snapshotIdx >= steps.length - 1) ? "latest" : steps[state.snapshotIdx];
+
+      const setSnapIdx = idx => {
+        const clamped = Math.max(0, Math.min(steps.length - 1, idx));
+        state.snapshotIdx = clamped;
+        state.snapshotStep = (clamped >= steps.length - 1) ? "latest" : steps[clamped];
         savePersistedState();
         renderSnapshotView();
-      });
+      };
+      document.getElementById("step-slider").addEventListener("input", e => setSnapIdx(Number(e.target.value)));
+      document.getElementById("snap-prev-btn").addEventListener("click", () => setSnapIdx(state.snapshotIdx - 1));
+      document.getElementById("snap-next-btn").addEventListener("click", () => setSnapIdx(state.snapshotIdx + 1));
+      document.getElementById("snap-latest-btn").addEventListener("click", () => setSnapIdx(steps.length - 1));
 
       const ths = activeRuns.map(r => {
         const ev = r.evals[String(activeStep)];
         const epPart = ev && ev.epoch != null ? `ep=${fmtEpoch(ev.epoch)}, ` : "";
-        const sub = ev ? ` <span class="mono">(${epPart}NLL=${ev.valLoss.toFixed(4)}, PPL=${ev.valPpl.toFixed(2)})</span>` : " (not at this step)";
+        const sub = ev ? ` <span class="mono">(${epPart}NLL=${ev.valLoss.toFixed(4)})</span>` : " <span class='sub'>(not @ step)</span>";
         return `<th><span class="run-dot" style="background:${runColor(r)}"></span>${esc(r.name)}${sub}</th>`;
       }).join("");
 
-      const rows = DATA.prompts.filter(p => {
-        if (!state.search) return true;
-        return matchesSearch(p.src) || activeRuns.some(r => {
+      const rows = filteredPromptsBase().filter(p => {
+        const items = activeRuns.map(r => {
           const ev = r.evals[String(activeStep)];
-          return ev && matchesSearch(ev.translations[p.key]);
+          return {
+            hyp: ev && ev.translations ? (ev.translations[p.key] || "") : "",
+            ms: ev && ev.milestones ? (ev.milestones[p.key] || []) : [],
+          };
         });
+        return promptPassesRowFilter(p, items);
       }).map(p => {
         const tds = activeRuns.map(r => {
           const ev = r.evals[String(activeStep)];
           const hyp = ev && ev.translations ? ev.translations[p.key] : "";
           const ms = ev && ev.milestones ? ev.milestones[p.key] : [];
-          if (!hyp) return `<td class="missing">not logged</td>`;
+          if (!hyp) return `<td class="missing">—</td>`;
           return `<td>${esc(hyp)}${renderBadges(ms)}</td>`;
         }).join("");
         return `
           <tr>
-            <td style="width:270px;">
-              <div style="font-weight:600;">${esc(p.title)} <span class="dir-tag mono">${esc(p.direction)}</span></div>
+            <td style="min-width:255px;max-width:305px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <strong>${esc(p.title)}</strong>
+                <button type="button" class="mini-btn" data-jump-pid="${esc(p.id)}">Timeline →</button>
+              </div>
+              <div style="margin-top:3px;">
+                <span class="dir-tag mono">${esc(p.direction)}</span> ${catBadge(p.category)}
+              </div>
               <div class="sub" style="margin-top:3px;">${esc(p.src)}</div>
             </td>
             ${tds}
           </tr>`;
       }).join("");
 
-      document.getElementById("main-content").innerHTML = `
+      const mainEl = document.getElementById("main-content");
+      mainEl.innerHTML = `
         <div class="prompt-block">
           <div class="prompt-head">
             <div class="prompt-title">Checkpoint Snapshot @ Step ${activeStep.toLocaleString()} (Greedy Eval, beams=1)</div>
           </div>
-          <div class="table-scroll">
+          ${rows ? `
+          <div class="table-scroll" style="max-height:74vh;">
             <table>
               <thead><tr><th>Canary Prompt</th>${ths}</tr></thead>
               <tbody>${rows}</tbody>
             </table>
-          </div>
+          </div>` : `<div style="padding:16px;" class="sub">No prompts match the active filter at Step ${activeStep.toLocaleString()}.</div>`}
         </div>`;
+      bindTimelineJumpButtons(mainEl);
     }
 
-    function renderMain() {
-      document.getElementById("snapshot-controls").style.display = state.view === "snapshot" ? "block" : "none";
-      if (state.view === "timeline") {
+    function renderVisibleModules() {
+      const mod = state.module;
+      const showOverview = mod === "overview" || mod === "all";
+      const showMatrix = mod === "matrix" || mod === "all";
+      const showSaved = mod === "saved" || mod === "all";
+      const showTimeline = mod === "timeline" || mod === "all";
+      const showSnapshot = mod === "snapshot";
+      const showFilterBar = showMatrix || showSaved || showTimeline || showSnapshot;
+
+      document.getElementById("sec-overview").style.display = showOverview ? "block" : "none";
+      document.getElementById("prompt-filter-bar").style.display = showFilterBar ? "flex" : "none";
+      document.getElementById("sec-matrix").style.display = showMatrix ? "block" : "none";
+      document.getElementById("sec-saved").style.display = showSaved ? "block" : "none";
+      document.getElementById("sec-evolution").style.display = (showTimeline || showSnapshot) ? "block" : "none";
+      document.getElementById("timeline-controls").style.display = showTimeline ? "flex" : "none";
+      document.getElementById("snapshot-controls").style.display = showSnapshot ? "block" : "none";
+
+      if (showOverview) {
+        renderLeaderboard();
+        renderRunCards();
+        renderCharts();
+      }
+      if (showMatrix) {
+        renderMilestoneMatrix();
+      }
+      if (showSaved) {
+        renderSavedCheckpoints();
+      }
+      if (showTimeline) {
+        renderPromptTabs();
         renderTimelineView();
-      } else {
+      } else if (showSnapshot) {
+        document.getElementById("prompt-tabs").style.display = "none";
         renderSnapshotView();
       }
     }
 
     function renderAll() {
       renderRunToggles();
-      renderRunCards();
-      renderCharts();
-      renderSavedCheckpoints();
-      renderPromptTabs();
-      renderMain();
+      renderVisibleModules();
     }
 
     function syncControlButtonsFromState() {
-      document.getElementById("view-timeline").classList.toggle("active", state.view === "timeline");
-      document.getElementById("view-snapshot").classList.toggle("active", state.view === "snapshot");
-      document.querySelectorAll("#xaxis-group button").forEach(b => {
+      document.querySelectorAll("#module-tabs button[data-mod]").forEach(b => {
+        b.classList.toggle("active", b.dataset.mod === state.module);
+      });
+      document.querySelectorAll("#xaxis-group button[data-xaxis]").forEach(b => {
         b.classList.toggle("active", b.dataset.xaxis === state.xAxis);
       });
-      document.querySelectorAll("#step-filter-group button").forEach(b => {
+      document.querySelectorAll("#yzoom-group button[data-yzoom]").forEach(b => {
+        b.classList.toggle("active", b.dataset.yzoom === state.yZoom);
+      });
+      document.querySelectorAll("#cat-filter-group button[data-cat]").forEach(b => {
+        b.classList.toggle("active", b.dataset.cat === state.catFilter);
+      });
+      document.querySelectorAll("#dir-filter-group button[data-dir]").forEach(b => {
+        b.classList.toggle("active", b.dataset.dir === state.dirFilter);
+      });
+      document.querySelectorAll("#row-filter-group button[data-rowf]").forEach(b => {
+        b.classList.toggle("active", b.dataset.rowf === state.rowFilter);
+      });
+      document.querySelectorAll("#saved-layout-group button[data-slayout]").forEach(b => {
+        b.classList.toggle("active", b.dataset.slayout === state.savedLayout);
+      });
+      document.querySelectorAll("#step-filter-group button[data-stepfilter]").forEach(b => {
         b.classList.toggle("active", b.dataset.stepfilter === state.stepFilter);
       });
       const sb = document.getElementById("search-box");
-      if (sb.value !== state.search) {
+      if (sb && sb.value !== state.search) {
         sb.value = state.search;
       }
     }
@@ -2387,35 +3256,38 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         );
       });
 
-      document.getElementById("runs-default-btn").addEventListener("click", () => {
-        state.visibleRuns = new Set(defaultVisibleNames());
-        state.snapshotStep = "latest";
-        savePersistedState();
-        renderAll();
+      document.querySelectorAll("#run-preset-group button[data-rpreset]").forEach(btn => {
+        btn.addEventListener("click", () => applyRunPreset(btn.dataset.rpreset));
       });
-      document.getElementById("runs-all-btn").addEventListener("click", () => {
-        state.visibleRuns = new Set(DATA.runs.map(r => r.name));
-        state.snapshotStep = "latest";
+
+      document.getElementById("anchor-select").addEventListener("change", e => {
+        state.anchorRun = e.target.value;
         savePersistedState();
         renderAll();
       });
 
-      document.getElementById("view-timeline").addEventListener("click", () => {
-        state.view = "timeline";
+      document.getElementById("toggle-pills-drawer").addEventListener("click", () => {
+        state.showPillsDrawer = !state.showPillsDrawer;
         savePersistedState();
-        syncControlButtonsFromState();
-        renderPromptTabs();
-        renderMain();
-      });
-      document.getElementById("view-snapshot").addEventListener("click", () => {
-        state.view = "snapshot";
-        savePersistedState();
-        syncControlButtonsFromState();
-        renderPromptTabs();
-        renderMain();
+        renderRunToggles();
       });
 
-      document.querySelectorAll("#xaxis-group button").forEach(btn => {
+      document.getElementById("toggle-cards-btn").addEventListener("click", () => {
+        state.showCards = !state.showCards;
+        savePersistedState();
+        renderRunCards();
+      });
+
+      document.querySelectorAll("#module-tabs button[data-mod]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.module = btn.dataset.mod;
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderVisibleModules();
+        });
+      });
+
+      document.querySelectorAll("#xaxis-group button[data-xaxis]").forEach(btn => {
         btn.addEventListener("click", () => {
           state.xAxis = btn.dataset.xaxis;
           savePersistedState();
@@ -2424,20 +3296,65 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         });
       });
 
-      document.querySelectorAll("#step-filter-group button").forEach(btn => {
+      document.querySelectorAll("#yzoom-group button[data-yzoom]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.yZoom = btn.dataset.yzoom;
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderCharts();
+        });
+      });
+
+      document.querySelectorAll("#cat-filter-group button[data-cat]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.catFilter = btn.dataset.cat;
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderVisibleModules();
+        });
+      });
+
+      document.querySelectorAll("#dir-filter-group button[data-dir]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.dirFilter = btn.dataset.dir;
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderVisibleModules();
+        });
+      });
+
+      document.querySelectorAll("#row-filter-group button[data-rowf]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.rowFilter = btn.dataset.rowf;
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderVisibleModules();
+        });
+      });
+
+      document.querySelectorAll("#saved-layout-group button[data-slayout]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.savedLayout = btn.dataset.slayout;
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderSavedCheckpoints();
+        });
+      });
+
+      document.querySelectorAll("#step-filter-group button[data-stepfilter]").forEach(btn => {
         btn.addEventListener("click", () => {
           state.stepFilter = btn.dataset.stepfilter;
           state.snapshotStep = "latest";
           savePersistedState();
           syncControlButtonsFromState();
-          renderMain();
+          renderVisibleModules();
         });
       });
 
       document.getElementById("search-box").addEventListener("input", e => {
         state.search = e.target.value.trim().toLowerCase();
         savePersistedState();
-        renderMain();
+        renderVisibleModules();
       });
 
       renderAll();
@@ -2468,6 +3385,7 @@ def write_comparison_reports(
     html_out: Path | None = Path("reports/canary_comparison.html"),
     markdown_out: Path | None = Path("reports/canary_comparison.md"),
     eval_saved: bool = True,
+    backfill: bool = False,
     beams: int = 4,
     device: str = "cpu",
     archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
@@ -2476,6 +3394,7 @@ def write_comparison_reports(
     bundle = build_comparison_bundle(
         run_dirs,
         eval_saved=eval_saved,
+        backfill=backfill,
         beams=beams,
         device=device,
         archive_dir=archive_dir,

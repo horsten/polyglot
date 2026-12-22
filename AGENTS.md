@@ -50,8 +50,8 @@ uv run polyglot report \
 What `polyglot report` does automatically:
 1. Parses `config.yaml` and `metrics.jsonl` across all selected runs (deduplicating any resumed step numbers).
 2. Unifies all validation samples (`sample_da_en`, `sample_en_da`) and `training.canary_prompts` into a canonical prompt list.
-3. Decodes all prompts on each run's saved `best.pt` (and `latest.pt` if at a newer step) using beam search (`--beams 4`) on `--device 4090`.
-4. **Automatic Backfilling**: Checks local and archived `step_XXXXXX.pt` checkpoints (in `/run/media/th/Library/scratch/polyglot/checkpoints/<run_name>/`); if any newly added canary prompt is missing from `metrics.jsonl` at a saved step, it loads that checkpoint and backfills the missing translation automatically (skipping disk reads when all prompts are already present in `metrics.jsonl`).
+3. Decodes all prompts on each run's saved `best.pt` (and `latest.pt` if at a newer step) using beam search (`--beams 4`) on the selected `--device` (results are cached by file `mtime` in `checkpoints/<run_name>/backfill_cache.json` so unchanged runs skip GPU reloads).
+4. **Opt-In Historical Backfilling (`--backfill`, off by default)**: By default (`--no-backfill`), `polyglot report` reads `metrics.jsonl` plus any already-cached `backfill_cache.json` without scanning archived `step_XXXXXX.pt` files. When newly added canary prompts need to be backfilled across historical checkpoints in `/run/media/th/Library/scratch/polyglot/checkpoints/<run_name>/`, pass `--backfill` (e.g. `uv run polyglot report --device 5090 --beams 4 --backfill`).
 5. Writes:
    - `reports/canary_comparison.html` — zero-dependency interactive standalone HTML dashboard (SVG validation NLL & BLEU charts, beam-search head-to-head table, per-prompt evolution timelines, step slider snapshots, search box, and linguistic milestone badges).
    - `reports/canary_comparison.md` — GitHub-Flavored Markdown report.
