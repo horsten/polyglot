@@ -102,10 +102,54 @@ class Trainer:
         *,
         artifacts: PreparedDataArtifacts | None = None,
         resume_from: str | Path | None = None,
+        overwrite: bool = False,
         console: Console | None = None,
     ) -> None:
         self.cfg = cfg
         self.console = console or Console()
+        self.output_dir = Path(self.cfg.training.output_dir)
+
+        if resume_from is None:
+            existing_files = [
+                name
+                for name in ("latest.pt", "best.pt", "metrics.jsonl")
+                if (self.output_dir / name).exists()
+                and (name != "metrics.jsonl" or (self.output_dir / name).stat().st_size > 0)
+            ]
+            if existing_files and not overwrite:
+                last_step_note = ""
+                metrics_file = self.output_dir / "metrics.jsonl"
+                if metrics_file.exists():
+                    try:
+                        with metrics_file.open("rb") as fh:
+                            fh.seek(0, os.SEEK_END)
+                            size = fh.tell()
+                            fh.seek(max(0, size - 16384))
+                            tail_lines = [
+                                ln for ln in fh.read().decode("utf-8", errors="ignore").splitlines() if ln.strip()
+                            ]
+                        if tail_lines:
+                            last_rec = json.loads(tail_lines[-1])
+                            if "step" in last_rec:
+                                last_step_note = f" up to step {int(last_rec['step']):,}"
+                    except Exception:
+                        pass
+                ckpt_hint = (
+                    self.output_dir / "latest.pt"
+                    if (self.output_dir / "latest.pt").exists()
+                    else (self.output_dir / "best.pt")
+                )
+                raise FileExistsError(
+                    f"Run directory '{self.output_dir}' already exists "
+                    f"({', '.join(existing_files)}{last_step_note}). "
+                    f"Did you mean to pass `--resume {ckpt_hint}`? "
+                    f"(Or pass `--set training.output_dir=checkpoints/<new_name>` to start a new run, "
+                    f"or `--overwrite` to wipe and restart '{self.output_dir}' from step 0.)"
+                )
+            if existing_files and overwrite:
+                for stale_name in ("latest.pt", "best.pt", "metrics.jsonl", "backfill_cache.json"):
+                    (self.output_dir / stale_name).unlink(missing_ok=True)
+
         seed_everything(cfg.training.seed)
 
         self.device = resolve_device(cfg.training.device)

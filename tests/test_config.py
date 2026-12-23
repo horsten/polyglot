@@ -725,3 +725,69 @@ def test_decoupled_reheat_resurrection_schedule() -> None:
     assert abs(lrs["adamw"] - 0.0015 * m_adam_0) < 1e-12
     desc = _describe_optimizer(small_cfg)
     assert "reheat@190000(muon_w=0,adamw_w=3000)" in desc
+
+
+def test_existing_run_guard_blocks_accidental_overwrite_and_allows_resume_or_overwrite(
+    tmp_path: Path,
+) -> None:
+    from typer.testing import CliRunner
+    from polyglot.cli import app
+    from polyglot.training.trainer import Trainer
+
+    corpus_file = tmp_path / "corpus.jsonl"
+    corpus_file.write_text(
+        "\n".join(
+            f'{{"da": "Dansk tekst {i}.", "en": "English text {i}."}}' for i in range(16)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / "guarded_run"
+    base_overrides = [
+        f"data.dataset_name={corpus_file}",
+        f"data.data_dir={tmp_path / 'data'}",
+        "data.deduplicate=false",
+        "data.min_token_frequency=1",
+        "data.num_workers=0",
+        "model.vocab_size=320",
+        "model.d_model=64",
+        "model.n_heads=4",
+        "model.n_encoder_layers=1",
+        "model.n_decoder_layers=1",
+        "model.d_ff=128",
+        "model.max_seq_len=32",
+        "training.device=cpu",
+        "training.compile=false",
+        f"training.output_dir={run_dir}",
+        "training.batch_size=4",
+        "training.max_steps=2",
+        "training.eval_every=2",
+        "training.save_every=2",
+        "training.eval_bleu_samples=0",
+        "optim.warmup_steps=1",
+    ]
+    cfg = load_config(overrides=base_overrides)
+    cfg.training.canary_prompts = []
+    Trainer(cfg).train()
+
+    orig_best_mtime = (run_dir / "best.pt").stat().st_mtime_ns
+    orig_lines = (run_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+
+    # 1. Accidental re-run without `--resume` or `--overwrite` fails immediately without touching files
+    with pytest.raises(FileExistsError, match="Did you mean to pass `--resume"):
+        Trainer(cfg)
+    assert (run_dir / "best.pt").stat().st_mtime_ns == orig_best_mtime
+    assert (run_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines() == orig_lines
+
+    runner = CliRunner()
+    res = runner.invoke(
+        app,
+        ["train", "--no-compile", *[arg for ov in base_overrides for arg in ("--set", ov)]],
+    )
+    assert res.exit_code == 1
+    assert "already exists" in res.output and "--resume" in res.output
+
+    # 2. Explicit `--overwrite` (`overwrite=True`) wipes stale logs cleanly and restarts from step 0
+    Trainer(cfg, overwrite=True).train()
+    new_lines = (run_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(new_lines) == len(orig_lines)

@@ -275,6 +275,10 @@ def train_cmd(
         bool,
         typer.Option("--no-compile", help="Disable torch.compile."),
     ] = False,
+    overwrite: Annotated[
+        bool,
+        typer.Option("--overwrite", help="Wipe and overwrite output_dir if an existing run is already present."),
+    ] = False,
     set_overrides: Annotated[
         list[str] | None,
         typer.Option("--set", "-s", help="Override any config key, e.g. --set optim.muon_lr=0.015"),
@@ -289,7 +293,11 @@ def train_cmd(
     if no_compile:
         cfg.training.compile = False
 
-    trainer = Trainer(cfg, resume_from=resume, console=console)
+    try:
+        trainer = Trainer(cfg, resume_from=resume, overwrite=overwrite, console=console)
+    except FileExistsError as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from None
     trainer.train()
 
 
