@@ -106,6 +106,38 @@ All augmented dataset configs (`configs/augmented_60m.yaml`) MUST keep `Helsinki
 
 ---
 
-## 5. Living Research Monograph & Optimizer Laws (`docs/OPTIMIZER_LAWS_AND_DYNAMICS.md`)
+## 5. Living Research Monograph, Append-Only Ledger & Architecture Docs
 
-All empirical findings, derived dynamical laws ($R^* \propto \sqrt{\eta/\lambda}$, $\Delta\theta^* = \sqrt{2\eta\lambda}$, power-law Decay-to-Zero angular cooling, and Muon:AdamW interface impedance matching / output inverse-temperature $\beta_{\text{out}} \propto \|e_v\|_2 \cdot \bar{\gamma}_{\text{dec}}$), internal SVD/Frobenius audits, and sub-surface qualitative logit analyses (such as the Danish directional particle `"hen"` probe) are maintained in `docs/OPTIMIZER_LAWS_AND_DYNAMICS.md`. Update this document whenever new controlled ablations or theoretical refinements are completed.
+- **`docs/OPTIMIZER_LAWS_AND_DYNAMICS.md`**: Canonical theoretical monograph containing all empirical findings, derived dynamical laws ($R^* \propto \sqrt{\eta/\lambda}$, $\Delta\theta^* = \sqrt{2\eta\lambda}$, power-law Decay-to-Zero angular cooling, Muon:AdamW interface impedance matching / output inverse-temperature $\beta_{\text{out}} \propto \|e_v\|_2 \cdot \bar{\gamma}_{\text{dec}}$, Neocortex EMA Moving-Belay dynamics, and Law 12 Homeostatic Sphere-Cap WD + Closed-Loop Carnot Thermal-Gap Control), internal SVD/Frobenius audits, and sub-surface qualitative logit analyses. Update this document whenever new controlled ablations or theoretical refinements are completed.
+- **`docs/RESEARCH_LOG.md`**: Strictly **append-only** ledger of immutable pre-registered experimental predictions, falsification criteria, Git commit hashes, and observed outcomes.
+- **`ARCHITECTURE.md`**: Architectural scaling analysis, parameter budget audits, activation/depth trade-offs, and encoder-decoder vs. decoder-only deliberations.
+- **`paper/`**: Literature surveys, novelty classifications, prior-art bibliographies, and manuscript drafts.
+
+---
+
+## 6. Scientific Methodology, Immutable Pre-Registration & Peer Review Protocol
+
+All coding, research, and reviewer agents working in `polyglot` MUST follow this experimental integrity protocol without exception:
+
+### 6.1 Pre-Register & Commit *Before* Launching Any Run (Zero HARKing)
+Before starting any controlled ablation, probe, horizon extension, or flagship run (`polyglot train`), the experimenter agent MUST:
+1. **Formulate Mechanism & Math**: Document the physical/mathematical hypothesis in the appropriate section of `docs/OPTIMIZER_LAWS_AND_DYNAMICS.md` (or `ARCHITECTURE.md` for architecture ablations).
+2. **Append a `[PRE-REG]` Block to `docs/RESEARCH_LOG.md`** specifying:
+   - **Run ID, Config & Control**: Exact YAML path, hardware target (`5090` or `4090`), and the single isolated variable(s) changed relative to the control run.
+   - **Quantitative Milestone Predictions**: Concrete numerical ranges at specific step/epoch checkpoints (e.g., unsmoothed `T = 1.0` `VAL` NLL at `20k / 60k / 120k`, held-out `TEST` Beam-4 BLEU, Muon Stable Rank, Frobenius norms, or thermal gap $\Delta\mathcal{L}_{\text{thermal}}$).
+   - **Explicit Falsification Criterion**: The exact quantitative condition that disproves the hypothesis (e.g., crossover by baseline, Stable Rank collapse, calibration drift $T^* \neq 1$, or failure to beat control on held-out `TEST`).
+3. **Immutable Git Timestamp Gate**: `git commit` the YAML config, monograph section, and `docs/RESEARCH_LOG.md` entry **before** invoking `polyglot train`. The pre-registration commit SHA serves as the verifiable timestamp for reviewers.
+
+### 6.2 Append-Only Outcome Recording & Falsification Discipline
+1. **Never Rewrite Past Predictions**: Committed `[PRE-REG]` entries in `docs/RESEARCH_LOG.md` and pre-registered prediction tables in `docs/OPTIMIZER_LAWS_AND_DYNAMICS.md` are **immutable**. Never retroactively adjust predicted bands, delete failed probes, or reframe post-hoc observations as prior predictions.
+2. **Append `[OUTCOME]` Verdicts Explicitly**: When milestones arrive or a run finishes/aborts, append an `[OUTCOME]` block referencing the `[PRE-REG]` ID and marking each claim **`CONFIRMED`**, **`PARTIAL`**, or **`FALSIFIED`** with exact numbers.
+3. **Treat Falsifications as First-Class Discoveries**: When a prediction fails (e.g., `evergreen_neocortex_v2`'s `s = 34,000` crossover or `Arm E3`'s container-inertia slowdown), perform an internal tensor/SVD/logit forensic audit to uncover the violated assumption before designing the next experiment.
+
+### 6.3 Evaluation Hygiene & Proper-Scoring Comparisons
+1. **Compare Proper Unsmoothed `VAL` NLL (`val_loss`)**: Always evaluate and rank runs on unsmoothed `T = 1.0` cross-entropy (`val_loss`), never label-smoothed training/eval loss (`val_smoothed_loss`). When comparing schedules or regularizers with different logit norms, check post-hoc temperature scaling ($T^*$) to separate genuine conditional-distribution improvement from logit miscalibration.
+2. **Held-Out `TEST` & Multi-Axis Reasoning Verification**: Confirm major milestones on the strictly disjoint `1,951`-pair `TEST` split (`uv run polyglot evaluate checkpoints/<run>/best.pt --split test --beams 4 --device 4090`) alongside the 32-probe 5-Axis Contrastive Linguistic Mastery suite (`Semantic`, `Syntactic`, `Pragmatic`, `Lexical`, `Morphological`).
+
+### 6.4 Independent Fresh-Eyes Peer Review (`reviews/<NN>_<Topic>/`)
+When establishing a major new law or resolving a subtle dynamical ambiguity:
+1. Package all diagnostic scripts, raw measurements, derivation steps, and unresolved caveats under `reviews/<NN>_<Topic>/`.
+2. Include a neutral `REVIEWER_PROMPT.md` instructing an independent reviewer agent to audit the math, cross-check Git `[PRE-REG]` commits in `docs/RESEARCH_LOG.md` against `checkpoints/*/metrics.jsonl`, test alternative hypotheses on the spare GPU, and report flaws or refinements candidly.
