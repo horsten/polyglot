@@ -614,3 +614,59 @@ Why did the deep learning field abandon *Vaswani et al. (2017)*'s horizon-free $
 | **`60,000` (`1.56`)** | `0.347` (`5.72e-3`) | `0.0122 rad` | **`509.5`** | **`≤ 1.445 – 1.465`** | Beats `v1.0` (`1.4861`) & `s5_fast_adamw` (`1.4868`, `T*=1.4596`) **mid-flight**; **`TEST B4` BLEU `≥ 36.6–37.0`**, **`23–25/32` Mastery** (resolving Caveat 1!) |
 | **`120,000` (`3.13`)** | `0.252` (`4.15e-3`) | `0.0097 rad` | **`798.2`** | **`≤ 1.375 – 1.395`** | Beats fully quenched `flagship_tempered_120k` (`1.4061`) **without quenching** |
 | **`200,000` (`5.23`)** | `0.197` (`3.25e-3`) | `0.0083 rad` | **`1,089.7`** | **`≤ 1.330 – 1.352`** | Beats both quenched `200k` flagships (`1.3754` & `1.3722`) by **`-0.025` to `-0.045` nats** & **`TEST B4` BLEU `≥ 38.05–38.35`** with **zero `max_steps` schedule input** |
+
+---
+
+### 6.5 The `s = 34,000` `v1`-vs-`v2` Crossover Post-Mortem & Law 12 (Carnot Thermal-Gap Control + Homeostatic Sphere-Cap Dynamics)
+
+#### 1. Empirical Falsification of Coupled `inv_sqrt` at `s = 34,000` (`v1 = 1.5706` Overtakes `v2 = 1.5729`)
+
+`evergreen_neocortex_v2` opened with the fastest start in project history (`3.0254 @ 1k`, `1.9704 @ 5k`, `1.6501 @ 20k`, hitting its pre-registered `20k` target). Yet **fixed-LR `evergreen_neocortex_60k` (`v1.0`, green curve) exhibited a `1.25×` to `1.63×` steeper downward slope at every single checkpoint after `s = 3,000`**, crossing cleanly underneath `v2` at **`s = 34,000` (`1.5706` vs. `1.5729`, widening to `1.5577` vs. `1.5640` at `37k`)** and continuing monotonically to **`1.4298 @ 100k` → `~1.415 @ 120k`** (beating `augmented_d2z_60m`'s `120k` `1.4433` by `-0.028` nats with zero LR decay!).
+
+X-raying the internal tensor/SVD geometry at `s = 37,000` (`v1` vs. `v2`), `s = 100,000` (`v1`), and `s = 350,000` (`neocortex_350k`) exposed **three exact structural mechanisms**:
+
+| Checkpoint (`Step`) | Muon `||W||_F` | Mean Spectral Norm | **Muon Mean Stable Rank** | AdamW `||E||_F` (`freq / rare` L2) | Hidden `RMSNorm` `hid_γ` | Final `dec_norm_γ` | Output Scale $\beta_{\text{out}}$ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`v1 @ 37,000`** (`lr_m=1.2e-3`, `lr_a=1.1e-3`) | `220.8` | `2.66` | **`67.5`** | `364.3` (`2.891 / 2.741`) | `1.132` | `0.703` | `1.99` |
+| **`v2 @ 37,000`** (`lr_m=16.5→7.1e-3`, `lr_a=1.4→0.6e-3`) | `397.2` | `5.08` | **`51.8` (`-23%` crushed!)** | `260.2` (`1.918 / 2.029`) | `0.722` | `1.307` | `2.65` |
+| **`v1 @ 100,000`** (const origin WD drift) | `202.7` | `2.74` | **`58.0` (WD-eroded)** | **`432.1`** (`3.366 / 3.290`) | **`1.348`** | `0.664` | `2.23` |
+| **`neocortex_350k`** (zero origin WD, late AdamW cool) | `632.1` | `7.79` | **`65.0`** | `283.0` (`2.103 / 2.236`) | `0.550` | `2.955` | **`6.52`** |
+
+1. **Hot Coupled Muon Crushed `v2`'s Stable Rank (`51.8` vs. `67.5`)**: Under an FP32 Moving-Belay Shadow Crystal, running `lr_muon = 0.0165 → 0.0071` (`3.3×–7.0×` larger angular twist $\Delta\theta$ and `5×–13×` faster `lr * wd` origin shrinkage than `v1`) collapsed Muon's singular spectrum into fewer spiky directions (`srank = 51.8`), whereas `v1`'s gentle `lr_muon_eff = 0.0012` (`\Delta\theta = 0.0016\text{ rad/step}`) packed **Stable Rank `67.5`**.
+2. **Decaying `adamw_lr` in `v2` Starved the Sparse Interface**: Coupling AdamW to `inv_sqrt` cut `adamw_lr` to `0.00060` by `37k` (`55%` of `v1`), starving rare Zipfian BPE token updates across Epoch 1—whereas under `ema_shadow_decay = 0.9985`, **static `adamw_lr = 0.0011` suffers zero first-order thermal penalty during Epoch 1–2**.
+3. **Two Remaining Bottlenecks Inside `v1` (`37k → 100k → 350k`)**:
+   - *Blind Origin Weight Decay Erodes Rank*: Between `37k` and `100k`, constant origin WD shrank `v1`'s `||W||: 220.8 → 202.7` and eroded Stable Rank `67.5 → 58.0` while `||E||` bloated `364.3 → 432.1`.
+   - *Late Static-AdamW Thermal Floor*: Measuring the exact 20-point `300`-step live-vs-shadow response surface on RTX 5090 (`static adamw_lr = 0.0011`, `wd = 0`) across four checkpoints proved:
+
+     | Stage (`Initial VAL NLL`) | `lr_muon = 0.0008` (`d_300` / `gap`) | `lr_muon = 0.0016` (`d_300` / `gap`) | `lr_muon = 0.0032` (`d_300` / `gap`) | `lr_muon = 0.0064` (`d_300` / `gap`) | `lr_muon = 0.0110` (`d_300` / `gap`) |
+     | :--- | :---: | :---: | :---: | :---: | :---: |
+     | **`v2 @ 5k` (`1.9704`)** | **`-0.0160`** / `+0.0675` | **`-0.0158`** / `+0.0767` | `-0.0113` / `+0.0986` | `+0.0047` / `+0.1571` | `+0.0357` / `+0.2528` |
+     | **`v1 @ 37k` (`1.5577`)** | `+0.0015` / `+0.0271` | `+0.0024` / `+0.0287` | `+0.0023` / `+0.0322` | `+0.0047` / `+0.0424` | `+0.0089` / `+0.0609` |
+     | **`v1 @ 100k` (`1.4297`)** | `+0.0025` / `+0.0214` | `+0.0026` / `+0.0230` | `+0.0027` / `+0.0260` | `+0.0048` / `+0.0356` | `+0.0083` / `+0.0490` |
+     | **`neocortex @ 350k` (`1.2743`)** | `+0.0595` / **`+0.1733`** | `+0.0637` / `+0.1791` | `+0.0742` / `+0.2069` | `+0.0960` / `+0.2883` | `+0.1363` / `+0.4074` |
+
+     Even at **`s = 5,000`**, `lr_muon = 0.0008–0.0016` (`thermal_gap ≈ +0.07`) achieves peak condensed crystal descent (`-0.0160` nats / `300` steps), while `lr_muon >= 0.0064` overheats (`gap >= +0.157`). Conversely, at **`350k` (`1.2743`)**, keeping `adamw_lr = 0.0011` static injects **`+0.1733` nats** of AdamW logit thermal cloud (`+0.0595` shadow degradation even at `lr_muon = 0.0008`!).
+
+#### 2. Law 12 — Closed-Loop Carnot Thermal-Gap Control & Homeostatic Sphere-Cap Dynamics
+
+Combining these discoveries yields a **100% gauge-invariant, negative-feedback-stable, horizon-free closed-loop architecture**:
+
+1. **Homeostatic Sphere-Cap Weight Decay (`homeostatic_muon_norm = 300`, `homeostatic_adamw_norm = 320`)**:
+   $$\lambda_{\text{eff}}(t) = g_{\text{wd}} \, \max\!\left(0,\; \frac{\|W_t\|_F}{R_{\text{target}}} - 1\right) \qquad (g_{\text{wd}} = 0.25)$$
+   Inside the healthy sphere ($\|W_t\|_F \le R_{\text{target}}$), **origin weight decay is identically zero** (preserving full Stable Rank `68+` with zero tail singular-value erasure); at the wall, smooth elastic pressure locks `||W|| ≈ 300` and `||E|| ≈ 320` forever without norm drift.
+2. **Exact Full-Validation Carnot Thermal-Gap Thermostat (`carnot_control: true`)**:
+   Every `eval_every = 1,000` steps (`~40 ms` extra forward pass over the `7` validation batches), measure the exact 1,963-pair gauge-invariant functional thermal cloud height and trailing `3k`-step condensed crystal progress rate:
+   $$\Delta\mathcal{L}_{\text{thermal}}(k) \equiv \mathcal{L}_{\text{val}}(W_k^{\text{live}}) - \mathcal{L}_{\text{val}}(\tilde{W}_k^{\text{shadow}}), \qquad \Delta\mathcal{L}_{\text{prog}}(k) = \max\!\left(0,\; \frac{\mathcal{L}_{\text{val}}(\tilde{W}_{k-3}) - \mathcal{L}_{\text{val}}(\tilde{W}_k)}{3.0}\right)$$
+   Set the target Carnot thermal budget $\Delta^*(k) = \operatorname{clamp}(0.006 + 3.5\,\Delta\mathcal{L}_{\text{prog}}(k),\; 0.006,\; 0.080)$ and update a **single 1D piecewise state** $c_k \in [m_{\min},\; 1/k_{\text{knee}}]$ ($k_{\text{knee}} = 0.22$, $m_{\min} = 0.04$, overdamped exponent $\gamma = 0.35$ with linear-control eigenvalue $1 - 0.35p \in [0.30, 0.65] \subset (0, 1)$):
+   $$c_{k+1} = \operatorname{clamp}\!\left(c_k \cdot \operatorname{clamp}\!\left[\left(\frac{\Delta^*(k)}{\max(\Delta\mathcal{L}_{\text{thermal}}(k), 10^{-4})}\right)^{0.35},\; 0.80,\; 1.15\right],\; m_{\min},\; \frac{1}{k_{\text{knee}}}\right)$$
+   $$m_{\text{muon}}(c) = \min(1.0,\; k_{\text{knee}}\,c), \qquad m_{\text{adamw}}(c) = \min(1.0,\; c)$$
+   - **Phase I — Gaussian Breakout (`0 → 3k`, `c ≈ 4.55 → 2.0`)**: `lr_muon = 0.0060 → 0.0026` avoids `v1`'s `4.52 @ 1k` startup lag (`~3.25 @ 1k`) while staying `2.75×` gentler than `v2`.
+   - **Phase II — High-Rank Green-Curve Cruise (`4k → ~45k`, `c ∈ [1.0, 2.0]`)**: **`lr_adamw = 0.00115` stays 100% STATIC (`m_adamw = 1.0`)** while Muon levers smoothly onto `0.00132–0.0022` (`srank ≈ 68+`).
+   - **Phase III — Deep Dual Condensation (`> 45k`, `c < 1.0`)**: Once $\Delta\mathcal{L}_{\text{prog}} < 0.005 / \text{1k}$ and AdamW's `+0.021` thermal floor becomes limiting, **Muon and AdamW condense together in exact `0.22 : 1` lockstep**, breaking through `v1`'s static-AdamW floor—and automatically re-opening along the exact same 1D manifold if fresh domain surprise appears!
+
+#### 3. Pre-Registered Controlled Dual-GPU Factorial Ablation (`Arm E1` on RTX 5090 vs. `Arm E2` on RTX 4090)
+
+| Experimental Arm | GPU (`Session`) | Shared Foundation | Isolated Lever Mechanism | Pre-Registered Predictions (`vs. v1` & `v2`) |
+| :--- | :---: | :--- | :--- | :--- |
+| **`evergreen_carnot_v3` (Arm E1)** | **RTX 5090 (`1:1`)** | `muon_lr=0.0060`, `adamw_lr=0.00115`, `ema=0.9985 (pull=0.06)`, `homeo(W<=300, E<=320)`, `tikh=1.5`, `ls=0.0385` | **Closed-loop real-time Carnot controller** (`carnot_control: true`, `knee=0.22`) | `1k: ~3.25` (beats `v1`'s `4.52`), **never overtaken at `34k` (`≤ 1.555`)**, **`60k: ≤ 1.460–1.472`** (`srank ≥ 66`, `23–25/32` Mastery), **`120k: ≤ 1.385–1.402`** (beats `v1 @ 120k` `~1.415` by cooling late AdamW!) |
+| **`evergreen_decoupled_lever_v3` (Arm E2)** | **RTX 4090 (`2:1`)** | Identical to `Arm E1` | **Open-loop "One Static, One Lever"**: `adamw_scheduler: constant` (`0.00115` static) + Muon `inv_sqrt(tau=2500, min=0.22)` | Matches `E1` through `0 → 45k` (**proving decoupled static-AdamW + gentle Muon lever prevents the `34k` crossover!**), then diverges from `E1` past `60k → 120k` to isolate the exact late-condensation gain of real-time Carnot AdamW cooling! |

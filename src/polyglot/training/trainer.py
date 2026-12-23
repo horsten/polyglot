@@ -182,6 +182,11 @@ class Trainer:
         self.best_val_loss = float("inf")
         self.best_mean_bleu = float("-inf")
         self.best_mastery_key: tuple[float, int] = (-1.0, -1)
+        knee_init = max(1e-6, float(self.cfg.training.carnot_muon_knee_mult))
+        self._carnot_state_c: float = 1.0 / knee_init
+        self._carnot_muon_mult: float = 1.0
+        self._carnot_adamw_mult: float = 1.0
+        self._carnot_val_history: list[tuple[int, float]] = []
         resume_opt_state: dict[str, Any] | None = None
 
         if resume_from is not None:
@@ -195,6 +200,11 @@ class Trainer:
                 if (self.output_dir / "best.pt").exists()
                 else float("inf")
             )
+            resumed_metrics = meta.get("metrics") or {}
+            if isinstance(resumed_metrics, dict) and "carnot_state_c" in resumed_metrics:
+                self._carnot_state_c = float(resumed_metrics["carnot_state_c"])
+                self._carnot_muon_mult = min(1.0, knee_init * self._carnot_state_c)
+                self._carnot_adamw_mult = min(1.0, self._carnot_state_c)
             if (self.output_dir / "metrics.jsonl").exists():
                 from polyglot.reporting import score_online_eval_mastery
 
@@ -205,6 +215,13 @@ class Trainer:
                         row = json.loads(raw_ln)
                         if row.get("type") != "eval":
                             continue
+                        r_step = int(row.get("step", 0))
+                        if r_step <= self.start_step and "val_loss" in row:
+                            self._carnot_val_history.append((r_step, float(row["val_loss"])))
+                            if "carnot_state_c" in row:
+                                self._carnot_state_c = float(row["carnot_state_c"])
+                                self._carnot_muon_mult = min(1.0, knee_init * self._carnot_state_c)
+                                self._carnot_adamw_mult = min(1.0, self._carnot_state_c)
                         if (self.output_dir / "best_bleu.pt").exists():
                             b_vals = [float(row[k]) for k in ("da_en_bleu", "en_da_bleu") if k in row]
                             if b_vals:
@@ -339,6 +356,17 @@ class Trainer:
                     self._ema_muon_idx.append(idx)
                 else:
                     self._ema_adamw_idx.append(idx)
+
+        # 5. Homeostatic Sphere-Cap Weight Decay (`0` origin erasure inside target sphere radius)
+        self._homeo_muon_wd_eff: float = 0.0
+        self._homeo_adamw_wd_eff: float = 0.0
+        self._last_muon_frob: float = 0.0
+        self._last_emb_frob: float = 0.0
+        if (
+            self.cfg.training.homeostatic_muon_norm > 0.0
+            or self.cfg.training.homeostatic_adamw_norm > 0.0
+        ):
+            self._refresh_homeostatic_norms()
 
         self.scheduler = LRSchedule(self.cfg.optim, max_steps=self.cfg.training.max_steps)
         self.grad_scaler = torch.amp.GradScaler(
@@ -625,6 +653,91 @@ class Trainer:
             self.epoch += 1
 
     @torch.no_grad()
+    def _refresh_homeostatic_norms(self) -> None:
+        """Update 108-matrix & embedding Frobenius norms and deadband hoop stiffness (sync-amortized)."""
+        gain = float(self.cfg.training.homeostatic_wd_gain)
+        m_target = float(self.cfg.training.homeostatic_muon_norm)
+        a_target = float(self.cfg.training.homeostatic_adamw_norm)
+        if m_target > 0.0 and self.optimizer.routing.muon_params:
+            m_norms = torch._foreach_norm(self.optimizer.routing.muon_params)
+            m_frob = float(torch.linalg.vector_norm(torch.stack([n.float() for n in m_norms])).item())
+            self._last_muon_frob = m_frob
+            self._homeo_muon_wd_eff = gain * max(0.0, m_frob / m_target - 1.0)
+        if a_target > 0.0 and self.optimizer.routing.adamw_decay_params:
+            a_norms = torch._foreach_norm(self.optimizer.routing.adamw_decay_params)
+            a_frob = float(torch.linalg.vector_norm(torch.stack([n.float() for n in a_norms])).item())
+            self._last_emb_frob = a_frob
+            self._homeo_adamw_wd_eff = gain * max(0.0, a_frob / a_target - 1.0)
+
+    @torch.no_grad()
+    def _evaluate_val_nll_only(self) -> float:
+        """Fast teacher-forced unsmoothed validation NLL pass (~40ms on GPU, zero decoding)."""
+        self.model.eval()
+        val_loader = self._build_dataloader("val", shuffle=False, epoch=0)
+        total_nll_gpu = torch.zeros((), device=self.device, dtype=torch.float64)
+        total_tokens = 0
+        vocab_size = self.cfg.model.vocab_size
+        for batch in val_loader:
+            dev_batch = batch.to(self.device)
+            with get_autocast_context(self.device, self.precision):
+                out = self.model(
+                    dev_batch.src_ids,
+                    dev_batch.tgt_ids,
+                    src_mask=dev_batch.src_mask,
+                    labels=dev_batch.labels,
+                    label_smoothing=self.cfg.training.label_smoothing,
+                )
+                unsmoothed_nll = F.cross_entropy(
+                    out.logits.reshape(-1, vocab_size),
+                    dev_batch.labels.reshape(-1),
+                    ignore_index=self.tokenizer.pad_id,
+                    label_smoothing=0.0,
+                )
+            total_nll_gpu += unsmoothed_nll.double() * dev_batch.ntokens
+            total_tokens += dev_batch.ntokens
+        self.model.train()
+        return float(total_nll_gpu.item()) / max(1, total_tokens)
+
+    def _step_carnot_controller(
+        self,
+        done_step: int,
+        shad_nll: float,
+        thermal_gap: float,
+    ) -> tuple[float, float]:
+        """Update 1D piecewise Carnot lever `c` from real-time `(progress_per_1k, thermal_gap)`."""
+        hist = self._carnot_val_history
+        if hist:
+            look_idx = max(0, len(hist) - 3)
+            prev_step, prev_nll = hist[look_idx]
+            span_k = max(0.25, (done_step - prev_step) / 1000.0)
+            prog_1k = max(0.0, (prev_nll - shad_nll) / span_k)
+        else:
+            prog_1k = 1.0
+        hist.append((done_step, shad_nll))
+
+        tcfg = self.cfg.training
+        target_gap = min(
+            float(tcfg.carnot_gap_max),
+            max(
+                float(tcfg.carnot_gap_min),
+                float(tcfg.carnot_gap_min) + float(tcfg.carnot_progress_scale) * prog_1k,
+            ),
+        )
+        if done_step > self.cfg.optim.warmup_steps:
+            eff_gap = max(1e-4, thermal_gap)
+            factor = min(
+                1.15,
+                max(0.80, (target_gap / eff_gap) ** float(tcfg.carnot_damping)),
+            )
+            knee = max(1e-6, float(tcfg.carnot_muon_knee_mult))
+            c_min = float(tcfg.carnot_min_mult)
+            c_max = 1.0 / knee
+            self._carnot_state_c = min(c_max, max(c_min, self._carnot_state_c * factor))
+            self._carnot_muon_mult = min(1.0, knee * self._carnot_state_c)
+            self._carnot_adamw_mult = min(1.0, self._carnot_state_c)
+        return prog_1k, target_gap
+
+    @torch.no_grad()
     def evaluate_validation(self) -> dict[str, Any]:
         """Compute token-weighted validation NLL loss, perplexity, and sample BLEU/chrF2++."""
         self.model.eval()
@@ -660,6 +773,7 @@ class Trainer:
         avg_nll = float(total_nll_gpu.item()) / max(1, total_tokens)
         avg_smooth = float(total_smooth_gpu.item()) / max(1, total_tokens)
         metrics: dict[str, Any] = {
+            "_exact_val_nll": avg_nll,
             "val_loss": round(avg_nll, 4),
             "val_smoothed_loss": round(avg_smooth, 4),
             "val_ppl": round(loss_to_perplexity(avg_nll), 2),
@@ -922,6 +1036,17 @@ class Trainer:
                     w_fixed = w_stack + torch.bmm(torch.bmm(uk, sk - cur_kk), vhk)
                     torch._foreach_copy_(plist, [t.to(plist[0].dtype) for t in w_fixed.unbind(0)])
 
+            if self._homeo_muon_wd_eff > 0.0 and lr_m > 0.0 and self.optimizer.routing.muon_params:
+                torch._foreach_mul_(
+                    self.optimizer.routing.muon_params,
+                    max(0.5, 1.0 - lr_m * self._homeo_muon_wd_eff),
+                )
+            if self._homeo_adamw_wd_eff > 0.0 and lr_a > 0.0 and self.optimizer.routing.adamw_decay_params:
+                torch._foreach_mul_(
+                    self.optimizer.routing.adamw_decay_params,
+                    max(0.5, 1.0 - lr_a * self._homeo_adamw_wd_eff),
+                )
+
             if self._ema_live_params:
                 pull = float(self.cfg.training.ema_elastic_pull)
                 if self.start_step == 0 and self.cfg.optim.warmup_steps > 0 and step < self.cfg.optim.warmup_steps:
@@ -1009,6 +1134,13 @@ class Trainer:
         try:
             for step in range(self.start_step, max_steps):
                 self.scheduler.step_optimizer(self.optimizer, step)
+                if self.cfg.training.carnot_control and step >= self.cfg.optim.warmup_steps:
+                    base_m = self.scheduler.multiplier(step)
+                    base_a = self.scheduler.adamw_multiplier(step)
+                    self.optimizer.set_lr_multiplier(
+                        base_m * self._carnot_muon_mult,
+                        adamw_multiplier=base_a * self._carnot_adamw_mult,
+                    )
                 self.optimizer.zero_grad(set_to_none=True)
 
                 if accum_steps == 1:
@@ -1073,19 +1205,29 @@ class Trainer:
                         f"lr_muon={lrs.get('muon', 0.0):.4e} lr_adamw={lrs.get('adamw', 0.0):.2e} | "
                         f"{tok_s:,.0f} tok/s{vram_str}"
                     )
+                    if (
+                        self.cfg.training.homeostatic_muon_norm > 0.0
+                        or self.cfg.training.homeostatic_adamw_norm > 0.0
+                    ):
+                        self._refresh_homeostatic_norms()
                     self._in_critical_io = True
                     try:
-                        self._log_metrics(
-                            {
-                                "type": "train",
-                                "step": done_step,
-                                "epoch": self.epoch,
-                                "loss": round(avg_loss, 4),
-                                "grad_norm": round(grad_norm, 4),
-                                "tok_per_sec": round(tok_s, 1),
-                                **lrs,
-                            }
-                        )
+                        train_rec: dict[str, Any] = {
+                            "type": "train",
+                            "step": done_step,
+                            "epoch": self.epoch,
+                            "loss": round(avg_loss, 4),
+                            "grad_norm": round(grad_norm, 4),
+                            "tok_per_sec": round(tok_s, 1),
+                            **lrs,
+                        }
+                        if self.cfg.training.homeostatic_muon_norm > 0.0:
+                            train_rec["muon_frob"] = round(self._last_muon_frob, 2)
+                            train_rec["homeo_muon_wd"] = round(self._homeo_muon_wd_eff, 6)
+                        if self.cfg.training.homeostatic_adamw_norm > 0.0:
+                            train_rec["emb_frob"] = round(self._last_emb_frob, 2)
+                            train_rec["homeo_adamw_wd"] = round(self._homeo_adamw_wd_eff, 6)
+                        self._log_metrics(train_rec)
                     finally:
                         self._in_critical_io = False
                     window_loss_gpu.zero_()
@@ -1105,10 +1247,29 @@ class Trainer:
                 latest_path = self.output_dir / "latest.pt"
 
                 if is_eval_step or is_save_step:
+                    val_live_nll: float | None = None
+                    if is_eval_step and self._ema_live_params:
+                        val_live_nll = self._evaluate_val_nll_only()
                     with self._shadow_weights_context():
                         if is_eval_step:
                             last_eval_metrics = self.evaluate_validation()
+                            exact_shad_nll = float(
+                                last_eval_metrics.pop("_exact_val_nll", last_eval_metrics["val_loss"])
+                            )
                             val_loss = float(last_eval_metrics["val_loss"])
+                            if val_live_nll is not None:
+                                thermal_gap = val_live_nll - exact_shad_nll
+                                last_eval_metrics["val_live_loss"] = round(val_live_nll, 4)
+                                last_eval_metrics["thermal_gap"] = round(thermal_gap, 5)
+                                if self.cfg.training.carnot_control:
+                                    prog_1k, target_gap = self._step_carnot_controller(
+                                        done_step, exact_shad_nll, thermal_gap
+                                    )
+                                    last_eval_metrics["carnot_prog_1k"] = round(prog_1k, 5)
+                                    last_eval_metrics["carnot_target_gap"] = round(target_gap, 5)
+                                    last_eval_metrics["carnot_state_c"] = round(self._carnot_state_c, 5)
+                                    last_eval_metrics["carnot_muon_mult"] = round(self._carnot_muon_mult, 5)
+                                    last_eval_metrics["carnot_adamw_mult"] = round(self._carnot_adamw_mult, 5)
                             bleu_parts = []
                             if "da_en_bleu" in last_eval_metrics:
                                 bleu_parts.append(
@@ -1123,6 +1284,18 @@ class Trainer:
                                 f"[green]eval step {done_step}[/green] | "
                                 f"val_nll={val_loss:.4f} (ppl={last_eval_metrics['val_ppl']:.2f}){bleu_str}"
                             )
+                            if "thermal_gap" in last_eval_metrics:
+                                gap_msg = (
+                                    f"  [cyan][Thermal][/cyan] live_nll={last_eval_metrics['val_live_loss']:.4f} | "
+                                    f"gap={last_eval_metrics['thermal_gap']:+.4f}"
+                                )
+                                if self.cfg.training.carnot_control:
+                                    gap_msg += (
+                                        f" -> target={last_eval_metrics['carnot_target_gap']:.4f} "
+                                        f"(prog={last_eval_metrics['carnot_prog_1k']:+.4f}/1k) | "
+                                        f"m_muon={self._carnot_muon_mult:.3f} m_adamw={self._carnot_adamw_mult:.3f}"
+                                    )
+                                self.console.print(gap_msg)
                             for key, label in (("sample_da_en", "da->en"), ("sample_en_da", "en->da")):
                                 if key in last_eval_metrics:
                                     s = last_eval_metrics[key]

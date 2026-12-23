@@ -622,6 +622,18 @@ class TrainingConfig:
     ema_shadow_decay: float = 0.0  # FP32 Neocortical EMA shadow crystal decay `beta in (0, 1)`
     ema_elastic_pull: float = 0.0  # Bidirectional elastic pull `-lr * pull * (W_fast - W_shadow)`
 
+    # Optional Law-12 Homeostatic Sphere-Cap Weight Decay & Real-Time Carnot Thermal-Gap Control:
+    homeostatic_muon_norm: float = 0.0  # Target 108-matrix Frobenius radius (0 = off; zero WD inside)
+    homeostatic_adamw_norm: float = 0.0  # Target AdamW decay/embedding Frobenius norm (0 = off)
+    homeostatic_wd_gain: float = 0.25  # Elastic wall gain `wd_eff = gain * max(0, ||W|| / target - 1)`
+    carnot_control: bool = False  # Real-time closed-loop Carnot thermal-gap (`val_live - val_shad`) lever
+    carnot_gap_min: float = 0.006  # Minimum target thermal gap (nats) near convergence
+    carnot_gap_max: float = 0.080  # Maximum target thermal gap (nats) during rapid descent
+    carnot_progress_scale: float = 3.5  # `target_gap = clamp(gap_min + scale * d_val_1k, gap_min, gap_max)`
+    carnot_damping: float = 0.35  # Overdamped multiplicative exponent `(target_gap / gap) ** damping`
+    carnot_muon_knee_mult: float = 0.22  # Muon levers in `[knee, 1]` while AdamW stays 1.0; below knee both cool
+    carnot_min_mult: float = 0.04  # Deep-condensation multiplier floor
+
     def __post_init__(self) -> None:
         if self.precision not in ("bf16", "fp16", "fp32"):
             raise ValueError(f"Unsupported precision: {self.precision!r}")
@@ -636,6 +648,43 @@ class TrainingConfig:
         if self.ema_elastic_pull < 0.0:
             raise ValueError(
                 f"ema_elastic_pull must be >= 0, got {self.ema_elastic_pull}"
+            )
+        if self.homeostatic_muon_norm < 0.0:
+            raise ValueError(
+                f"homeostatic_muon_norm must be >= 0, got {self.homeostatic_muon_norm}"
+            )
+        if self.homeostatic_adamw_norm < 0.0:
+            raise ValueError(
+                f"homeostatic_adamw_norm must be >= 0, got {self.homeostatic_adamw_norm}"
+            )
+        if self.homeostatic_wd_gain < 0.0:
+            raise ValueError(
+                f"homeostatic_wd_gain must be >= 0, got {self.homeostatic_wd_gain}"
+            )
+        if not (0.0 < self.carnot_gap_min <= self.carnot_gap_max):
+            raise ValueError(
+                f"Require 0 < carnot_gap_min <= carnot_gap_max, got "
+                f"({self.carnot_gap_min}, {self.carnot_gap_max})"
+            )
+        if self.carnot_progress_scale < 0.0:
+            raise ValueError(
+                f"carnot_progress_scale must be >= 0, got {self.carnot_progress_scale}"
+            )
+        if not (0.0 < self.carnot_damping <= 1.0):
+            raise ValueError(
+                f"carnot_damping must be in (0, 1], got {self.carnot_damping}"
+            )
+        if not (0.0 < self.carnot_muon_knee_mult <= 1.0):
+            raise ValueError(
+                f"carnot_muon_knee_mult must be in (0, 1], got {self.carnot_muon_knee_mult}"
+            )
+        if not (0.0 < self.carnot_min_mult <= 1.0):
+            raise ValueError(
+                f"carnot_min_mult must be in (0, 1], got {self.carnot_min_mult}"
+            )
+        if self.carnot_control and self.ema_shadow_decay <= 0.0:
+            raise ValueError(
+                "training.carnot_control=True requires training.ema_shadow_decay > 0."
             )
         self.canary_prompts = resolve_canary_prompts(self.canary_prompts)
 

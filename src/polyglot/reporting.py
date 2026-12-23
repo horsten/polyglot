@@ -1019,6 +1019,14 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         parts.append(f"secant={t.secant_extrapolation:+g}")
     if t.ema_shadow_decay > 0.0:
         parts.append(f"ema={t.ema_shadow_decay:g}(pull={t.ema_elastic_pull:g})")
+    if t.homeostatic_muon_norm > 0.0 or t.homeostatic_adamw_norm > 0.0:
+        parts.append(
+            f"homeo(W<={t.homeostatic_muon_norm:g},E<={t.homeostatic_adamw_norm:g})"
+        )
+    if t.carnot_control:
+        parts.append(
+            f"carnot({t.carnot_gap_min:g}..{t.carnot_gap_max:g},knee={t.carnot_muon_knee_mult:g})"
+        )
     return ", ".join(parts)
 
 

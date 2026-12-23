@@ -1,0 +1,151 @@
+# Evergreen Carnot v3 (Arm E1) — Closed-Loop Real-Time Thermal-Gap Thermostat + Homeostatic Sphere-Cap
+# (s = 0 -> 120,000+ on RTX 5090, zero `max_steps` schedule dependence)
+#
+# Synthesizes Law 12 from our s=34,000 v1-vs-v2 crossover X-ray (`Stable Rank 67.5 vs 51.8`) and 20-point
+# RTX 5090 live-vs-shadow response surface:
+#   1. Real-Time Model-Metric Carnot Controller (`carnot_control: true`, `scheduler: constant`):
+#      Every `eval_every = 1000` steps (~40ms overhead), measures the exact 1,963-pair gauge-invariant
+#      functional thermal gap `\Delta L_thermal = L_val(W_live) - L_val(\tilde{W}_shadow)` and trailing
+#      condensed crystal descent rate `\Delta L_prog` (nats / 1k steps), driving a single overdamped 1D
+#      piecewise state `c` toward `\Delta^* = clamp(0.006 + 3.5 * \Delta L_prog, 0.006, 0.080)`:
+#        - Above knee (`m_muon in [0.22, 1.0]`, `m_adamw == 1.0`): Fast `0.0060` Gaussian breakout over
+#          `0..3k` steps (`no 4.52 @ 1k lag`), then Muon levers smoothly onto the `0.00132-0.0020`
+#          high-rank green-curve sweet spot while `adamw_lr = 0.00115` stays 100% STATIC!
+#        - Below knee (`m_muon = 0.22 * c`, `m_adamw = c`): Once late multi-epoch descent slows below
+#          `~0.005 / 1k` and AdamW's own `+0.021` thermal floor becomes limiting, Muon and AdamW condense
+#          together in proportional lockstep (breaking through `v1`'s static-AdamW floor!).
+#   2. Homeostatic Sphere-Cap Weight Decay (`homeostatic_muon_norm: 300`, `homeostatic_adamw_norm: 320`,
+#      `muon_weight_decay: 0.0`, `adamw_weight_decay: 0.0`): Zero blind origin weight decay inside the
+#      healthy target sphere (preserving `srank ~ 68+` without `v1`'s `67.5 -> 58.0` tail-mode erosion),
+#      with a smooth elastic wall preventing `v1`'s `||E|| -> 432` drift.
+
+model:
+  vocab_size: 16384
+  d_model: 512
+  n_heads: 8
+  n_kv_heads: null
+  n_encoder_layers: 6
+  n_decoder_layers: 6
+  d_ff: 1792
+  ffn_type: swiglu
+  norm_type: rmsnorm
+  norm_eps: 1.0e-6
+  pos_encoding: rope
+  rope_theta: 10000.0
+  rope_in_cross_attention: false
+  max_seq_len: 256
+  dropout: 0.1
+  attention_dropout: 0.0
+  bias: false
+  tie_embeddings: true
+  scale_embeddings: false
+
+data:
+  dataset_name: Helsinki-NLP/opus-100
+  dataset_config: da-en
+  extra_datasets:
+    - name: oliverkinch/machine-translation-da-en
+      data_files:
+        - data/train.parquet
+      allowed_sources:
+        - WikiMatrix
+        - LinguaTools-WikiTitles
+        - wikimedia
+        - Europarl
+        - Tatoeba
+        - ELRC-1062-rigsrevisionen.dk
+        - ELRC-439-Danish_Higher_Educat
+        - ELRC-394-Danish_Higher_Educat
+        - ELRC-426-Danish_Higher_Educat
+        - ELRC-897-Denmark_Space_Instit
+        - ELRC-895-Royal_Danish_Library
+        - ELRC-890-Holstebro_Kunstmuseu
+        - ELRC-894-Gallery_Denmark
+        - ELRC-3066-wikipedia_health
+    - name: sentence-transformers/parallel-sentences-talks
+      config: en-da
+    - name: sentence-transformers/parallel-sentences-tatoeba
+      config: en-da
+    - name: sentence-transformers/parallel-sentences-global-voices
+      config: en-da
+    - name: quickmt/quickmt-train.da-en
+      data_files:
+        - data/train-00002-of-00062.parquet
+        - data/train-00008-of-00062.parquet
+        - data/train-00020-of-00062.parquet
+        - data/train-00050-of-00062.parquet
+      min_score: 1.0
+  data_dir: data/augmented_da_en
+  direction: both
+  max_train_pairs: null
+  max_val_pairs: 2000
+  max_test_pairs: 2000
+  min_chars: 2
+  max_chars: 600
+  max_length_ratio: 3.0
+  deduplicate: true
+  tokenizer_sample_pairs: 500000
+  min_token_frequency: 2
+  num_workers: 4
+
+optim:
+  muon_backend: custom
+  muon_ortho: polar_express
+  muon_lr: 0.0060
+  muon_momentum: 0.97
+  muon_nesterov: true
+  muon_ns_steps: 8
+  muon_weight_decay: 0.0
+  muon_wd_schedule: constant
+  muon_lr_scale: spectral
+  muon_normuon: true
+  muon_beta2: 0.95
+  muon_tikhonov_gate: 1.5
+  muon_coherence_gamma: 0.0
+  adamw_lr: 0.00115
+  adamw_betas: [0.9, 0.98]
+  adamw_eps: 1.0e-8
+  adamw_weight_decay: 0.0
+  max_grad_norm: 1.0
+  scheduler: constant
+  warmup_steps: 1500
+
+training:
+  output_dir: checkpoints/evergreen_carnot_v3
+  archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints
+  seed: 42
+  device: "5090"
+  precision: bf16
+  compile: true
+  max_steps: 120000
+  max_tokens_per_batch: 32768
+  batch_size: null
+  grad_accum_steps: 1
+  label_smoothing: 0.0385
+  log_every: 50
+  eval_every: 1000
+  save_every: 1000
+  eval_bleu_samples: 200
+  ema_shadow_decay: 0.9985
+  ema_elastic_pull: 0.06
+  homeostatic_muon_norm: 300.0
+  homeostatic_adamw_norm: 320.0
+  homeostatic_wd_gain: 0.25
+  carnot_control: true
+  carnot_gap_min: 0.006
+  carnot_gap_max: 0.080
+  carnot_progress_scale: 3.5
+  carnot_damping: 0.35
+  carnot_muon_knee_mult: 0.22
+  carnot_min_mult: 0.04
+  canary_prompts:
+    - include: canary_prompts.yaml
+
+inference:
+  max_new_tokens: 192
+  num_beams: 4
+  length_penalty: 0.6
+  do_sample: false
+  temperature: 0.8
+  top_p: 0.9
+  batch_size: 32

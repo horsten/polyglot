@@ -922,3 +922,44 @@ def test_non_melting_revival_mechanisms_r1_to_r4_end_to_end(tmp_path: Path) -> N
     t_r34 = Trainer(r34_cfg, resume_from=base_best)
     t_r34.train()
     assert (r34_dir / "best.pt").exists()
+
+    # 5. Exercise Law 12 (Homeostatic Sphere-Cap WD + Closed-Loop Carnot Thermal-Gap Control + Resume)
+    carnot_dir = tmp_path / "carnot_e1"
+    carnot_cfg = load_config(
+        overrides=[
+            *common,
+            f"training.output_dir={carnot_dir}",
+            "training.max_steps=4",
+            "training.eval_every=2",
+            "training.save_every=2",
+            "training.log_every=2",
+            "training.ema_shadow_decay=0.9",
+            "training.ema_elastic_pull=0.05",
+            "training.homeostatic_muon_norm=1.0",
+            "training.homeostatic_adamw_norm=1.0",
+            "training.homeostatic_wd_gain=0.25",
+            "training.carnot_control=true",
+            "training.carnot_gap_min=0.005",
+            "training.carnot_gap_max=0.05",
+            "training.carnot_muon_knee_mult=0.25",
+            "optim.scheduler=constant",
+            "optim.warmup_steps=1",
+            "optim.muon_weight_decay=0.0",
+            "optim.adamw_weight_decay=0.0",
+        ]
+    )
+    carnot_cfg.training.canary_prompts = []
+    t_carnot = Trainer(carnot_cfg)
+    assert t_carnot._homeo_muon_wd_eff > 0.0
+    # Verify piecewise 1D Carnot lever prioritizes Muon cooling down to knee while keeping AdamW static (1.0)
+    t_carnot._step_carnot_controller(done_step=2, shad_nll=5.0, thermal_gap=0.50)
+    assert t_carnot._carnot_muon_mult < 1.0
+    assert t_carnot._carnot_adamw_mult == pytest.approx(1.0)
+    res_c = t_carnot.train()
+    assert "thermal_gap" in res_c and "carnot_muon_mult" in res_c
+    # Resume Carnot run to step 6 and confirm state c restores seamlessly
+    carnot_cfg2 = carnot_cfg.apply_overrides(["training.max_steps=6"])
+    carnot_cfg2.training.canary_prompts = []
+    t_carnot2 = Trainer(carnot_cfg2, resume_from=carnot_dir / "latest.pt")
+    assert t_carnot2._carnot_state_c == pytest.approx(t_carnot._carnot_state_c, rel=1e-4)
+    t_carnot2.train()
