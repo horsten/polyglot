@@ -978,3 +978,24 @@ def test_non_melting_revival_mechanisms_r1_to_r4_end_to_end(tmp_path: Path) -> N
     assert "LS = 0.0385" in tags_c3
     assert any(lbl.startswith("Carnot [") for lbl in tags_ls0)
     assert any(lbl.startswith("Homeo W≤") for lbl in tags_c3)
+
+    # 7. Verify Zero-VAL-Feedback `carnot_monitor_pairs` carves disjoint gradient-excluded monitor batches
+    mon_dir = tmp_path / "carnot_trainmon"
+    mon_cfg = carnot_cfg.apply_overrides(
+        [
+            f"training.output_dir={mon_dir}",
+            "training.carnot_monitor_pairs=3",
+            "training.max_steps=4",
+        ]
+    )
+    mon_cfg.training.canary_prompts = []
+    t_mon = Trainer(mon_cfg)
+    assert t_mon._carnot_monitor_indices is not None and t_mon._train_allowed_indices is not None
+    mon_set = set(t_mon._carnot_monitor_indices.tolist())
+    tr_set = set(t_mon._train_allowed_indices.tolist())
+    assert len(mon_set) == 6  # 3 pairs * 2 directions
+    assert mon_set.isdisjoint(tr_set)
+    res_mon = t_mon.train()
+    assert "carnot_mon_gap" in res_mon and "carnot_mon_loss" in res_mon
+    tags_mon = {t["label"] for t in _extract_run_feature_tags(mon_cfg)}
+    assert "0-VAL TrainMon (3p)" in tags_mon

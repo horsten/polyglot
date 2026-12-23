@@ -237,11 +237,17 @@ class LengthBucketBatchSampler(Sampler[list[int]]):
         shuffle: bool = True,
         drop_last: bool = False,
         seed: int = 42,
+        allowed_indices: torch.Tensor | None = None,
     ) -> None:
         if isinstance(lengths, torch.Tensor):
             self.lengths_tensor = lengths.to(dtype=torch.int32, device="cpu")
         else:
             self.lengths_tensor = torch.tensor(lengths, dtype=torch.int32)
+        self.allowed_indices = (
+            allowed_indices.to(dtype=torch.long, device="cpu")
+            if allowed_indices is not None
+            else None
+        )
         self.max_tokens = max(64, max_tokens_per_batch)
         self.batch_size = batch_size
         self.pool_multiplier = max(1, pool_multiplier)
@@ -260,14 +266,23 @@ class LengthBucketBatchSampler(Sampler[list[int]]):
         if self._cached_batches is not None and self._cached_epoch == self.epoch:
             return self._cached_batches
 
-        n = int(self.lengths_tensor.numel())
+        n = (
+            int(self.allowed_indices.numel())
+            if self.allowed_indices is not None
+            else int(self.lengths_tensor.numel())
+        )
         if n == 0:
             return []
 
         gen = torch.Generator()
         gen.manual_seed(self.seed + self.epoch)
 
-        if self.shuffle:
+        if self.allowed_indices is not None:
+            if self.shuffle:
+                perm = self.allowed_indices[torch.randperm(n, generator=gen)]
+            else:
+                perm = self.allowed_indices
+        elif self.shuffle:
             perm = torch.randperm(n, generator=gen)
         else:
             perm = torch.arange(n, dtype=torch.long)

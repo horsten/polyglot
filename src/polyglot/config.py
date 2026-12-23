@@ -633,6 +633,7 @@ class TrainingConfig:
     carnot_damping: float = 0.35  # Overdamped multiplicative exponent `(target_gap / gap) ** damping`
     carnot_muon_knee_mult: float = 0.22  # Muon levers in `[knee, 1]` while AdamW stays 1.0; below knee both cool
     carnot_min_mult: float = 0.04  # Deep-condensation multiplier floor
+    carnot_monitor_pairs: int = 0  # If > 0, carve N gradient-excluded train pairs for 0-VAL-feedback Carnot
 
     def __post_init__(self) -> None:
         if self.precision not in ("bf16", "fp16", "fp32"):
@@ -685,6 +686,14 @@ class TrainingConfig:
         if self.carnot_control and self.ema_shadow_decay <= 0.0:
             raise ValueError(
                 "training.carnot_control=True requires training.ema_shadow_decay > 0."
+            )
+        if (
+            isinstance(self.carnot_monitor_pairs, bool)
+            or not isinstance(self.carnot_monitor_pairs, int)
+            or self.carnot_monitor_pairs < 0
+        ):
+            raise ValueError(
+                f"carnot_monitor_pairs must be an int >= 0, got {self.carnot_monitor_pairs!r}"
             )
         self.canary_prompts = resolve_canary_prompts(self.canary_prompts)
 

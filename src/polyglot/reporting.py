@@ -1027,8 +1027,9 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
             f"homeo(W<={t.homeostatic_muon_norm:g},E<={t.homeostatic_adamw_norm:g})"
         )
     if t.carnot_control:
+        mon_sfx = f",mon={t.carnot_monitor_pairs}p" if t.carnot_monitor_pairs > 0 else ""
         parts.append(
-            f"carnot({t.carnot_gap_min:g}..{t.carnot_gap_max:g},knee={t.carnot_muon_knee_mult:g})"
+            f"carnot({t.carnot_gap_min:g}..{t.carnot_gap_max:g},knee={t.carnot_muon_knee_mult:g}{mon_sfx})"
         )
     if abs(t.label_smoothing - 0.1) > 1e-6:
         parts.append(f"ls={t.label_smoothing:g}")
@@ -1095,8 +1096,14 @@ def _extract_run_feature_tags(
         _add(
             f"Carnot [{t.carnot_gap_min:g}..{t.carnot_gap_max:g}, k={t.carnot_muon_knee_mult:g}]",
             "good",
-            "Real-time closed-loop Carnot thermal-gap (val_live - val_shadow) controller",
+            "Real-time closed-loop Carnot thermal-gap (live - shadow) controller",
         )
+        if t.carnot_monitor_pairs > 0:
+            _add(
+                f"0-VAL TrainMon ({t.carnot_monitor_pairs}p)",
+                "good",
+                f"Carnot driven strictly from {t.carnot_monitor_pairs:,} gradient-excluded training monitor pairs (0.00 bits of VAL feedback)",
+            )
     elif o.scheduler == "constant":
         _add(
             "Constant LR (no decay)",

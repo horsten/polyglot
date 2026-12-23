@@ -170,6 +170,31 @@ class Trainer:
         self.artifacts = artifacts or prepare_data(cfg)
         self.tokenizer = self.artifacts.tokenizer
 
+        self._train_allowed_indices: torch.Tensor | None = None
+        self._carnot_monitor_indices: torch.Tensor | None = None
+        if self.cfg.training.carnot_monitor_pairs > 0:
+            n_total_pairs = len(self.artifacts.train)
+            if n_total_pairs >= 2:
+                n_mon = min(
+                    int(self.cfg.training.carnot_monitor_pairs),
+                    max(1, n_total_pairs // 4),
+                )
+                mon_gen = torch.Generator().manual_seed(int(self.cfg.training.seed) + 7919)
+                mon_pairs = torch.randperm(n_total_pairs, generator=mon_gen)[:n_mon].sort().values
+                is_mon = torch.zeros(n_total_pairs, dtype=torch.bool)
+                is_mon[mon_pairs] = True
+                tr_pairs = torch.nonzero(~is_mon, as_tuple=False).squeeze(1)
+                if self.cfg.data.direction == "both":
+                    self._carnot_monitor_indices = torch.stack(
+                        (2 * mon_pairs, 2 * mon_pairs + 1), dim=1
+                    ).reshape(-1)
+                    self._train_allowed_indices = torch.stack(
+                        (2 * tr_pairs, 2 * tr_pairs + 1), dim=1
+                    ).reshape(-1)
+                else:
+                    self._carnot_monitor_indices = mon_pairs
+                    self._train_allowed_indices = tr_pairs
+
         if self.cfg.model.vocab_size != self.tokenizer.vocab_size:
             self.cfg.model.vocab_size = self.tokenizer.vocab_size
 
@@ -216,8 +241,13 @@ class Trainer:
                         if row.get("type") != "eval":
                             continue
                         r_step = int(row.get("step", 0))
-                        if r_step <= self.start_step and "val_loss" in row:
-                            self._carnot_val_history.append((r_step, float(row["val_loss"])))
+                        hist_key = (
+                            "carnot_mon_loss"
+                            if (self._carnot_monitor_indices is not None and "carnot_mon_loss" in row)
+                            else "val_loss"
+                        )
+                        if r_step <= self.start_step and hist_key in row:
+                            self._carnot_val_history.append((r_step, float(row[hist_key])))
                             if "carnot_state_c" in row:
                                 self._carnot_state_c = float(row["carnot_state_c"])
                                 self._carnot_muon_mult = min(1.0, knee_init * self._carnot_state_c)
@@ -585,16 +615,27 @@ class Trainer:
 
     def _build_epoch_batches(self, split: str, shuffle: bool, epoch: int = 0) -> tuple[BidirectionalSeq2SeqDataset, list[list[int]]]:
         is_train = split == "train"
-        corpus = self.artifacts.train if is_train else self.artifacts.val
+        corpus = (
+            self.artifacts.train
+            if split in ("train", "carnot_monitor")
+            else self.artifacts.val
+        )
+        allowed = (
+            self._train_allowed_indices
+            if split == "train"
+            else (self._carnot_monitor_indices if split == "carnot_monitor" else None)
+        )
         ds = BidirectionalSeq2SeqDataset(corpus, direction=self.cfg.data.direction)
+        n_eff = int(allowed.numel()) if allowed is not None else len(ds)
         sampler = LengthBucketBatchSampler(
             ds.lengths_tensor,
             max_tokens_per_batch=self.cfg.training.max_tokens_per_batch,
             batch_size=self.cfg.training.batch_size,
             pool_multiplier=self.cfg.training.bucket_pool_multiplier,
             shuffle=shuffle,
-            drop_last=(is_train and len(ds) > 256),
+            drop_last=(is_train and n_eff > 256),
             seed=self.cfg.training.seed,
+            allowed_indices=allowed,
         )
         sampler.set_epoch(epoch)
         return ds, sampler.build_batches()
@@ -670,14 +711,14 @@ class Trainer:
             self._homeo_adamw_wd_eff = gain * max(0.0, a_frob / a_target - 1.0)
 
     @torch.no_grad()
-    def _evaluate_val_nll_only(self) -> float:
-        """Fast teacher-forced unsmoothed validation NLL pass (~40ms on GPU, zero decoding)."""
+    def _evaluate_split_nll_only(self, split: str) -> float:
+        """Fast teacher-forced unsmoothed NLL pass (~15-40ms on GPU, zero decoding)."""
         self.model.eval()
-        val_loader = self._build_dataloader("val", shuffle=False, epoch=0)
+        loader = self._build_dataloader(split, shuffle=False, epoch=0)
         total_nll_gpu = torch.zeros((), device=self.device, dtype=torch.float64)
         total_tokens = 0
         vocab_size = self.cfg.model.vocab_size
-        for batch in val_loader:
+        for batch in loader:
             dev_batch = batch.to(self.device)
             with get_autocast_context(self.device, self.precision):
                 out = self.model(
@@ -697,6 +738,11 @@ class Trainer:
             total_tokens += dev_batch.ntokens
         self.model.train()
         return float(total_nll_gpu.item()) / max(1, total_tokens)
+
+    @torch.no_grad()
+    def _evaluate_val_nll_only(self) -> float:
+        """Fast teacher-forced unsmoothed validation NLL pass (~40ms on GPU, zero decoding)."""
+        return self._evaluate_split_nll_only("val")
 
     def _step_carnot_controller(
         self,
@@ -1248,8 +1294,15 @@ class Trainer:
 
                 if is_eval_step or is_save_step:
                     val_live_nll: float | None = None
+                    mon_live_nll: float | None = None
+                    use_train_mon = (
+                        self.cfg.training.carnot_control
+                        and self._carnot_monitor_indices is not None
+                    )
                     if is_eval_step and self._ema_live_params:
                         val_live_nll = self._evaluate_val_nll_only()
+                        if use_train_mon:
+                            mon_live_nll = self._evaluate_split_nll_only("carnot_monitor")
                     with self._shadow_weights_context():
                         if is_eval_step:
                             last_eval_metrics = self.evaluate_validation()
@@ -1262,8 +1315,17 @@ class Trainer:
                                 last_eval_metrics["val_live_loss"] = round(val_live_nll, 4)
                                 last_eval_metrics["thermal_gap"] = round(thermal_gap, 5)
                                 if self.cfg.training.carnot_control:
+                                    if use_train_mon and mon_live_nll is not None:
+                                        mon_shad_nll = self._evaluate_split_nll_only("carnot_monitor")
+                                        mon_gap = mon_live_nll - mon_shad_nll
+                                        last_eval_metrics["carnot_mon_loss"] = round(mon_shad_nll, 4)
+                                        last_eval_metrics["carnot_mon_live_loss"] = round(mon_live_nll, 4)
+                                        last_eval_metrics["carnot_mon_gap"] = round(mon_gap, 5)
+                                        ctrl_shad_nll, ctrl_gap = mon_shad_nll, mon_gap
+                                    else:
+                                        ctrl_shad_nll, ctrl_gap = exact_shad_nll, thermal_gap
                                     prog_1k, target_gap = self._step_carnot_controller(
-                                        done_step, exact_shad_nll, thermal_gap
+                                        done_step, ctrl_shad_nll, ctrl_gap
                                     )
                                     last_eval_metrics["carnot_prog_1k"] = round(prog_1k, 5)
                                     last_eval_metrics["carnot_target_gap"] = round(target_gap, 5)

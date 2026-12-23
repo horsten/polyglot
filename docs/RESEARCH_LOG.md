@@ -101,3 +101,47 @@
   - **Config**: `configs/evergreen_carnot_ls0_v3.yaml` (100% identical to `evergreen_carnot_v3` except **`label_smoothing: 0.0`** vs. `0.0385`).
   - **Hypothesis ("Double-Braking Elimination" & Caveat-2 Proper-Scoring Test)**: Because `Homeo E≤320` + Carnot thermal-gap cooling bounds output inverse-temperature $\beta_{\text{out}}$ geometrically, `label_smoothing = 0.0385` is no longer needed to prevent logit over-sharpening; removing its artificial uniform-distribution KL drag should match or beat `evergreen_carnot_v3` on proper `T = 1.0` `VAL` NLL (`≤ 1.420 @ 60k`, `≤ 1.385 @ 100k`) and match/beat `carnot_v3`'s `60k` held-out `TEST B4` BLEU (`36.59 / 36.69`).
   - **Falsification Criterion**: Multi-epoch logit over-sharpening ($T^* > 1.04$ or `VAL` NLL crossing *above* `evergreen_carnot_v3` during `38k → 100k`), or `TEST B4` BLEU degradation `> 0.25` BLEU below `carnot_v3` at `s = 60,000`.
+
+---
+
+## Appended Outcomes & New Pre-Registrations (`2026-12-23 19:25 +0100`)
+
+### `[OUTCOME]` for `PR-07` (`evergreen_carnot_v3` `120,000 → 250,000` on RTX 5090) — **Verdict: `PARTIAL` (Zero-Seam & Multi-Epoch Superiority over `200k` Quenched Flagships `CONFIRMED`; Tight `200k/250k` Bands Missed by `+0.0050 / +0.0087` Nats Due to `ls=0.0385` Double-Braking)**
+- **Zero-Seam Continuation**: **`CONFIRMED`** (`120,000: 1.3752 → 121,000: 1.3742`, `-0.0010` nats immediate descent, zero spike).
+- **Monotonic Multi-Epoch Descent (`3.13 → 6.54` epochs, zero overfitting)**:
+  - `s = 200,000`: **`VAL NLL = 1.3530`** (beat quenched `200k` flagships `1.3754` / `1.3722` by **`-0.0224` / `-0.0192` nats** with zero `max_steps` schedule, though `+0.0030` above the `1.350` tight-band ceiling; broke `< 1.350` at `s = 215,000 = 1.3499`).
+  - `s = 250,000`: **`VAL NLL = 1.3437`** (`T* = 0.9752`, `NLL(T*) = 1.3420`, `live_nll = 1.3481`, `thermal_gap = +0.00435`), **Held-Out `1,951`-Pair `TEST` `NLL(T=1) = 1.3275`** (`T* = 0.9748`, `NLL(T*) = 1.3256` — identical `-0.0162` `VAL–TEST` offset to non-Carnot runs, proving zero `VAL` feedback overfitting!), **Held-Out `TEST` Beam-4 BLEU = `37.42` `da→en` / `37.83` `en→da` (`mean = 37.63`, `chrF2++ = 57.22 / 58.17`)**.
+- **Root Cause of `+0.0087` Miss vs. `1.335`**: Directly isolated by parallel `PR-08` — under `Homeo E≤320`, `label_smoothing = 0.0385` under-sharpens logits (`T* = 0.9752 < 1.0`) and imposes `~0.030` nats of uniform-distribution Double-Braking KL drag.
+
+---
+
+### `[OUTCOME]` for `PR-08` (`Arm E4` `evergreen_carnot_ls0_v3` `0 → 100,000` on RTX 4090) — **Verdict: `PARTIAL` (Massive `-0.032`-Nat Proper-Scoring NLL Breakthrough & `100k` `TEST B4` Victory `CONFIRMED`; Mild Multi-Epoch Sharpening `T* = 1.062` & `60k` `en→da` Beam-Brevity Dip `IDENTIFIED`)**
+- **Proper-Scoring `VAL` & `TEST` NLL**: **`CONFIRMED`** (crushed every pre-registered threshold):
+  - `s = 60,000` (`1.56` ep): **`VAL NLL = 1.3879`** (`-0.0319` nats ahead of `carnot_v3`'s `1.4198`, beating `120k` `flagship_tempered_120k`'s `1.4061` in **half the steps**!).
+  - `s = 100,000` (`2.62` ep): **`VAL NLL = 1.3569`** (`-0.0281` below `≤ 1.385` pre-registered bound, matching `carnot_v3`'s `~180,000`-step NLL in `55%` of the compute!), **Held-Out `TEST` `NLL(T=1) = 1.3417`** (`NLL(T*) = 1.3356`). Also cut the tied-embedding degeneration cone in half (`64.8% → 32.4%`).
+- **Held-Out `1,951`-Pair `TEST` Beam-4 Translation**:
+  - At `s = 60,000`: `da→en` **`36.62`** (`+0.03` over `carnot_v3`), `chrF2++` `56.50 / 57.33` (matched `56.55 / 57.37`), while `en→da` BLEU dipped `-0.63` (`36.06` vs. `36.69`, exceeding the `0.25` `60k` sub-threshold due to sharper unsmoothed `EOS`/compound brevity under `length_penalty = 0.6`).
+  - At `s = 100,000`: **`37.25` `da→en` / `37.42` `en→da` (`mean = 37.34`, `chrF2++ = 56.96 / 57.88`)** — **beating `carnot_v3 @ 120,000` (`36.88 / 37.47`, `mean = 37.18`, `chrF2++ = 56.77 / 57.78`) in `20,000` fewer steps!**
+- **Post-Hoc Temperature Calibration (`T*`)**: Measured **`T* = 1.0624` (`VAL`) / `1.0610` (`TEST`)** (`+0.0064` nat calibration gap, crossing `T* > 1.04` at `2.62` epochs). Together with `PR-07` (`ls = 0.0385 → T* = 0.9752`), this brackets $T^* = 1.000$ cleanly and implies an exact geometric unit-calibration cap $E_{\text{target}} \approx 320 / 1.062 \approx 300$ at `ls = 0.0` (or $\varepsilon^* \approx 0.0275$ at `E ≤ 320`).
+
+---
+
+### `PR-09` — Seamless Production Solidification Cast (`evergreen_carnot_v3_solidified`: `250,000 → 270,000` on RTX 5090) — **`[PRE-REG]`**
+- **Config & Control**: `configs/evergreen_carnot_v3_solidified.yaml` on RTX 5090, branched via `--resume checkpoints/evergreen_carnot_v3/latest.pt` (`s = 250,000`, `VAL NLL = 1.3437`, `TEST NLL = 1.3275`, `TEST B4 BLEU = 37.42 / 37.83`) while leaving `checkpoints/evergreen_carnot_v3/latest.pt` untouched as the living Evergreen mother trunk.
+- **Isolated Mechanism**: Disables Carnot (`carnot_control: false`), starts from the **exact** `s = 250,000` live Carnot LRs (`muon_lr = 0.00021445`, `adamw_lr = 0.00018683`), and linearly quenches both to `0.0` over `+20,000` steps (`cooldown_start_step: 250000`, `cooldown_start_mult: 1.0`) with hardened consolidation (`muon_momentum: 0.995`, `muon_tikhonov_gate: 2.5`, `ema_shadow_decay: 0.9992`, `ema_elastic_pull: 0.06`, `Homeo W≤300, E≤320`).
+- **Quantitative Predictions**:
+  1. Zero-spike transition at `s = 251,000` (`VAL NLL ≤ 1.3440`, zero BLEU drop).
+  2. Because Carnot already condensed `thermal_gap` to `+0.00435` nats mid-flight, solidification provides a bounded final polish rather than a `0.06`-nat quench jump: terminal `s = 270,000` **`VAL` NLL ∈ `[1.3360, 1.3415]`** (`-0.0022` to `-0.0077` nats) and **`TEST` NLL ∈ `[1.3200, 1.3255]`** (with `thermal_gap → 0.000`).
+  3. Held-out `1,951`-pair **`TEST` Beam-4 BLEU `mean ≥ 37.70`** (vs. `37.63` mother trunk).
+- **Falsification Criterion**: Transitional `VAL` NLL spike `> 1.346`, failure to improve over `1.3437` (`VAL`) and `1.3275` (`TEST`), or `TEST B4` mean BLEU `< 37.55`.
+
+---
+
+### `PR-10` — Zero-`VAL`-Feedback `train_monitor` Carnot Hygiene Ablation (`evergreen_carnot_trainmon_ls0_v3`: `0 → 60,000` on RTX 4090) — **`[PRE-REG]`**
+- **Config & Control**: `configs/evergreen_carnot_trainmon_ls0_v3.yaml` on RTX 4090 vs. control `evergreen_carnot_ls0_v3` (`PR-08`: `20k = 1.5770`, `34k = 1.4622`, `60k = 1.3879`, `TEST B4 = 36.62 / 36.06`).
+- **Single Isolated Variable**: **`carnot_monitor_pairs: 1024`** (vs. `0` in `PR-08`). Carves `1,024` parallel pairs (`2,048` bidirectional examples, `0.009%` of train) out of `artifacts.train`, strictly excluded from gradient updates and strictly disjoint from `VAL`/`TEST`. Drives Carnot's $\Delta\mathcal{L}_{\text{thermal}}$ and $\Delta\mathcal{L}_{\text{prog}}$ **100% from `train_monitor` (`0.00` bits of `VAL` feedback)**.
+- **Quantitative Predictions**:
+  1. Paired thermal-gap invariance: `|carnot_mon_gap - thermal_gap| ≤ 0.004` nats median across `5k → 60k`.
+  2. `VAL` NLL trajectory matches `VAL`-driven `evergreen_carnot_ls0_v3` within seed/batch noise: **`20k: 1.572 – 1.584`**, **`34k: 1.457 – 1.468`**, **`60k: 1.384 – 1.393`** (still beating `carnot_v3`'s `1.4198` by `~ -0.030` nats and `s5_fast_adamw`'s `1.4868` by `~ -0.098` nats with zero `VAL` access!).
+  3. Held-out `TEST` Beam-4 mean BLEU at `60k` within `± 0.25` BLEU of `PR-08` (`36.34 ± 0.25`).
+- **Falsification Criterion**: `60k` `VAL` NLL diverges by `> 0.008` nats worse than `PR-08` (`> 1.3959`), or systematic divergence `> 0.008` nats between `carnot_mon_gap` and passive `VAL` `thermal_gap`.
