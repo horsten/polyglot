@@ -479,8 +479,9 @@ def zeropower_via_polar_express(
     dtype: torch.dtype = torch.bfloat16,
     fp64_stages: int | None = None,
     fp64_square_only: bool = True,
+    tikhonov_gate: float = 0.0,
 ) -> torch.Tensor:
-    """Approximate `U @ V^T` for 2D `(M, N)` or batched 3D `(K, M, N)` via Polar Express."""
+    """Approximate `U @ V^T` (or Tikhonov-gated `U diag(s / sqrt(s^2 + tau^2)) V^T`) via Polar Express."""
     if g.ndim not in (2, 3):
         raise ValueError(
             f"Polar Express orthogonalization expects a 2D or batched 3D tensor, got {g.ndim}D."
@@ -498,6 +499,30 @@ def zeropower_via_polar_express(
 
     schedule = get_polar_express_schedule(steps)
     transposed = g.size(-2) > g.size(-1)
+
+    if tikhonov_gate > 0.0:
+        work_dtype = torch.float64 if dtype == torch.float64 else torch.float32
+        xf = g.to(dtype=work_dtype)
+        if transposed:
+            xf = xf.mT
+        r_rows, c_cols = xf.size(-2), xf.size(-1)
+        tau = float(tikhonov_gate) / math.sqrt(max(1, r_rows))
+        scale_up = math.sqrt(1.0 + tau * tau)
+        frob = torch.linalg.matrix_norm(xf, ord="fro", keepdim=True)
+        x_unit = xf / (frob + 1e-12)
+        eye = torch.eye(r_rows, device=g.device, dtype=work_dtype)
+        if xf.ndim == 3:
+            eye = eye.unsqueeze(0).expand(xf.size(0), -1, -1)
+        aug = torch.cat([x_unit, eye * tau], dim=-1) / (scale_up * safety_factor)
+        x = aug.to(dtype=dtype)
+        for a, b, c in schedule:
+            gram = x @ x.mT
+            poly = b * gram + c * (gram @ gram)
+            x = a * x + poly @ x
+        x = x[..., :, :c_cols] * scale_up
+        if transposed:
+            x = x.mT
+        return x
 
     # Hotspot-isolated FP64 + IEEE-FP32 split:
     # - Always normalizes Frobenius norm in full FP64 (O(M*N), 0 GEMMs).
@@ -554,7 +579,7 @@ def zeropower_via_polar_express(
 
 
 _COMPILED_ORTHO_CACHE: dict[
-    tuple[str, int, torch.dtype, int | None], Callable[[torch.Tensor], torch.Tensor]
+    tuple[str, int, torch.dtype, int | None, float], Callable[[torch.Tensor], torch.Tensor]
 ] = {}
 
 
@@ -567,6 +592,7 @@ def _run_orthogonalizer(
     dtype: torch.dtype = torch.bfloat16,
     fp64_stages: int | None = None,
     fp64_square_only: bool = True,
+    tikhonov_gate: float = 0.0,
     use_compile: bool = True,
 ) -> torch.Tensor:
     """Dispatch to `@torch.compile`-fused stationary NS or Polar Express on CUDA."""
@@ -582,6 +608,7 @@ def _run_orthogonalizer(
         if resolved < steps:
             eff_fp64_stages = resolved
 
+    gate_val = float(tikhonov_gate) if (method == "polar_express" and tikhonov_gate > 0.0) else 0.0
     uses_ieee_fp32 = (dtype == torch.float32) or (eff_fp64_stages is not None)
     matmul_ctx = _ieee_fp32_matmul_context() if uses_ieee_fp32 else nullcontext()
 
@@ -595,6 +622,7 @@ def _run_orthogonalizer(
                     dtype=dtype,
                     fp64_stages=eff_fp64_stages,
                     fp64_square_only=False,
+                    tikhonov_gate=gate_val,
                 )
             return zeropower_via_newtonschulz5(
                 g,
@@ -605,7 +633,7 @@ def _run_orthogonalizer(
                 fp64_square_only=False,
             )
 
-        key = (method, steps, dtype, eff_fp64_stages)
+        key = (method, steps, dtype, eff_fp64_stages, round(gate_val, 6))
         if key not in _COMPILED_ORTHO_CACHE:
             if method == "polar_express":
 
@@ -617,6 +645,7 @@ def _run_orthogonalizer(
                         dtype=dtype,
                         fp64_stages=eff_fp64_stages,
                         fp64_square_only=False,
+                        tikhonov_gate=gate_val,
                     )
             else:
 
@@ -670,6 +699,7 @@ class Muon(torch.optim.Optimizer):
         fp64: bool = False,
         fp64_stages: int | None = None,
         fp64_square_only: bool = True,
+        tikhonov_gate: float = 0.0,
         compile_ns: bool = True,
     ) -> None:
         if lr < 0.0:
@@ -691,6 +721,7 @@ class Muon(torch.optim.Optimizer):
             fp64=fp64,
             fp64_stages=fp64_stages,
             fp64_square_only=fp64_square_only,
+            tikhonov_gate=tikhonov_gate,
             compile_ns=compile_ns,
         )
         super().__init__(params, defaults)
@@ -730,6 +761,7 @@ class Muon(torch.optim.Optimizer):
                 use_fp64: bool = bool(group.get("fp64", False))
                 fp64_stages: int | None = group.get("fp64_stages", None)
                 fp64_square_only: bool = bool(group.get("fp64_square_only", True))
+                tikhonov_gate: float = float(group.get("tikhonov_gate", 0.0))
                 compile_ns: bool = group.get("compile_ns", True)
                 ortho_dtype = torch.float64 if use_fp64 else torch.bfloat16
                 sec_dtype = torch.float64 if use_fp64 else torch.float32
@@ -809,6 +841,7 @@ class Muon(torch.optim.Optimizer):
                         dtype=ortho_dtype,
                         fp64_stages=fp64_stages,
                         fp64_square_only=fp64_square_only,
+                        tikhonov_gate=tikhonov_gate,
                         use_compile=compile_ns,
                     )
 
@@ -987,6 +1020,7 @@ class HybridMuonAdamW:
                     fp64=cfg.muon_fp64,
                     fp64_stages=cfg.muon_fp64_stages,
                     fp64_square_only=cfg.muon_fp64_square_only,
+                    tikhonov_gate=cfg.muon_tikhonov_gate,
                     compile_ns=compile_muon,
                 )
             for group in self.muon_opt.param_groups:
@@ -1100,6 +1134,7 @@ class HybridMuonAdamW:
                     group["fp64_stages"] = self.cfg.muon_fp64_stages
                 if "fp64_square_only" in group or self.cfg.muon_fp64:
                     group["fp64_square_only"] = self.cfg.muon_fp64_square_only
+                group["tikhonov_gate"] = self.cfg.muon_tikhonov_gate
             target_sec_dtype = torch.float64 if self.cfg.muon_fp64 else torch.float32
             for param, p_state in self.muon_opt.state.items():
                 target_buf_dtype = torch.float64 if self.cfg.muon_fp64 else param.dtype

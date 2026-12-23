@@ -945,11 +945,29 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
     if o.cooldown_start_step is not None and o.cooldown_start_mult is not None:
         parts.append(f"cooldown({o.cooldown_start_step}@{o.cooldown_start_mult:g})")
     if o.reheat_start_step is not None and (
-        o.muon_reheat_warmup_steps > 0 or o.adamw_reheat_warmup_steps > 0
+        o.muon_reheat_warmup_steps > 0
+        or o.adamw_reheat_warmup_steps > 0
+        or o.precharge_zero_lr_steps > 0
     ):
+        pre_tag = f"pre={o.precharge_zero_lr_steps}," if o.precharge_zero_lr_steps > 0 else ""
         parts.append(
-            f"reheat@{o.reheat_start_step}(muon_w={o.muon_reheat_warmup_steps},adamw_w={o.adamw_reheat_warmup_steps})"
+            f"reheat@{o.reheat_start_step}({pre_tag}muon_w={o.muon_reheat_warmup_steps},adamw_w={o.adamw_reheat_warmup_steps})"
         )
+    if o.muon_tikhonov_gate > 0.0:
+        parts.append(f"tikh_gate={o.muon_tikhonov_gate:g}")
+    if o.crystal_anchor_wd > 0.0:
+        parts.append(f"crystal_wd={o.crystal_anchor_wd:g}")
+    if o.svd_lock_rank_ratio > 0.0:
+        parts.append(f"svd_lock={o.svd_lock_rank_ratio:g}")
+    t = cfg.training
+    if t.self_distill_kl_weight > 0.0:
+        parts.append(f"kl={t.self_distill_kl_weight:g}")
+    if t.zpd_surprise_curriculum:
+        parts.append("zpd")
+    if t.secant_extrapolation != 0.0 and t.secant_prev_checkpoint:
+        parts.append(f"secant={t.secant_extrapolation:+g}")
+    if t.ema_shadow_decay > 0.0:
+        parts.append(f"ema={t.ema_shadow_decay:g}(pull={t.ema_elastic_pull:g})")
     return ", ".join(parts)
 
 
@@ -2883,6 +2901,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       flagship_tempered_120k: 14,
       flagship_tempered_200k: 7,
       probe_tempered_resurrect_300k: 16,
+      revival_r1_tikhonov_spring: 6,
+      revival_r2_svd_corelock: 3,
+      revival_r3_zpd_kl_practice: 8,
+      revival_r4_neocortex_ema: 4,
       flagship_linear_tempered_120k: 8,
       s1_isoradius_wd: 8,
       augmented_wsd50_60m: 9,

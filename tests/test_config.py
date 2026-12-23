@@ -791,3 +791,134 @@ def test_existing_run_guard_blocks_accidental_overwrite_and_allows_resume_or_ove
     Trainer(cfg, overwrite=True).train()
     new_lines = (run_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(new_lines) == len(orig_lines)
+
+
+def test_non_melting_revival_mechanisms_r1_to_r4_end_to_end(tmp_path: Path) -> None:
+    import math
+    import torch
+    from polyglot.optim.muon import zeropower_via_polar_express
+    from polyglot.training.trainer import Trainer
+
+    # 1. Verify exact Tikhonov Noise-Gated Polar Express transfer function `s * sqrt(1+tau^2) / sqrt(s^2+tau^2)`
+    torch.manual_seed(0)
+    u_ref, _ = torch.linalg.qr(torch.randn(16, 16, dtype=torch.float64))
+    v_ref, _ = torch.linalg.qr(torch.randn(24, 16, dtype=torch.float64))
+    # Dominant coherent mode (0.95) + 15 tiny hiss modes (0.01)
+    svs = torch.tensor([0.95] + [0.01] * 15, dtype=torch.float64)
+    svs = svs / svs.norm()
+    g_test = (u_ref * svs) @ v_ref.T
+    out_gated = zeropower_via_polar_express(
+        g_test, steps=10, dtype=torch.float64, tikhonov_gate=2.0
+    )
+    tau = 2.0 / math.sqrt(16)
+    expected_svs = svs * math.sqrt(1.0 + tau * tau) / torch.sqrt(svs.square() + tau * tau)
+    expected_mat = (u_ref * expected_svs) @ v_ref.T
+    assert torch.allclose(out_gated, expected_mat, atol=2e-3)
+    # Coherent mode gets ~0.996 gain, hiss modes get damped ~49x down to ~0.022 instead of 1.0!
+    out_svs = torch.linalg.svdvals(out_gated)
+    assert float(out_svs[0]) > 0.99
+    assert float(out_svs[-1]) < 0.03
+
+    # 2. Train tiny 2-step base crystal + step_1 checkpoint for secant preprocessing
+    corpus_file = tmp_path / "corpus.jsonl"
+    corpus_file.write_text(
+        "\n".join(
+            f'{{"da": "Dansk tekst {i}.", "en": "English text {i}."}}' for i in range(16)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    base_dir = tmp_path / "base_crystal"
+    arch_dir = tmp_path / "arch"
+    common = [
+        f"data.dataset_name={corpus_file}",
+        f"data.data_dir={tmp_path / 'data'}",
+        "data.deduplicate=false",
+        "data.min_token_frequency=1",
+        "data.num_workers=0",
+        "model.vocab_size=320",
+        "model.d_model=64",
+        "model.n_heads=4",
+        "model.n_encoder_layers=1",
+        "model.n_decoder_layers=1",
+        "model.d_ff=128",
+        "model.max_seq_len=32",
+        "training.device=cpu",
+        "training.compile=false",
+        "training.batch_size=4",
+        "training.eval_bleu_samples=0",
+    ]
+    base_cfg = load_config(
+        overrides=[
+            *common,
+            f"training.output_dir={base_dir}",
+            f"training.archive_dir={arch_dir}",
+            "training.max_steps=2",
+            "training.eval_every=1",
+            "training.save_every=1",
+            "optim.warmup_steps=1",
+        ]
+    )
+    base_cfg.training.canary_prompts = []
+    Trainer(base_cfg).train()
+    base_best = base_dir / "best.pt"
+    step1_pt = arch_dir / "base_crystal" / "step_000001.pt"
+    assert base_best.exists() and step1_pt.exists()
+
+    # 3. Exercise R1 + R2 (precharge + Tikhonov gate + Crystal Spring + exact SVD Core-Lock invariant)
+    r12_dir = tmp_path / "r12"
+    r12_cfg = load_config(
+        overrides=[
+            *common,
+            f"training.output_dir={r12_dir}",
+            "training.max_steps=5",
+            "training.eval_every=5",
+            "training.save_every=5",
+            "optim.muon_ortho=polar_express",
+            "optim.muon_tikhonov_gate=2.0",
+            "optim.crystal_anchor_wd=0.1",
+            "optim.precharge_zero_lr_steps=1",
+            "optim.reset_momentum_on_resume=true",
+            "optim.svd_lock_rank_ratio=0.5",
+            "optim.cooldown_start_step=2",
+            "optim.cooldown_start_mult=1.0",
+            "optim.reheat_start_step=2",
+            "optim.adamw_reheat_warmup_steps=2",
+        ]
+    )
+    r12_cfg.training.canary_prompts = []
+    t_r12 = Trainer(r12_cfg, resume_from=base_best)
+    # Record initial top-k core singular values of first Muon matrix
+    p0 = t_r12.optimizer.routing.muon_params[0]
+    u0, s0, vh0 = torch.linalg.svd(p0.detach().float(), full_matrices=False)
+    k0 = max(1, int(round(min(p0.shape) * 0.5)))
+    t_r12.train()
+    # Core circuit U_k^T W V_k must stay locked to diag(s0[:k0]) while orthogonal tail moved!
+    core_after = u0[:, :k0].T @ p0.detach().float() @ vh0[:k0, :].T
+    assert torch.allclose(core_after, torch.diag(s0[:k0]), atol=1e-4)
+    assert not torch.allclose(p0.detach().float(), (u0 * s0) @ vh0, atol=1e-6)
+    assert (r12_dir / "best.pt").exists()
+
+    # 4. Exercise R3 + R4 (Valley-Secant + Frozen Teacher KL + ZPD Curriculum + Neocortical EMA Shadow)
+    r34_dir = tmp_path / "r34"
+    r34_cfg = load_config(
+        overrides=[
+            *common,
+            f"training.output_dir={r34_dir}",
+            "training.max_steps=4",
+            "training.eval_every=4",
+            "training.save_every=4",
+            "training.self_distill_kl_weight=0.4",
+            "training.zpd_surprise_curriculum=true",
+            f"training.secant_prev_checkpoint={step1_pt}",
+            "training.secant_extrapolation=0.15",
+            "training.ema_shadow_decay=0.9",
+            "training.ema_elastic_pull=0.05",
+            "optim.cooldown_start_step=2",
+            "optim.cooldown_start_mult=1.0",
+        ]
+    )
+    r34_cfg.training.canary_prompts = []
+    t_r34 = Trainer(r34_cfg, resume_from=base_best)
+    t_r34.train()
+    assert (r34_dir / "best.pt").exists()

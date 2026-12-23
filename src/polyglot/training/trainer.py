@@ -24,6 +24,7 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -179,8 +180,41 @@ class Trainer:
             self.raw_model.load_state_dict(loaded_model.state_dict(), strict=True)
             self.start_step = int(meta["step"])
             self.epoch = int(meta["epoch"])
-            self.best_val_loss = float(meta["best_val_loss"])
+            # Preserve existing run's high-water mark on in-place resume; reset when branching to a fresh folder
+            self.best_val_loss = (
+                float(meta["best_val_loss"])
+                if (self.output_dir / "best.pt").exists()
+                else float("inf")
+            )
             resume_opt_state = meta.get("optimizer_state_dict")
+            del loaded_model
+
+        # Optional Valley-Secant Weight-Space Extrapolation (`W_0 <- W_0 + gamma * (W_0 - W_prev)`)
+        secant_deltas: dict[str, torch.Tensor] = {}
+        if (
+            self.cfg.training.secant_prev_checkpoint
+            and abs(self.cfg.training.secant_extrapolation) > 1e-12
+        ):
+            gamma_sec = float(self.cfg.training.secant_extrapolation)
+            prev_model, _, _, prev_meta = load_checkpoint(
+                self.cfg.training.secant_prev_checkpoint,
+                device="cpu",
+                include_optimizer=False,
+            )
+            prev_sd = prev_model.state_dict()
+            with torch.no_grad():
+                for pname, param in self.raw_model.named_parameters():
+                    if pname in prev_sd:
+                        p_prev = prev_sd[pname].to(device=self.device, dtype=torch.float32)
+                        delta = param.detach().float() - p_prev
+                        param.copy_((param.detach().float() + gamma_sec * delta).to(param.dtype))
+                        if param.ndim == 2:
+                            secant_deltas[pname] = (-delta).to(param.dtype)
+            self.console.print(
+                f"[cyan]✓ Valley-Secant Preprocessing:[/cyan] extrapolated W_0 by "
+                f"γ={gamma_sec:+.3f} × (W_{self.start_step} - W_{prev_meta.get('step', '?')})"
+            )
+            del prev_model, prev_sd
 
         self.use_compile = bool(self.cfg.training.compile and self.device.type == "cuda")
         self.optimizer = HybridMuonAdamW(
@@ -188,6 +222,94 @@ class Trainer:
         )
         if resume_opt_state is not None:
             self.optimizer.load_state_dict(resume_opt_state)
+
+        if self.cfg.optim.reset_momentum_on_resume:
+            with torch.no_grad():
+                if self.optimizer.muon_opt is not None:
+                    for p_state in self.optimizer.muon_opt.state.values():
+                        mbuf = p_state.get("momentum_buffer")
+                        if isinstance(mbuf, torch.Tensor):
+                            mbuf.zero_()
+                if self.optimizer.adamw_opt is not None:
+                    for p_state in self.optimizer.adamw_opt.state.values():
+                        ea = p_state.get("exp_avg")
+                        if isinstance(ea, torch.Tensor):
+                            ea.zero_()
+                # If secant preprocessing ran with reset_momentum, seed Muon momentum along downhill valley tangent
+                if secant_deltas and self.optimizer.muon_opt is not None:
+                    for pname, param in self.raw_model.named_parameters():
+                        if pname in secant_deltas and param in self.optimizer.muon_opt.state:
+                            mbuf = self.optimizer.muon_opt.state[param].get("momentum_buffer")
+                            if isinstance(mbuf, torch.Tensor):
+                                mbuf.copy_(secant_deltas[pname].to(dtype=mbuf.dtype))
+        del secant_deltas
+
+        # 1. Elastic Crystal-Spring Anchor (`-lr * crystal_anchor_wd * (W - W_crystal)`)
+        self._muon_crystal_pairs: tuple[list[torch.Tensor], list[torch.Tensor]] | None = None
+        self._adamw_crystal_pairs: tuple[list[torch.Tensor], list[torch.Tensor]] | None = None
+        if self.cfg.optim.crystal_anchor_wd > 0.0:
+            m_ps = list(self.optimizer.routing.muon_params)
+            a_ps = list(self.optimizer.routing.adamw_decay_params)
+            if m_ps:
+                self._muon_crystal_pairs = (m_ps, [p.detach().clone() for p in m_ps])
+            if a_ps:
+                self._adamw_crystal_pairs = (a_ps, [p.detach().clone() for p in a_ps])
+
+        # 2. In-Situ SVD Core-Lock (`U_k^T W(t) V_k == Sigma_k`, batched by shape for 3-kernel projection)
+        self._svd_lock_buckets: list[
+            tuple[list[torch.Tensor], torch.Tensor, torch.Tensor, torch.Tensor]
+        ] = []
+        if self.cfg.optim.svd_lock_rank_ratio > 0.0:
+            ratio = float(self.cfg.optim.svd_lock_rank_ratio)
+            by_shape: dict[tuple[int, int], list[torch.Tensor]] = {}
+            for p in self.optimizer.routing.muon_params:
+                by_shape.setdefault((p.size(0), p.size(1)), []).append(p)
+            with torch.no_grad():
+                for (m_dim, n_dim), plist in by_shape.items():
+                    k_rank = max(1, min(min(m_dim, n_dim) - 1, int(round(min(m_dim, n_dim) * ratio))))
+                    w_batch = torch.stack([p.detach().float() for p in plist], dim=0)
+                    u_all, s_all, vh_all = torch.linalg.svd(w_batch, full_matrices=False)
+                    uk = u_all[:, :, :k_rank].contiguous()
+                    vhk = vh_all[:, :k_rank, :].contiguous()
+                    sk = torch.diag_embed(s_all[:, :k_rank]).contiguous()
+                    self._svd_lock_buckets.append((plist, uk, vhk, sk))
+            self.console.print(
+                f"[cyan]✓ In-Situ SVD Core-Lock:[/cyan] locked top {ratio*100:.0f}% singular circuit "
+                f"across {len(self.optimizer.routing.muon_params)} Muon matrices (0° gauge drift)."
+            )
+
+        # 3. Frozen Crystal Teacher for Functional KL Memory & ZPD Deliberate-Practice Curriculum
+        self.teacher_model: nn.Module | None = None
+        if self.cfg.training.self_distill_kl_weight > 0.0 or self.cfg.training.zpd_surprise_curriculum:
+            raw_teacher = Seq2SeqTransformer(
+                self.cfg.model, pad_id=self.tokenizer.pad_id
+            ).to(device=self.device, dtype=torch.bfloat16 if self.precision == "bf16" else torch.float32)
+            raw_teacher.load_state_dict(
+                {k: v.to(dtype=next(raw_teacher.parameters()).dtype) for k, v in self.raw_model.state_dict().items()},
+                strict=True,
+            )
+            raw_teacher.eval()
+            raw_teacher.requires_grad_(False)
+            self.teacher_model = (
+                torch.compile(raw_teacher, dynamic=True) if self.use_compile else raw_teacher  # type: ignore[assignment]
+            )
+
+        # 4. FP32 Neocortical EMA Shadow Crystal (`Hippocampus <-> Neocortex` dual-timescale system)
+        self._ema_live_params: list[torch.Tensor] = []
+        self._ema_shadow_fp32: list[torch.Tensor] = []
+        self._ema_muon_idx: list[int] = []
+        self._ema_adamw_idx: list[int] = []
+        if self.cfg.training.ema_shadow_decay > 0.0:
+            muon_ids = {id(p) for p in self.optimizer.routing.muon_params}
+            for idx, p in enumerate(self.raw_model.parameters()):
+                if not p.requires_grad:
+                    continue
+                self._ema_live_params.append(p)
+                self._ema_shadow_fp32.append(p.detach().float().clone())
+                if id(p) in muon_ids:
+                    self._ema_muon_idx.append(idx)
+                else:
+                    self._ema_adamw_idx.append(idx)
 
         self.scheduler = LRSchedule(self.cfg.optim, max_steps=self.cfg.training.max_steps)
         self.grad_scaler = torch.amp.GradScaler(
@@ -359,6 +481,14 @@ class Trainer:
                     labels=w_lbl,
                     label_smoothing=self.cfg.training.label_smoothing,
                 )
+                if self.teacher_model is not None:
+                    _ = self.teacher_model(
+                        w_src,
+                        w_tgt,
+                        src_mask=w_mask,
+                        labels=w_lbl,
+                        label_smoothing=self.cfg.training.label_smoothing,
+                    )
             self.model.train()
             del w_src, w_mask, w_tgt, w_lbl, out
 
@@ -383,6 +513,7 @@ class Trainer:
                             dtype=ortho_dtype,
                             fp64_stages=self.cfg.optim.muon_fp64_stages,
                             fp64_square_only=self.cfg.optim.muon_fp64_square_only,
+                            tikhonov_gate=self.cfg.optim.muon_tikhonov_gate,
                             use_compile=True,
                         )
                         del dummy
@@ -636,6 +767,166 @@ class Trainer:
         )
         self.console.print(table)
 
+    def _compute_microbatch_loss(self, mb: Seq2SeqBatch) -> torch.Tensor:
+        """Compute training loss (standard CE, or ZPD surprise-weighted CE + frozen-crystal KL)."""
+        out = self.model(
+            mb.src_ids,
+            mb.tgt_ids,
+            src_mask=mb.src_mask,
+            labels=mb.labels,
+            label_smoothing=self.cfg.training.label_smoothing,
+        )
+        assert out.loss is not None
+        if self.teacher_model is None:
+            return out.loss
+
+        with torch.no_grad():
+            t_out = self.teacher_model(
+                mb.src_ids,
+                mb.tgt_ids,
+                src_mask=mb.src_mask,
+                labels=mb.labels,
+                label_smoothing=self.cfg.training.label_smoothing,
+            )
+
+        vocab_size = self.cfg.model.vocab_size
+        pad_id = self.tokenizer.pad_id
+        flat_labels = mb.labels.reshape(-1)
+        valid_f = (flat_labels != pad_id).to(torch.float32)
+        valid_count = valid_f.sum().clamp_min(1.0)
+        s_logits = out.logits.reshape(-1, vocab_size)
+        t_logits = t_out.logits.reshape(-1, vocab_size)
+
+        if self.cfg.training.zpd_surprise_curriculum:
+            s_ce_tok = F.cross_entropy(
+                s_logits,
+                flat_labels,
+                ignore_index=pad_id,
+                reduction="none",
+                label_smoothing=self.cfg.training.label_smoothing,
+            ).float()
+            with torch.no_grad():
+                t_nll_tok = F.cross_entropy(
+                    t_logits,
+                    flat_labels,
+                    ignore_index=pad_id,
+                    reduction="none",
+                    label_smoothing=0.0,
+                ).float()
+                w = (
+                    torch.where(
+                        t_nll_tok < 0.35,
+                        0.25,
+                        torch.where(
+                            t_nll_tok <= 3.8,
+                            1.60,
+                            torch.where(t_nll_tok <= 5.2, 0.85, 0.12),
+                        ),
+                    )
+                    * valid_f
+                )
+                w_sum = w.sum().clamp_min(1e-6)
+            ce_loss = (s_ce_tok * w).sum() / w_sum
+        else:
+            ce_loss = out.loss.float()
+
+        alpha_kl = float(self.cfg.training.self_distill_kl_weight)
+        if alpha_kl <= 0.0:
+            return ce_loss
+
+        kl_sum = torch.zeros((), device=self.device, dtype=torch.float32)
+        chunk = 8192
+        for i0 in range(0, s_logits.size(0), chunk):
+            i1 = i0 + chunk
+            vm = valid_f[i0:i1]
+            log_ps = F.log_softmax(s_logits[i0:i1].float(), dim=-1)
+            with torch.no_grad():
+                pt = F.softmax(t_logits[i0:i1].float(), dim=-1)
+                log_pt = F.log_softmax(t_logits[i0:i1].float(), dim=-1)
+            kl_tok = (pt * (log_pt - log_ps)).sum(dim=-1)
+            kl_sum = kl_sum + (kl_tok * vm).sum()
+        kl_loss = kl_sum / valid_count
+        return (1.0 - alpha_kl) * ce_loss + alpha_kl * kl_loss
+
+    def _project_svd_locked_grads(self) -> None:
+        """Project Muon gradients out of the locked top-k singular circuit `U_k (U_k^T G V_k) V_k^T`."""
+        if not self._svd_lock_buckets:
+            return
+        with torch.no_grad():
+            for plist, uk, vhk, _sk in self._svd_lock_buckets:
+                grads = [p.grad for p in plist if p.grad is not None]
+                if len(grads) != len(plist):
+                    continue
+                g_stack = torch.stack([g.float() for g in grads], dim=0)
+                core_kk = torch.bmm(torch.bmm(uk.mT, g_stack), vhk.mT)
+                g_perp = g_stack - torch.bmm(torch.bmm(uk, core_kk), vhk)
+                torch._foreach_copy_(grads, [t.to(grads[0].dtype) for t in g_perp.unbind(0)])
+
+    def _apply_post_step_substrate_hooks(self) -> None:
+        """Apply elastic crystal spring, exact SVD core invariant, and Neocortical EMA shadow update."""
+        lrs = self.optimizer.current_lrs()
+        lr_m = lrs.get("muon", 0.0)
+        lr_a = lrs.get("adamw", 0.0)
+        if lr_m <= 0.0 and lr_a <= 0.0:
+            return
+
+        with torch.no_grad():
+            c_wd = float(self.cfg.optim.crystal_anchor_wd)
+            if c_wd > 0.0:
+                if self._muon_crystal_pairs is not None and lr_m > 0.0:
+                    torch._foreach_lerp_(
+                        self._muon_crystal_pairs[0],
+                        self._muon_crystal_pairs[1],
+                        min(1.0, lr_m * c_wd),
+                    )
+                if self._adamw_crystal_pairs is not None and lr_a > 0.0:
+                    torch._foreach_lerp_(
+                        self._adamw_crystal_pairs[0],
+                        self._adamw_crystal_pairs[1],
+                        min(1.0, lr_a * c_wd),
+                    )
+
+            if self._svd_lock_buckets and lr_m > 0.0:
+                for plist, uk, vhk, sk in self._svd_lock_buckets:
+                    w_stack = torch.stack([p.detach().float() for p in plist], dim=0)
+                    cur_kk = torch.bmm(torch.bmm(uk.mT, w_stack), vhk.mT)
+                    w_fixed = w_stack + torch.bmm(torch.bmm(uk, sk - cur_kk), vhk)
+                    torch._foreach_copy_(plist, [t.to(plist[0].dtype) for t in w_fixed.unbind(0)])
+
+            if self._ema_live_params:
+                pull = float(self.cfg.training.ema_elastic_pull)
+                if pull > 0.0:
+                    if self._ema_muon_idx and lr_m > 0.0:
+                        m_live = [self._ema_live_params[i] for i in self._ema_muon_idx]
+                        m_shad = [self._ema_shadow_fp32[i].to(m_live[0].dtype) for i in self._ema_muon_idx]
+                        torch._foreach_lerp_(m_live, m_shad, min(1.0, lr_m * pull))
+                    if self._ema_adamw_idx and lr_a > 0.0:
+                        w_a = min(1.0, lr_a * pull)
+                        for i in self._ema_adamw_idx:
+                            p = self._ema_live_params[i]
+                            p.lerp_(self._ema_shadow_fp32[i].to(p.dtype), w_a)
+                beta = float(self.cfg.training.ema_shadow_decay)
+                live_fp32 = [p.detach().float() for p in self._ema_live_params]
+                torch._foreach_lerp_(self._ema_shadow_fp32, live_fp32, 1.0 - beta)
+
+    @contextmanager
+    def _shadow_weights_context(self) -> Iterator[None]:
+        """Temporarily swap FP32 Neocortical EMA shadow crystal weights in for evaluation & saving."""
+        if not self._ema_live_params:
+            yield
+            return
+        with torch.no_grad():
+            backup = [p.detach().clone() for p in self._ema_live_params]
+            shadow_cast = [
+                s.to(dtype=p.dtype) for s, p in zip(self._ema_shadow_fp32, self._ema_live_params)
+            ]
+            torch._foreach_copy_(self._ema_live_params, shadow_cast)
+        try:
+            yield
+        finally:
+            with torch.no_grad():
+                torch._foreach_copy_(self._ema_live_params, backup)
+
     def train(self) -> dict[str, Any]:
         """Execute the async-pipelined training loop and return final evaluation metrics."""
         self._print_banner()
@@ -689,16 +980,9 @@ class Trainer:
                 if accum_steps == 1:
                     mb = prefetcher.next()
                     with get_autocast_context(self.device, self.precision):
-                        out = self.model(
-                            mb.src_ids,
-                            mb.tgt_ids,
-                            src_mask=mb.src_mask,
-                            labels=mb.labels,
-                            label_smoothing=self.cfg.training.label_smoothing,
-                        )
-                        assert out.loss is not None
-                    self.grad_scaler.scale(out.loss).backward()
-                    window_loss_gpu += out.loss.detach().float()
+                        mb_loss = self._compute_microbatch_loss(mb)
+                    self.grad_scaler.scale(mb_loss).backward()
+                    window_loss_gpu += mb_loss.detach().float()
                     window_tokens += mb.src_ntokens + mb.ntokens
                 else:
                     microbatches = [prefetcher.next() for _ in range(accum_steps)]
@@ -706,15 +990,8 @@ class Trainer:
                     for mb in microbatches:
                         weight = mb.ntokens / float(step_target_tokens)
                         with get_autocast_context(self.device, self.precision):
-                            out = self.model(
-                                mb.src_ids,
-                                mb.tgt_ids,
-                                src_mask=mb.src_mask,
-                                labels=mb.labels,
-                                label_smoothing=self.cfg.training.label_smoothing,
-                            )
-                            assert out.loss is not None
-                            scaled_loss = out.loss * weight
+                            mb_loss = self._compute_microbatch_loss(mb)
+                            scaled_loss = mb_loss * weight
                         self.grad_scaler.scale(scaled_loss).backward()
                         window_loss_gpu += scaled_loss.detach().float()
                         window_tokens += mb.src_ntokens + mb.ntokens
@@ -722,6 +999,8 @@ class Trainer:
                 if self.grad_scaler.is_enabled():
                     for sub_opt in self.optimizer.optimizers:
                         self.grad_scaler.unscale_(sub_opt)
+
+                self._project_svd_locked_grads()
 
                 if self.cfg.optim.max_grad_norm > 0.0:
                     last_gnorm_gpu = torch.nn.utils.clip_grad_norm_(
@@ -736,6 +1015,8 @@ class Trainer:
                     self.grad_scaler.update()
                 else:
                     self.optimizer.step()
+
+                self._apply_post_step_substrate_hooks()
 
                 done_step = step + 1
                 last_done_step = done_step
@@ -785,95 +1066,97 @@ class Trainer:
                 best_path = self.output_dir / "best.pt"
                 latest_path = self.output_dir / "latest.pt"
 
-                if is_eval_step:
-                    last_eval_metrics = self.evaluate_validation()
-                    val_loss = float(last_eval_metrics["val_loss"])
-                    bleu_parts = []
-                    if "da_en_bleu" in last_eval_metrics:
-                        bleu_parts.append(
-                            f"da->en BLEU={last_eval_metrics['da_en_bleu']:.1f} chrF++={last_eval_metrics['da_en_chrf2pp']:.1f}"
-                        )
-                    if "en_da_bleu" in last_eval_metrics:
-                        bleu_parts.append(
-                            f"en->da BLEU={last_eval_metrics['en_da_bleu']:.1f} chrF++={last_eval_metrics['en_da_chrf2pp']:.1f}"
-                        )
-                    bleu_str = (" | " + " | ".join(bleu_parts)) if bleu_parts else ""
-                    self.console.print(
-                        f"[green]eval step {done_step}[/green] | "
-                        f"val_nll={val_loss:.4f} (ppl={last_eval_metrics['val_ppl']:.2f}){bleu_str}"
-                    )
-                    for key, label in (("sample_da_en", "da->en"), ("sample_en_da", "en->da")):
-                        if key in last_eval_metrics:
-                            s = last_eval_metrics[key]
-                            self.console.print(
-                                f"  [dim][{label}] src:[/dim] {s['src']}\n"
-                                f"  [dim][{label}] hyp:[/dim] [yellow]{s['hyp']}[/yellow]"
-                            )
-                    for c in last_eval_metrics.get("canaries", []):
-                        self.console.print(
-                            f"  [dim][{c['dir']} canary] src:[/dim] {c['src']}\n"
-                            f"  [dim][{c['dir']} canary] hyp:[/dim] [cyan]{c['hyp']}[/cyan]"
-                        )
-
-                    if val_loss < self.best_val_loss:
-                        self.best_val_loss = val_loss
-                        is_new_best = True
-
-                    self._in_critical_io = True
-                    try:
-                        self._log_metrics(
-                            {"type": "eval", "step": done_step, "epoch": self.epoch, **last_eval_metrics}
-                        )
-                    finally:
-                        self._in_critical_io = False
-                    window_t0 = time.perf_counter()
-
-                if is_save_step or is_new_best:
-                    self._in_critical_io = True
-                    try:
-                        if is_save_step:
-                            save_checkpoint(
-                                latest_path,
-                                model=self.raw_model,
-                                tokenizer=self.tokenizer,
-                                cfg=self.cfg,
-                                optimizer=self.optimizer,
-                                step=done_step,
-                                epoch=self.epoch,
-                                best_val_loss=self.best_val_loss,
-                                metrics=last_eval_metrics,
-                                before_replace=self._stage_previous_latest_for_archive,
-                            )
-                            self._prev_latest_step = done_step
-                            if is_new_best:
-                                linked = self._atomic_hardlink_or_copy(latest_path, best_path)
-                                link_tag = " (hardlinked to latest.pt)" if linked else ""
-                                self.console.print(
-                                    f"  [bold green]Saved new best checkpoint[/bold green] -> {best_path}{link_tag}"
+                if is_eval_step or is_save_step:
+                    with self._shadow_weights_context():
+                        if is_eval_step:
+                            last_eval_metrics = self.evaluate_validation()
+                            val_loss = float(last_eval_metrics["val_loss"])
+                            bleu_parts = []
+                            if "da_en_bleu" in last_eval_metrics:
+                                bleu_parts.append(
+                                    f"da->en BLEU={last_eval_metrics['da_en_bleu']:.1f} chrF++={last_eval_metrics['da_en_chrf2pp']:.1f}"
                                 )
-                            if is_last and self.archive_run_dir is not None and self._archive_pool is not None:
-                                final_dest = self.archive_run_dir / f"step_{done_step:06d}.pt"
-                                if not final_dest.exists():
-                                    self._archive_pool.submit(
-                                        shutil.copy2, str(latest_path), str(final_dest)
-                                    )
-                        elif is_new_best:
-                            save_checkpoint(
-                                best_path,
-                                model=self.raw_model,
-                                tokenizer=self.tokenizer,
-                                cfg=self.cfg,
-                                optimizer=self.optimizer,
-                                step=done_step,
-                                epoch=self.epoch,
-                                best_val_loss=self.best_val_loss,
-                                metrics=last_eval_metrics,
-                            )
+                            if "en_da_bleu" in last_eval_metrics:
+                                bleu_parts.append(
+                                    f"en->da BLEU={last_eval_metrics['en_da_bleu']:.1f} chrF++={last_eval_metrics['en_da_chrf2pp']:.1f}"
+                                )
+                            bleu_str = (" | " + " | ".join(bleu_parts)) if bleu_parts else ""
                             self.console.print(
-                                f"  [bold green]Saved new best checkpoint[/bold green] -> {best_path}"
+                                f"[green]eval step {done_step}[/green] | "
+                                f"val_nll={val_loss:.4f} (ppl={last_eval_metrics['val_ppl']:.2f}){bleu_str}"
                             )
-                    finally:
-                        self._in_critical_io = False
+                            for key, label in (("sample_da_en", "da->en"), ("sample_en_da", "en->da")):
+                                if key in last_eval_metrics:
+                                    s = last_eval_metrics[key]
+                                    self.console.print(
+                                        f"  [dim][{label}] src:[/dim] {s['src']}\n"
+                                        f"  [dim][{label}] hyp:[/dim] [yellow]{s['hyp']}[/yellow]"
+                                    )
+                            for c in last_eval_metrics.get("canaries", []):
+                                self.console.print(
+                                    f"  [dim][{c['dir']} canary] src:[/dim] {c['src']}\n"
+                                    f"  [dim][{c['dir']} canary] hyp:[/dim] [cyan]{c['hyp']}[/cyan]"
+                                )
+
+                            if val_loss < self.best_val_loss:
+                                self.best_val_loss = val_loss
+                                is_new_best = True
+
+                            self._in_critical_io = True
+                            try:
+                                self._log_metrics(
+                                    {"type": "eval", "step": done_step, "epoch": self.epoch, **last_eval_metrics}
+                                )
+                            finally:
+                                self._in_critical_io = False
+                            window_t0 = time.perf_counter()
+
+                        if is_save_step or is_new_best:
+                            self._in_critical_io = True
+                            try:
+                                if is_save_step:
+                                    save_checkpoint(
+                                        latest_path,
+                                        model=self.raw_model,
+                                        tokenizer=self.tokenizer,
+                                        cfg=self.cfg,
+                                        optimizer=self.optimizer,
+                                        step=done_step,
+                                        epoch=self.epoch,
+                                        best_val_loss=self.best_val_loss,
+                                        metrics=last_eval_metrics,
+                                        before_replace=self._stage_previous_latest_for_archive,
+                                    )
+                                    self._prev_latest_step = done_step
+                                    if is_new_best:
+                                        linked = self._atomic_hardlink_or_copy(latest_path, best_path)
+                                        link_tag = " (hardlinked to latest.pt)" if linked else ""
+                                        self.console.print(
+                                            f"  [bold green]Saved new best checkpoint[/bold green] -> {best_path}{link_tag}"
+                                        )
+                                    if is_last and self.archive_run_dir is not None and self._archive_pool is not None:
+                                        final_dest = self.archive_run_dir / f"step_{done_step:06d}.pt"
+                                        if not final_dest.exists():
+                                            self._archive_pool.submit(
+                                                shutil.copy2, str(latest_path), str(final_dest)
+                                            )
+                                elif is_new_best:
+                                    save_checkpoint(
+                                        best_path,
+                                        model=self.raw_model,
+                                        tokenizer=self.tokenizer,
+                                        cfg=self.cfg,
+                                        optimizer=self.optimizer,
+                                        step=done_step,
+                                        epoch=self.epoch,
+                                        best_val_loss=self.best_val_loss,
+                                        metrics=last_eval_metrics,
+                                    )
+                                    self.console.print(
+                                        f"  [bold green]Saved new best checkpoint[/bold green] -> {best_path}"
+                                    )
+                            finally:
+                                self._in_critical_io = False
 
                 if self._stop_requested:
                     latest_ckpt = self.output_dir / "latest.pt"

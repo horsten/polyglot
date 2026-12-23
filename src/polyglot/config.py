@@ -177,6 +177,22 @@ class OptimConfig:
     muon_reheat_warmup_steps: int = 0
     adamw_reheat_warmup_steps: int = 0
 
+    # Non-melting crystal revival & weight-space programming controls (all opt-in, default off):
+    # - `muon_tikhonov_gate`: Tikhonov noise-gate multiple `c` (`tau = c / sqrt(min(M, N))`) inside
+    #   Polar Express so singular modes below the Marchenko-Pastur hiss floor damp smoothly to 0.
+    # - `crystal_anchor_wd`: Elastic restoring spring `-lr * crystal_anchor_wd * (W - W_crystal)`
+    #   anchoring 2D weights & embeddings to the initial resumed crystal instead of origin `0`.
+    # - `precharge_zero_lr_steps`: Number of initial resumed steps held at `lr = 0.0` to populate
+    #   clean cross-corpus momentum & second-moment buffers before moving weights.
+    # - `reset_momentum_on_resume`: Zero momentum buffers upon resume before pre-charging.
+    # - `svd_lock_rank_ratio`: Fraction `r in [0, 1)` of top singular modes `(U_k, V_k)` locked to
+    #   exact crystal core `U_k^T W(t) V_k == Sigma_k` (`0` gauge drift, orthogonal tail plasticity).
+    muon_tikhonov_gate: float = 0.0
+    crystal_anchor_wd: float = 0.0
+    precharge_zero_lr_steps: int = 0
+    reset_momentum_on_resume: bool = False
+    svd_lock_rank_ratio: float = 0.0
+
     def __post_init__(self) -> None:
         valid_schedulers = (
             "wsd",
@@ -279,6 +295,22 @@ class OptimConfig:
         if self.adamw_reheat_warmup_steps < 0:
             raise ValueError(
                 f"adamw_reheat_warmup_steps must be >= 0, got {self.adamw_reheat_warmup_steps}"
+            )
+        if self.muon_tikhonov_gate < 0.0:
+            raise ValueError(
+                f"muon_tikhonov_gate must be >= 0, got {self.muon_tikhonov_gate}"
+            )
+        if self.crystal_anchor_wd < 0.0:
+            raise ValueError(
+                f"crystal_anchor_wd must be >= 0, got {self.crystal_anchor_wd}"
+            )
+        if self.precharge_zero_lr_steps < 0:
+            raise ValueError(
+                f"precharge_zero_lr_steps must be >= 0, got {self.precharge_zero_lr_steps}"
+            )
+        if not (0.0 <= self.svd_lock_rank_ratio < 1.0):
+            raise ValueError(
+                f"svd_lock_rank_ratio must be in [0, 1), got {self.svd_lock_rank_ratio}"
             )
 
 
@@ -564,9 +596,29 @@ class TrainingConfig:
     eval_bleu_samples: int = 200
     canary_prompts: list[dict[str, str]] = field(default_factory=default_canary_prompts)
 
+    # Optional non-melting curriculum, functional memory, secant preprocessing & EMA shadow crystal:
+    self_distill_kl_weight: float = 0.0  # Blends `(1 - a) * CE + a * KL(p_crystal || p_student)`
+    zpd_surprise_curriculum: bool = False  # Focus token loss on `[0.35, 3.8]`-nat learnable edge
+    secant_prev_checkpoint: str | None = None  # Earlier `.pt` for `W_0 + gamma * (W_0 - W_prev)`
+    secant_extrapolation: float = 0.0
+    ema_shadow_decay: float = 0.0  # FP32 Neocortical EMA shadow crystal decay `beta in (0, 1)`
+    ema_elastic_pull: float = 0.0  # Bidirectional elastic pull `-lr * pull * (W_fast - W_shadow)`
+
     def __post_init__(self) -> None:
         if self.precision not in ("bf16", "fp16", "fp32"):
             raise ValueError(f"Unsupported precision: {self.precision!r}")
+        if not (0.0 <= self.self_distill_kl_weight <= 1.0):
+            raise ValueError(
+                f"self_distill_kl_weight must be in [0, 1], got {self.self_distill_kl_weight}"
+            )
+        if not (0.0 <= self.ema_shadow_decay < 1.0):
+            raise ValueError(
+                f"ema_shadow_decay must be in [0, 1), got {self.ema_shadow_decay}"
+            )
+        if self.ema_elastic_pull < 0.0:
+            raise ValueError(
+                f"ema_elastic_pull must be >= 0, got {self.ema_elastic_pull}"
+            )
         self.canary_prompts = resolve_canary_prompts(self.canary_prompts)
 
 

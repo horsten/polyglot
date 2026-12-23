@@ -51,6 +51,7 @@ class LRSchedule:
         self.reheat_start_mult = min(max(float(cfg.reheat_start_mult), 0.0), 1.0)
         self.muon_reheat_warmup_steps = max(0, int(cfg.muon_reheat_warmup_steps))
         self.adamw_reheat_warmup_steps = max(0, int(cfg.adamw_reheat_warmup_steps))
+        self.precharge_zero_lr_steps = max(0, int(cfg.precharge_zero_lr_steps))
 
         self.adamw_mode = cfg.adamw_scheduler if cfg.adamw_scheduler is not None else self.mode
         self.adamw_wsd_power = (
@@ -82,14 +83,15 @@ class LRSchedule:
         )
 
     def _apply_reheat(self, step: int, base_mult: float, reheat_warmup_steps: int) -> float:
-        """Blend linearly from `reheat_start_mult` onto `base_mult` over `reheat_warmup_steps`."""
-        if (
-            self.reheat_start_step is None
-            or reheat_warmup_steps <= 0
-            or step < self.reheat_start_step
-        ):
+        """Apply optional `0`-LR precharge window followed by linear reheat blend onto `base_mult`."""
+        if self.reheat_start_step is None or step < self.reheat_start_step:
             return base_mult
-        elapsed = (step - self.reheat_start_step) + 1
+        if self.precharge_zero_lr_steps > 0 and step < self.reheat_start_step + self.precharge_zero_lr_steps:
+            return 0.0
+        if reheat_warmup_steps <= 0:
+            return base_mult
+        eff_start = self.reheat_start_step + self.precharge_zero_lr_steps
+        elapsed = (step - eff_start) + 1
         if elapsed >= reheat_warmup_steps:
             return base_mult
         alpha = elapsed / float(reheat_warmup_steps)

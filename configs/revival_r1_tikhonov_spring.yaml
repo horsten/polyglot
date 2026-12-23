@@ -1,0 +1,141 @@
+# Revival Probe R1 — Tikhonov Noise-Gated Polar Express + Static Crystal Spring (199k -> 224k)
+#
+# Attacks the "Audio-Compressor Hiss + 36° Gauge Drift" diagnosis directly in optimizer space:
+#   1. `precharge_zero_lr_steps: 400` + `reset_momentum_on_resume: true` + `muon_momentum: 0.995`:
+#      Accumulates a clean 200-batch (6.55M-token) global residual error vector at `lr = 0` before
+#      moving a single weight (`0.0000` initial clock rewind).
+#   2. `muon_tikhonov_gate: 2.5`: Augments `[X_unit, tau * I]` (`tau = 2.5 / sqrt(min(M, N))`) inside
+#      compiled Polar Express so singular modes below the Marchenko-Pastur minibatch hiss floor decay
+#      smoothly via `s / sqrt(s^2 + tau^2) -> 0` instead of being amplified to `0 dB` (`1.0`).
+#   3. `crystal_anchor_wd: 0.08` (`muon_weight_decay: 0`, `adamw_weight_decay: 0`): Replaces decay
+#      toward origin `0` with an elastic spring `-lr * 0.08 * (W - W_199k*)`, locking internal
+#      coordinate gauge and preventing `-5%` AdamW embedding norm shrinkage.
+
+model:
+  vocab_size: 16384
+  d_model: 512
+  n_heads: 8
+  n_kv_heads: null
+  n_encoder_layers: 6
+  n_decoder_layers: 6
+  d_ff: 1792
+  ffn_type: swiglu
+  norm_type: rmsnorm
+  norm_eps: 1.0e-6
+  pos_encoding: rope
+  rope_theta: 10000.0
+  rope_in_cross_attention: false
+  max_seq_len: 256
+  dropout: 0.1
+  attention_dropout: 0.0
+  bias: false
+  tie_embeddings: true
+  scale_embeddings: false
+
+data:
+  dataset_name: Helsinki-NLP/opus-100
+  dataset_config: da-en
+  extra_datasets:
+    - name: oliverkinch/machine-translation-da-en
+      data_files:
+        - data/train.parquet
+      allowed_sources:
+        - WikiMatrix
+        - LinguaTools-WikiTitles
+        - wikimedia
+        - Europarl
+        - Tatoeba
+        - ELRC-1062-rigsrevisionen.dk
+        - ELRC-439-Danish_Higher_Educat
+        - ELRC-394-Danish_Higher_Educat
+        - ELRC-426-Danish_Higher_Educat
+        - ELRC-897-Denmark_Space_Instit
+        - ELRC-895-Royal_Danish_Library
+        - ELRC-890-Holstebro_Kunstmuseu
+        - ELRC-894-Gallery_Denmark
+        - ELRC-3066-wikipedia_health
+    - name: sentence-transformers/parallel-sentences-talks
+      config: en-da
+    - name: sentence-transformers/parallel-sentences-tatoeba
+      config: en-da
+    - name: sentence-transformers/parallel-sentences-global-voices
+      config: en-da
+    - name: quickmt/quickmt-train.da-en
+      data_files:
+        - data/train-00002-of-00062.parquet
+        - data/train-00008-of-00062.parquet
+        - data/train-00020-of-00062.parquet
+        - data/train-00050-of-00062.parquet
+      min_score: 1.0
+  data_dir: data/augmented_da_en
+  direction: both
+  max_train_pairs: null
+  max_val_pairs: 2000
+  max_test_pairs: 2000
+  min_chars: 2
+  max_chars: 600
+  max_length_ratio: 3.0
+  deduplicate: true
+  tokenizer_sample_pairs: 500000
+  min_token_frequency: 2
+  num_workers: 4
+
+optim:
+  muon_backend: custom
+  muon_ortho: polar_express
+  muon_lr: 0.0012
+  muon_momentum: 0.995
+  muon_nesterov: true
+  muon_ns_steps: 8
+  muon_weight_decay: 0.0
+  muon_wd_schedule: constant
+  muon_lr_scale: spectral
+  muon_normuon: true
+  muon_beta2: 0.95
+  muon_tikhonov_gate: 2.5
+  crystal_anchor_wd: 0.08
+  precharge_zero_lr_steps: 400
+  reset_momentum_on_resume: true
+  adamw_lr: 0.00010
+  adamw_betas: [0.9, 0.98]
+  adamw_eps: 1.0e-8
+  adamw_weight_decay: 0.0
+  max_grad_norm: 1.0
+  scheduler: wsd_linear
+  warmup_steps: 100
+  decay_ratio: 1.0
+  min_lr_ratio: 0.0
+  cooldown_start_step: 199000
+  cooldown_start_mult: 1.0
+  reheat_start_step: 199000
+  reheat_start_mult: 0.05
+  muon_reheat_warmup_steps: 0
+  adamw_reheat_warmup_steps: 1000
+
+training:
+  output_dir: checkpoints/revival_r1_tikhonov_spring
+  archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints
+  seed: 42
+  device: "5090"
+  precision: bf16
+  compile: true
+  max_steps: 224000
+  max_tokens_per_batch: 32768
+  batch_size: null
+  grad_accum_steps: 1
+  label_smoothing: 0.1
+  log_every: 50
+  eval_every: 1000
+  save_every: 1000
+  eval_bleu_samples: 200
+  canary_prompts:
+    - include: canary_prompts.yaml
+
+inference:
+  max_new_tokens: 192
+  num_beams: 4
+  length_penalty: 0.6
+  do_sample: false
+  temperature: 0.8
+  top_p: 0.9
+  batch_size: 32
