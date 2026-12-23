@@ -195,3 +195,33 @@
 - **Quantitative Predictions**:
   1. `PR-12` (`pull = 0.0`) exhibits higher live-vs-shadow gap at equal LR (or steeper premature Carnot `c_k` drop) and trails `PR-11` (`pull = 0.06`) by **`≥ +0.010` nats on `VAL` NLL at `s = 60,000`** (`PR-12 ≥ 1.398` vs. `PR-11 ≤ 1.388`).
 - **Explicit Falsification Criterion**: If `PR-12` (`ema_elastic_pull = 0.0`) matches within `< 0.005` nats or beats `PR-11` (`ema_elastic_pull = 0.06`) on `60k` `VAL` NLL and `60k` held-out `TEST` Beam-4 BLEU, then active elastic pullback $\kappa$ is **redundant** once Homeostatic Sphere-Cap + Closed-Loop Carnot control are active (allowing $\kappa$ to be dropped for a simpler zero-pull Carnot algorithm!).
+
+---
+
+## Appended `PR-12` Outcome, Law-8 `decoder_norm` Servo Proof, & Multi-Scale Saturation Pre-Registrations `PR-13` / `PR-14` (`2026-12-23 23:32 +0100`)
+
+### `[OUTCOME]` for `PR-12` (`evergreen_carnot_passive_ema_v3` `0 → 60,000` on RTX 4090, Pre-Reg `3bdf8a2`) — **Verdict: Bulk NLL Prediction `FALSIFIED` (`pull = 0.0` Set All-Time `60k` `VAL`/`TEST` NLL Record `-0.0044` Nats Ahead of `pull = 0.06`!); Autoregressive Compositional Coherence Advantage of `pull = 0.06` `CONFIRMED` (`+0.24` Mean `TEST B4` BLEU!)**
+- **Teacher-Forced `VAL` & Held-Out `TEST` NLL (`s = 60,000`)**:
+  - `PR-12` (`ema_elastic_pull = 0.0`): **`VAL NLL = 1.3842`** (`T* = 1.0607`, `NLL(T*) = 1.3780`), **Held-Out `TEST` NLL = `1.3693`** (`T* = 1.0586`, `NLL(T*) = 1.3635`) — **beat `PR-11` (`pull = 0.06`: `1.3886` `VAL` / `1.3737` `TEST`) by `-0.0044` nats**, setting the all-time `60,000`-step NLL record by eliminating the `~5%` Rayleigh downhill drag $(1 + \eta\kappa\tau_{\text{ema}})^{-1}$ once Carnot + `Homeo(W≤300, E≤300)` already confined the live orbit!
+- **Held-Out `1,951`-Pair `TEST` Beam-4 BLEU & Compositional Circuit Duality**:
+  - Head-to-head `--compare` at `s = 60,000`: **`PR-11` (`pull = 0.06`) beat `PR-12` (`pull = 0.0`) in BOTH directions: `36.81` vs. `36.51` (`+0.30` `da→en` BLEU) and `36.95` vs. `36.77` (`+0.18` `en→da` BLEU; `mean = 36.88` vs. `36.64`, `+0.24` BLEU)**!
+  - Qualitative probe inspection confirmed why: without active Moving-Belay gauge tethering ($\kappa = 0$), passive chord-averaging across $\tau_{\text{ema}} = 667$ steps blurred sharp multi-hop compositional circuits (dropping `"Jeg sagde jo"`, dropping `"with poison"` in the `"gift/gift"` probe, mistranslating phone battery `"charge"` as `"gebyr"`, and using wrong gender `"*Den gamle sommerhus"` — all four nailed cleanly by `PR-11` `pull = 0.06`!).
+- **Bonus Law-8 `decoder_norm` Servo Proof (`PR-10` vs. `PR-11` @ `60k`)**: Reducing `homeostatic_adamw_norm: 320 → 300` shrank `||E||_F` by `-5.85%` (`337.00 → 317.30`, accelerating `60k` `VAL` NLL by `-0.0076` nats via lower embedding container inertia), while un-decayed `decoder_norm` gain $\bar{\gamma}_{\text{dec}}$ automatically expanded by `+8.42%` (`1.1906 → 1.2909`) to hold $\beta_{\text{semantic}}$ (`2.58 → 2.64`) and $T^* \approx 1.059$ invariant under `ls = 0.0`.
+
+---
+
+### `PR-13` — Multi-Scale Capacity Saturation Small Bracket (`scale_26m_carnot_v3`: `25.76M` Params, `0 → 80,000` on RTX 4090) — **`[PRE-REG]`**
+- **Config & Scale Anchor**: `configs/scale_26m_carnot_v3.yaml` (`4E+4D`, `d_model=384, n_heads=6, d_ff=1344` = **`25.76M` total / `19.47M` non-embed circuit params**, `0.375×` circuit scale vs. `60.31M` `PR-11` anchor `51.90M`). Identical BPE cache (`v16384_len256`), `ls = 0.0`, `pull = 0.06`, `0-VAL` `carnot_monitor_pairs = 1024`, width-invariant `homeostatic_adamw_norm = 300.0`, and dimensionless `homeostatic_muon_norm = 212.7` (`1.125 × ||W_0||_F`).
+- **Quantitative Predictions**:
+  1. Positive finite-capacity separation at matched steps: `s = 60,000` **`VAL` NLL ∈ `[1.455, 1.505]`** (`+0.066` to `+0.116` nats above `60.31M` `PR-11`'s `1.3886`), `s = 80,000` **`VAL` NLL ∈ `[1.440, 1.490]`** (vs. `60.31M` `PR-11`'s `1.3672 @ 80k`).
+  2. Faster late slope flattening ($\mathcal{L}_{\text{sat}}(25.8\text{M}) - \mathcal{L}_{\text{sat}}(60.3\text{M}) \ge +0.065$ nats in power-law asymptote fit).
+- **Falsification Criterion**: `25.76M` approaches within `< 0.035` nats of `60.31M` `PR-11` at `60k–80k` (which would imply `60.31M` is massively over-parameterized for `11.1M`-pair `da ↔ en`), or optimizer instability under dimensionless `1.125 × ||W_0||_F` scaling.
+
+---
+
+### `PR-14` — Multi-Scale Capacity Saturation Large Bracket (`scale_119m_carnot_v3`: `118.65M` Params, `0 → 80,000` Staged Next) — **`[PRE-REG]`**
+- **Config & Scale Anchor**: `configs/scale_119m_carnot_v3.yaml` (`8E+8D`, `d_model=640, n_heads=10, d_ff=2240` = **`118.65M` total / `108.16M` non-embed circuit params**, `2.084×` circuit scale vs. `60.31M` `PR-11` and `5.55×` vs. `25.76M` `PR-13`), with dimensionless `homeostatic_muon_norm = 387.1` (`1.125 × ||W_0||_F`) and `homeostatic_adamw_norm = 300.0`.
+- **Quantitative Predictions**:
+  1. Breaks cleanly below `60.31M` `PR-11` at matched steps: `s = 60,000` **`VAL` NLL ∈ `[1.330, 1.362]`** (`-0.026` to `-0.058` nats below `60.31M`'s `1.3886`), `s = 80,000` **`VAL` NLL ∈ `[1.312, 1.345]`** (vs. `60.31M`'s `1.3672`), and `80k` held-out `TEST` Beam-4 mean BLEU **`≥ 38.0`**.
+  2. Joint 3-scale fit $\mathcal{L}(N_{\text{circ}}, t) = \mathcal{L}_\infty + A\,N_{\text{circ}}^{-\alpha} + B(N_{\text{circ}})\,t^{-\beta}$ across `PR-13 / PR-11 / PR-14` yields positive Chinchilla capacity exponent $\alpha \in [0.22, 0.55]$ and pins $\mathcal{L}_{\text{sat}}(60.3\text{M})$ to `± 0.015` nats.
+- **Falsification Criterion**: `118.65M` fails to beat `60.31M` `PR-11` by at least `-0.015` nats at `60k–80k` (which would imply `60.31M` has already hit the irreducible corpus/language entropy wall $\mathcal{L}_\infty$).

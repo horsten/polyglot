@@ -146,3 +146,23 @@ Replacing `Seq2SeqTransformer` (`6E-6D`, `60.31M`) with a parameter-matched **`1
 | **A2** | **Iso-Parameter Asymmetric `10E-3D` + `GQA(8/4)`** (`56.8M`) | `n_encoder_layers=10, n_decoder_layers=3, n_kv_heads=4` *(zero code changes—already supported!)* | `-5.9%` params, `-6%` train FLOPs, **`-40%` Beam-4 bandwidth, `4×` smaller KV** | Tests whether `10`-layer source depth matches or beats `6E-6D` NLL/Mastery while nearly doubling Beam-4 speed (`60k/120k` 4090 test) |
 | **A3** | **Looped Encoder Core `1 + (4×2) + 1` (`10E_eff - 6D`)** (`60.3M`) | Optional `encoder_loops: int = 2` over inner layers with per-loop `RMSNorm` gains $\gamma^{(k)}$ | `+4K` params (`+0.01%`), `+25%` train FLOPs, **`+0%` Beam-4 decode cost** | Tests whether iterative recursive source refinement cracks world-knowledge coreference (`sin/hans`) and triple polysemy at `60M` |
 | **A4** | **Next-Scale Asymmetric Flagship `10E-4D`, `d=768, GQA(12/4)`** (`123.5M`) | `d_model=768, n_heads=12, n_kv_heads=4, d_ff=2560, Le=10, Ld=4` *(zero code changes—already supported!)* | `2.05×` params (`89.8%` Muon), `2.04×` train FLOPs (`~53 tok/param` @ `200k`), `+37%` Beam-4 bandwidth | Unlocks saturated `512 → 768` FFN/embedding singular spectrum + `10`-layer source depth on RTX 5090 once `60M` schedule laws are locked |
+
+---
+
+## 7. Multi-Scale Capacity Saturation & Effort-Divergence Ladder (`PR-13`, `PR-11`, `PR-14`)
+
+### 7.1 Dual-Asymptote Law & Hyperbolic Effort Divergence
+Even under an asymptotically optimal horizon-free optimizer (`Law 12` Closed-Loop `0-VAL` Carnot + Homeostatic Sphere-Cap + Moving-Belay), validation cross-entropy at parameter scale $N_{\text{circ}} = N_{\text{total}} - V d_{\text{model}}$ and step $t$ obeys the joint Chinchilla–optimization decomposition:
+$$\mathcal{L}(N_{\text{circ}},\, t) \;=\; \underbrace{\mathcal{L}_\infty}_{\substack{\text{irreducible }da\leftrightarrow en\\\text{human phrasing entropy}}} \;+\; \underbrace{A\,N_{\text{circ}}^{-\alpha}}_{\substack{\text{finite-container capacity}\\\text{penalty }\Delta\mathcal{L}_{\text{cap}}(N)}} \;+\; \underbrace{B(N_{\text{circ}})\,t^{-\beta}}_{\substack{\text{remaining optimization}\\\text{travel}}} \;\equiv\; \mathcal{L}_{\text{sat}}(N_{\text{circ}}) + B(N_{\text{circ}})\,t^{-\beta}$$
+
+Inverting for the step budget $t(\mathcal{L};\, N_{\text{circ}})$ required to reach target NLL $\mathcal{L} > \mathcal{L}_{\text{sat}}(N_{\text{circ}})$ yields the **Marginal Effort Divergence Law**:
+$$t(\mathcal{L};\, N_{\text{circ}}) \;=\; \left(\frac{B(N_{\text{circ}})}{\mathcal{L} - \mathcal{L}_{\text{sat}}(N_{\text{circ}})}\right)^{1/\beta}, \qquad \frac{dt}{d(-\mathcal{L})} \;\propto\; \big(\mathcal{L} - \mathcal{L}_{\text{sat}}(N_{\text{circ}})\big)^{-(1 + 1/\beta)} \;\xrightarrow{\mathcal{L} \to \mathcal{L}_{\text{sat}}^+}\; \infty.$$
+
+### 7.2 Aspect-Ratio-Locked 3-Scale Carnot Bracket (`5.55×` Circuit Span, Identical BPE Cache `v16384_len256`)
+To break the single-scale collinearity between $\mathcal{L}_\infty$, $\Delta\mathcal{L}_{\text{cap}}(60.3\text{M}) = A(51.9\text{M})^{-\alpha}$, and $B\,t^{-\beta}$, we hold `vocab_size = 16384`, `max_seq_len = 256`, `head_dim = 64`, SwiGLU expansion `d_ff / d_model = 3.50`, and the entire `0-VAL` Carnot + Moving-Belay (`pull = 0.06`, `ls = 0.0`) optimizer invariant while scaling `homeostatic_muon_norm = 1.125 × ||W_0(N)||_F` and keeping width-invariant `homeostatic_adamw_norm = 300.0` (`||E_0||_F = \sqrt{V} = 128.0`):
+
+| Scale Arm | Config (`Layers`, `d_model`, `n_heads`, `d_ff`) | Total / Non-Embed Circuit Params | Init `||W_0||_F` → `Homeo W` | Pre-Registered `60k` / `80k` `VAL` NLL |
+| :--- | :--- | :---: | :---: | :---: |
+| **`PR-13` (`0.375×` Small)** | `configs/scale_26m_carnot_v3.yaml` (`4E+4D`, `384`, `6`, `1344`) | **`25.76M`** / `19.47M` | `189.05` → **`212.7`** | `60k: 1.455–1.505` · `80k: 1.440–1.490` *(early saturation bend)* |
+| **`PR-11` (`1.000×` Anchor)** | `configs/flagship_evergreen_gold_v3.yaml` (`6E+6D`, `512`, `8`, `1792`) | **`60.31M`** / `51.90M` | `266.73` → **`300.0`** | `60k: 1.3886` *(measured)* · `80k: 1.3672` *(measured)* · `250k: ≤ 1.324` |
+| **`PR-14` (`2.084×` Large)** | `configs/scale_119m_carnot_v3.yaml` (`8E+8D`, `640`, `10`, `2240`) | **`118.65M`** / `108.16M` | `344.12` → **`387.1`** | `60k: 1.330–1.362` · `80k: 1.312–1.345` *(breaks `< 60M` floor)* |
