@@ -554,3 +554,12 @@ achieves three simultaneous invariants with **`scheduler: constant` (`lr` flat f
    - To restore Muon's full `||W||_F ≈ 450` Goldilocks capacity (`lr_muon ≈ 5e-3–8e-3`) while retaining endogenous self-cooling free of Hessian bounce cancellation, endogenous coherence should be measured on the **bounce-filtered Neocortical Shadow Crystal trajectory itself** via the dimensionless **Neocortical Drift-to-Orbit Ratio**:
      $$\mathcal{V}_{\text{neo}}(t) = \frac{\|\tilde{W}_t - \tilde{W}_{t-\tau}\|_F}{\|W_t - \tilde{W}_t\|_F + \epsilon}$$
      which is large during secular canyon descent and vanishes monotonically as $\tilde{W}_t$ settles into a minimum while $W_t$ orbits around it.
+
+### 6.3 Horizon-Free `60k → 200k` Live Extension Test on RTX 4090
+
+To put horizon-independence to its strictest empirical test, we extended `configs/evergreen_neocortex_60k.yaml` in-place from `max_steps: 60000 → 200000` (`1.56 → 5.23` epochs on RTX 4090) via `--resume checkpoints/evergreen_neocortex_60k/latest.pt` **with zero hyperparameter or schedule changes**:
+- **Zero-Seam Hypothesis (`s = 60k → 61k`)**: Because `scheduler: constant` has no `max_steps` parameter in its multiplier curve and `latest.pt` preserves both $\tilde{W}_{60\text{k}}$ and the exact Muon/AdamW moments, `s = 61,000` should continue downward from `1.4861` without any re-heat spike (`≤ 1.487`).
+- **Pre-Registered Power-Law Glide Forecast (`20k: 1.6721`, `40k: 1.5422`, `60k: 1.4861` $\implies \mathcal{L}(t) \approx 1.279 + 12.16\,t^{-0.58}$)**:
+  - **`s = 100,000` (`2.62` ep)**: predicted **`~1.432`** (`~0.10–0.21` nats ahead of `flagship_hybrid_200k` [`1.529`] and `flagship_tempered_200k` [`1.640`] at `100k`).
+  - **`s = 150,000` (`3.92` ep)**: predicted **`~1.396`**.
+  - **`s = 200,000` (`5.23` ep)**: predicted **`~1.374–1.384`** — testing whether a zero-decay constant-LR run can land right on `flagship_tempered_200k`'s fully quenched `1.3754` endpoint while remaining 100% live and un-quenched.

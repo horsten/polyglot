@@ -3,8 +3,9 @@
 # Tests whether Laws 1, 7, 9, 10, and 11 eliminate the need for ANY external learning-rate decay
 # schedule or end-of-run cooldown "repair" (`scheduler: constant`, 100% flat LR after 1,500-step warmup):
 #   1. Zero LR Decay (`scheduler: constant`, `muon_lr: 0.015`, `adamw_lr: 0.0011`): Completely
-#      horizon-free (`T`-independent) — `max_steps: 60000` is purely a benchmark checkpoint against
-#      the 60k sweep (`s2_quad_lr = 1.4922`, `s5_fast_adamw = 1.4868`), extendable indefinitely.
+#      horizon-free (`T`-independent) — extended seamlessly from `60,000 -> 200,000` (`5.23` epochs)
+#      with zero schedule or hyperparameter changes to compare directly against `flagship_tempered_200k`
+#      (`1.3754`) and `flagship_hybrid_200k` (`1.3722`).
 #   2. Law 11 (Endogenous Brownian-Floor Coherence Cooling): `muon_coherence_gamma: 1.5` (`min: 0.08`)
 #      tracks exact Brownian random-walk variance `v_t = mu^2 v_{t-1} + ||G_t||_F^2` per matrix and
 #      self-cools each matrix's step & coupled weight decay (`muon_weight_decay: 0.018`, invariant
@@ -117,7 +118,7 @@ training:
   device: "4090"
   precision: bf16
   compile: true
-  max_steps: 60000
+  max_steps: 200000
   max_tokens_per_batch: 32768
   batch_size: null
   grad_accum_steps: 1
