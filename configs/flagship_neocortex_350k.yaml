@@ -1,0 +1,148 @@
+# Flagship Neocortex 350k — Stage-2 Hippocampus-Neocortex Moving-Belay Continuation (224k -> 350k)
+#
+# Synthesizes Laws 6–10 discovered across the overnight R1–R4 revival ablation program,
+# branching directly from `checkpoints/revival_r4_neocortex_ema/best.pt` (`s = 224,000`,
+# `VAL NLL = 1.3169`, `TEST NLL = 1.2975`, `TEST B4 Mean BLEU = 38.06`) across 126,000 steps
+# (+3.30 epochs -> 9.16 total epochs):
+#   1. Law 6 (Linear Decay-to-Zero): `wsd_linear` (`(1 - p)^1.0`, `muon_lr: 1.0e-3 -> 0`,
+#      `adamw_lr: 9.0e-5 -> 0` after 1,500-step AdamW warmup) avoids convex glass freeze-out.
+#   2. Law 7 (Tikhonov Noise-Gated Polar Express): `muon_tikhonov_gate: 2.5` + `500`-step `0`-LR
+#      momentum pre-charge into `mu = 0.995` suppresses isotropic rank-512 minibatch hiss while
+#      eliminating destructive origin weight decay (`muon_weight_decay = adamw_weight_decay = 0.0`).
+#   3. Laws 8 & 9 (Exact Proper-Scoring Thermostat Zero-Crossing): `label_smoothing: 0.0385`
+#      (interpolated from R3 `0.0325 -> T*=1.028` and R4 `0.0450 -> T*=0.970`) centers native
+#      logit calibration dead-on `T* = 1.000` under unweighted proper-scoring Cross-Entropy.
+#   4. Law 10 (Hippocampus-Neocortex Moving-Belay EMA Shadow Crystal): `ema_shadow_decay: 0.999`
+#      (`1,000`-step FP32 integration window) + `ema_elastic_pull: 0.08` acts as a high-pass
+#      gauge-drift damper (`0` positional tether to the past, full Hookean stiffness against
+#      transverse gauge diffusion, and continuous online FP32 variance condensation).
+
+model:
+  vocab_size: 16384
+  d_model: 512
+  n_heads: 8
+  n_kv_heads: null
+  n_encoder_layers: 6
+  n_decoder_layers: 6
+  d_ff: 1792
+  ffn_type: swiglu
+  norm_type: rmsnorm
+  norm_eps: 1.0e-6
+  pos_encoding: rope
+  rope_theta: 10000.0
+  rope_in_cross_attention: false
+  max_seq_len: 256
+  dropout: 0.1
+  attention_dropout: 0.0
+  bias: false
+  tie_embeddings: true
+  scale_embeddings: false
+
+data:
+  dataset_name: Helsinki-NLP/opus-100
+  dataset_config: da-en
+  extra_datasets:
+    - name: oliverkinch/machine-translation-da-en
+      data_files:
+        - data/train.parquet
+      allowed_sources:
+        - WikiMatrix
+        - LinguaTools-WikiTitles
+        - wikimedia
+        - Europarl
+        - Tatoeba
+        - ELRC-1062-rigsrevisionen.dk
+        - ELRC-439-Danish_Higher_Educat
+        - ELRC-394-Danish_Higher_Educat
+        - ELRC-426-Danish_Higher_Educat
+        - ELRC-897-Denmark_Space_Instit
+        - ELRC-895-Royal_Danish_Library
+        - ELRC-890-Holstebro_Kunstmuseu
+        - ELRC-894-Gallery_Denmark
+        - ELRC-3066-wikipedia_health
+    - name: sentence-transformers/parallel-sentences-talks
+      config: en-da
+    - name: sentence-transformers/parallel-sentences-tatoeba
+      config: en-da
+    - name: sentence-transformers/parallel-sentences-global-voices
+      config: en-da
+    - name: quickmt/quickmt-train.da-en
+      data_files:
+        - data/train-00002-of-00062.parquet
+        - data/train-00008-of-00062.parquet
+        - data/train-00020-of-00062.parquet
+        - data/train-00050-of-00062.parquet
+      min_score: 1.0
+  data_dir: data/augmented_da_en
+  direction: both
+  max_train_pairs: null
+  max_val_pairs: 2000
+  max_test_pairs: 2000
+  min_chars: 2
+  max_chars: 600
+  max_length_ratio: 3.0
+  deduplicate: true
+  tokenizer_sample_pairs: 500000
+  min_token_frequency: 2
+  num_workers: 4
+
+optim:
+  muon_backend: custom
+  muon_ortho: polar_express
+  muon_lr: 0.0010
+  muon_momentum: 0.995
+  muon_nesterov: true
+  muon_ns_steps: 8
+  muon_weight_decay: 0.0
+  muon_wd_schedule: constant
+  muon_lr_scale: spectral
+  muon_normuon: true
+  muon_beta2: 0.95
+  muon_tikhonov_gate: 2.5
+  precharge_zero_lr_steps: 500
+  reset_momentum_on_resume: true
+  adamw_lr: 0.00009
+  adamw_betas: [0.9, 0.98]
+  adamw_eps: 1.0e-8
+  adamw_weight_decay: 0.0
+  max_grad_norm: 1.0
+  scheduler: wsd_linear
+  warmup_steps: 100
+  decay_ratio: 1.0
+  min_lr_ratio: 0.0
+  cooldown_start_step: 224000
+  cooldown_start_mult: 1.0
+  reheat_start_step: 224000
+  reheat_start_mult: 0.05
+  muon_reheat_warmup_steps: 0
+  adamw_reheat_warmup_steps: 1500
+
+training:
+  output_dir: checkpoints/flagship_neocortex_350k
+  archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints
+  seed: 42
+  device: "5090"
+  precision: bf16
+  compile: true
+  max_steps: 350000
+  max_tokens_per_batch: 32768
+  batch_size: null
+  grad_accum_steps: 1
+  label_smoothing: 0.0385
+  log_every: 50
+  eval_every: 1000
+  save_every: 1000
+  eval_bleu_samples: 200
+  ema_shadow_decay: 0.999
+  ema_elastic_pull: 0.08
+  canary_prompts:
+    - include: canary_prompts.yaml
+
+inference:
+  max_new_tokens: 192
+  num_beams: 4
+  length_penalty: 0.6
+  do_sample: false
+  temperature: 0.8
+  top_p: 0.9
+  batch_size: 32

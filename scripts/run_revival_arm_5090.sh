@@ -20,7 +20,7 @@ fi
 
 CFG="$1"
 shift
-BASE_CKPT="checkpoints/flagship_tempered_200k/best.pt"
+BASE_CKPT="${BASE_CKPT:-checkpoints/flagship_tempered_200k/best.pt}"
 RUN_NAME="$(basename "$CFG" .yaml)"
 OUT_DIR="checkpoints/${RUN_NAME}"
 

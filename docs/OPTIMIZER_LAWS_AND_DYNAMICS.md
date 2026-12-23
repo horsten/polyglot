@@ -443,3 +443,56 @@ Running the single-variable controlled A/B test **`revival_r2_svd_corelock`** (`
 In parallel on RTX 4090 (Session `2:1`), `probe_s2_pe32_fp64_60k` (branched from `s2_quad_lr @ 20k`, using `32`-stage Remez-equioscillating `POLAR_EXPRESS_32` in selective square-Gram `FP64` at `~53k tok/s`) finished `60,000 / 60,000` steps cleanly:
 - **Final `s = 59k–60k` Result**: **`best_val_loss = 1.4910` (`@ 59k`; `1.4911 @ 60k`)** vs. parent `s2_quad_lr` (`8`-step BF16 Polar Express)'s **`1.4922` (`@ 59k`)** — a real but tiny **`-0.0012`-nat (`0.08%`) gain** (`nllGood = 22/32` vs. `20/32`, `74.3%` vs. `74.2%` Mastery at `@Best-NLL`, while `s2_quad_lr` held higher peak greedy `da→en` BLEU `38.79` vs. `37.79`).
 - **Verdict**: Standard `8`-stage BF16 Polar Express is **not precision-bottlenecked**; `8` BF16 quintic stages already extract `>99.9%` of exact FP64 polar-factorization convergence quality at **`6.5×` higher throughput (`345k` vs. `53k tok/s`)**. What actually governs late-phase crystal quality is **noise-gating small singular values ($\sigma_k \ll \tau$)** (`R1–R4`), *not* computing machine-precision polar factors of isotropic minibatch sampling hiss!
+
+---
+
+### 5.8 Empirical Outcome of Arm `R4` (`revival_r4_neocortex_ema`): Zero-Rewind Continual Condensation (`1.3169` `VAL` / `1.2975` `TEST`, `38.06` `TEST` Beam-4 BLEU) & Law 10 (Hippocampus–Neocortex Moving-Belay Dynamics)
+
+`revival_r4_neocortex_ema` (`199,000 → 224,000` at `~320k tok/s`, `15.3 GB` VRAM) completely resolved the **"Crystal vs. Continual Learner" substrate divide**:
+
+1. **Zero Thermal Rewind (`1.3754 → 1.3448` on Step 1) & `-0.059`-Nat Out-of-Sample Breakthrough**:
+   - At its very first evaluation checkpoint (`s = 200,000`, `lr_muon = 1.056e-3`), `R4` scored **`val_loss = 1.3448`** (`-0.0306` nats below `flagship_tempered_200k` with **zero** thermal lift), glided below `R1`/`R2`'s optimal-temperature floor by `s = 213,000` (`1.3355`), and condensed monotonically to **`VAL NLL = 1.3169`** and **`TEST NLL = 1.2975`** at `s = 224,000` (`-0.0585` nats on `VAL` and **`-0.0591` nats on held-out `TEST`** in just `25,000` steps — equivalent under $\mathcal{L}^*(T) \approx 1.2262 + 57.78\,T^{-0.491}$ to **`~512,000` steps** of standard training!).
+   - *Feynman Temperature & Weight-Soup Controls*:
+     - Averaging the final `6` checkpoints (`195k..200k`) of `flagship_tempered_200k` yields `VAL(T=1.0) = 1.3760` and `VAL(T*=0.90) = 1.3480` (zero gain over `best.pt @ 199k`'s `1.3755` / `1.3473`, confirming the `200k` parent crystal was already thermally cold).
+     - Even when every checkpoint is evaluated at its own optimal logit temperature $T^*$ (removing `100%` of label-smoothing calibration shift), **`R4` reaches `VAL(T*=0.97) = 1.3126`** — **`-0.0347` nats of pure temperature-invariant structural learning beyond `W_199k` (`1.3473`)** and **`-0.0249` nats beyond static-anchored `R1`/`R2` (`1.3375`)**!
+     - Unlike `R1` (`1.3659 → 1.3524`), projecting `W_R4` back onto $W_{199\text{k}}^*$'s top-64 SVD core *degrades* loss (`1.3169 → 1.3195` `VAL`, `1.2975 → 1.3030` `TEST`), proving that `R4`'s principal singular core genuinely evolved forward down the valley (`||W_R4 - W_199k||_F = 99.86`, `10.75°` clean chord) without principal-mode hiss contamination.
+
+#### Complete Overnight Revival Suite Master Benchmark (`VAL`, `1,951`-Pair Held-Out `TEST` Beam-4, & 32-Probe 5-Axis Mastery)
+
+| Run / Checkpoint | Step | `VAL` NLL (`T=1.0`) | `VAL` NLL (`T*` opt) | `TEST` NLL (`T=1.0`) | `TEST` `B4` BLEU (`da→en / en→da`) | `TEST` `B4` Mean BLEU (`chrF2++`) | Peak `VAL` Greedy BLEU | Peak `B4` 5-Axis Mastery (`Probes ✓`) | Muon Drift (Chord) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `flagship_tempered_200k` (`best.pt`) | `199k` | `1.3755` | `1.3473` (`0.90`) | `1.3566` | `37.63 / 38.15` | `37.89` (`58.02`) | `39.66 / 41.07` | `85.68%` (`27/32`) | `0.00` (`0.00°`) |
+| `flagship_hybrid_200k` (`best.pt`) | `199k` | `1.3722` | — | — | `37.32 / 38.21` | `37.77` (`57.88`) | `39.33 / 41.24` | `86.79%` (`27/32`) | — |
+| `probe_tempered_resurrect_300k` | `230k` | `1.4752` | — | — | — | — | `37.69 / 39.70` | `68.02%` (`20/32`) | `387.58` (`36.0°`) |
+| `revival_r1_tikhonov_spring` | `224k` | `1.3658` | `1.3375` (`0.90`) | `1.3468` | `37.65 / 38.20` | `37.92` (`58.00`) | `39.09 / 41.34` | `85.56%` (**`28/32`**) | `67.45` (`5.74°`) |
+| `revival_r2_svd_corelock` (`k=64`) | `224k` | `1.3658` | `1.3375` (`0.90`) | `1.3470` | **`37.51 / 38.26`** | `37.88` (`57.96`) | **`39.15`** `/ 41.14` | **`87.41%` (`28/32`)** | `66.72` (`0.00°` core) |
+| `revival_r3_zpd_kl_practice` | `224k` | `1.3560` | `1.3541` (`1.03`) | `1.3358` | **`37.89`** `/ 38.02` | `37.95` (**`58.11`**) | `38.88 /` **`41.96`** | **`87.41%` (`28/32`)** | `65.33` (`7.22°`) |
+| **`revival_r4_neocortex_ema`** | **`224k`** | **`1.3169`** | **`1.3126`** (`0.97`) | **`1.2975`** | **`37.89 / 38.23`** | **`38.06` (`58.09`)** | `38.81 / 41.28` | `85.19%` (**`28/32`**) | **`99.86` (`10.75°`)** |
+
+2. **Law 10 — The Hippocampus–Neocortex Moving-Belay Differential Equation**:
+   Why did `R4` extract **`3.5×` more temperature-invariant structural improvement (`-0.0347` vs. `-0.0098` nats at $T^*$)** than `R1`/`R2` over the exact same `25,000` steps and peak LR? Compare the coupled continuous-time SDEs of the live Hippocampal explorer $W_t$ and the FP32 Neocortical EMA Shadow Crystal $\tilde{W}_t$:
+   $$\begin{aligned}
+   dW_t &= -\eta(t)\,\mathcal{P}_\tau(B_t)\,dt - \eta(t)\,\kappa\,(W_t - \tilde{W}_t)\,dt, \\
+   d\tilde{W}_t &= (1 - \beta)\,(W_t - \tilde{W}_t)\,dt \qquad (\beta = 0.9985,\; \tau_{\text{lag}} = \tfrac{1}{1-\beta} \approx 667\text{ steps}).
+   \end{aligned}$$
+   - **Static Spring (`R1–R3`, $\tilde{W}_t \equiv W_0$)**: Acts as a **positional bungee cord** tied to the old `199k` campsite $W_0$ — it blocks `36°` gauge drift, *but* opposes secular downhill travel beyond radius $R_{\max} \sim 1/\kappa$ (`~67` Frobenius units).
+   - **Un-Tethered Re-Heating (`resurrect_300k`, $\kappa = 0$, origin WD $\lambda > 0$)**: Cuts the cord — immediately suffering `387.6`-unit (`36°`) internal gauge diffusion, `-5%` embedding shrinkage, and full $\mathcal{L}(\eta)$ thermal re-melting.
+   - **Co-Moving Neocortical Moving-Belay (`R4`, $\beta = 0.9985$, $\kappa = 0.08$, zero origin WD)**: Acts as a **frequency-selective high-pass gauge filter / Rayleigh viscous damper**:
+     1. *High-frequency transverse gauge & minibatch noise ($\omega \gg 1 - \beta$)*: $\tilde{W}_t$ is effectively stationary, so $W_t$ feels full Hookean restoring stiffness $\kappa = 0.08$ while $\tilde{W}_t$ averages out `667` steps of Langevin orbit jitter in FP32 (`ΔL_thermal ≈ 0` at every step!).
+     2. *Low-frequency secular valley descent ($\omega \ll 1 - \beta$)*: $\tilde{W}_t$ glides forward with lag $W_t - \tilde{W}_t \approx \tau_{\text{lag}}\,\dot{W}_t$, so **there is zero positional restoring force pulling back toward $W_0$** (`99.86` units clean downhill travel, still descending `-0.0011` nats/`1k` at `s = 224,000`!).
+
+---
+
+### 5.9 Morning Flagship Continuation: `flagship_neocortex_350k` (`224,000 → 350,000`, `+3.30` Epochs on RTX 5090)
+
+Because `revival_r4_neocortex_ema` was still actively descending at `-0.0011` nats per `1,000` steps when its `25k` probe window closed at `s = 224,000` (`1.3169`), and its saved `best.pt` is already the condensed FP32 Neocortical Shadow Crystal $\tilde{W}_{224\text{k}}^*$, we synthesize Laws 6–10 into a full **`126,000`-step (`+3.30`-epoch, `224,000 → 350,000`, `9.16` total epochs)** Stage-2 Flagship Continuation (`configs/flagship_neocortex_350k.yaml`):
+
+1. **Exact Two-Point Thermostat Centering (`label_smoothing: 0.0385`)**:
+   - Bracketing $T^* = 1.000$ between `R3` ($\varepsilon_{\text{eff}} = 0.0325 \implies T^* = 1.028$) and `R4` ($\varepsilon = 0.0450 \implies T^* = 0.970$) gives:
+     $$\varepsilon^*(T^* = 1.000) = 0.0325 + \frac{1.028 - 1.000}{1.028 - 0.970}(0.0450 - 0.0325) = \mathbf{0.0385}$$
+     locking native `T = 1.0` evaluation directly onto the model's exact Bayesian calibration optimum.
+2. **Horizon-Scaled Moving-Belay Engine**:
+   - Branches from `checkpoints/revival_r4_neocortex_ema/best.pt` (`s = 224,000`) with `precharge_zero_lr_steps: 500`, `muon_lr: 1.0e-3 → 0` (`wsd_linear`), `adamw_lr: 9.0e-5 → 0` (`1,500`-step warmup), `muon_tikhonov_gate: 2.5`, `muon_momentum: 0.995`, zero origin weight decay, and a **`1,000`-step FP32 Neocortical EMA Shadow Crystal (`ema_shadow_decay: 0.999`, `ema_elastic_pull: 0.08`)**.
+3. **Pre-Registered Predictions for `flagship_neocortex_350k`**:
+   - **Zero initial rewind**: `s = 225,000` opens at `val_loss ≤ 1.318` (zero SacreBLEU drop).
+   - **Sub-`1.30` Validation Barrier**: Crosses **`VAL NLL < 1.300`** (`ppl < 3.67`) mid-run and condenses into **`VAL NLL ≈ 1.280–1.295`** (`TEST NLL < 1.275`, `TEST B4 Mean BLEU > 38.2`) by `s = 350,000`.
