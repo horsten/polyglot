@@ -1,12 +1,15 @@
-# Revival Probe R3 — Human "Deliberate Practice": ZPD Curriculum + Frozen-Crystal KL Lock (199k -> 224k)
+# Revival Probe R3 — Deliberate Practice: ZPD Curriculum + Frozen-Crystal KL + Thermostat Release (199k -> 224k)
 #
-# Curriculum & Functional-Memory Substrate Hack:
-#   1. Keeps a frozen BF16 copy of `W_199k*` (`val_nll = 1.3754`) in VRAM (+115 MB) as functional memory.
-#   2. `zpd_surprise_curriculum: true`: Routes per-token gradient weight into the Zone of Proximal
-#      Development (`0.35 <= NLL_crystal <= 3.8` -> `1.60x`), downweighting trivial mastered tokens
-#      (`< 0.35` -> `0.25x`) and shielding the crystal from corrupted web-scrape outliers (`> 5.2` -> `0.12x`).
-#   3. `self_distill_kl_weight: 0.40` (`label_smoothing: 0.02`): Blends `0.60 * ZPD_CE + 0.40 * KL(p_199k || p_theta)`
-#      so input-output fluency cannot regress while resolving polysemy and pragmatic edge cases.
+# Adapted directly from R1 (`1.3658`) + R2 (`1.3658`, `87.41%` Mastery) & Law 8 Thermostat Forensics:
+#   1. Retains the proven R1/R2 non-melting substrate engine (`muon_lr: 0.0011`, `muon_momentum: 0.995`,
+#      `muon_tikhonov_gate: 2.5`, `crystal_anchor_wd: 0.08`, `precharge_zero_lr_steps: 400`, `adamw_lr: 0.0001`).
+#   2. Releases the `label_smoothing = 0.10` homeostatic thermostat (`0.10 -> 0.01`) that pinned both R1
+#      and R2 to `T* = 0.90` (`1.3658` at `T=1.0` vs `1.3375` at `T*=0.90`), replacing blind `1/16384`
+#      uniform entropy smoothing with `self_distill_kl_weight: 0.25` (`0.75 * ZPD_CE(ls=0.01) + 0.25 * KL(p_199k || p_theta)`
+#      -> `0.0325` effective uniform floor + structured dark-knowledge synonym preservation).
+#   3. `zpd_surprise_curriculum: true`: Focuses `1.60x` gradient weight on `[0.35, 3.8]`-nat uncertain tokens,
+#      downweights `< 0.35` mastered tokens (`0.25x`), and shields sharpening logits from `> 5.2`-nat
+#      corrupted web-scrape outliers (`0.12x`).
 
 model:
   vocab_size: 16384
@@ -80,8 +83,8 @@ data:
 optim:
   muon_backend: custom
   muon_ortho: polar_express
-  muon_lr: 0.0008
-  muon_momentum: 0.985
+  muon_lr: 0.0011
+  muon_momentum: 0.995
   muon_nesterov: true
   muon_ns_steps: 8
   muon_weight_decay: 0.0
@@ -89,11 +92,11 @@ optim:
   muon_lr_scale: spectral
   muon_normuon: true
   muon_beta2: 0.95
-  muon_tikhonov_gate: 1.5
-  crystal_anchor_wd: 0.04
-  precharge_zero_lr_steps: 150
+  muon_tikhonov_gate: 2.5
+  crystal_anchor_wd: 0.08
+  precharge_zero_lr_steps: 400
   reset_momentum_on_resume: true
-  adamw_lr: 0.00007
+  adamw_lr: 0.0001
   adamw_betas: [0.9, 0.98]
   adamw_eps: 1.0e-8
   adamw_weight_decay: 0.0
@@ -107,7 +110,7 @@ optim:
   reheat_start_step: 199000
   reheat_start_mult: 0.05
   muon_reheat_warmup_steps: 0
-  adamw_reheat_warmup_steps: 850
+  adamw_reheat_warmup_steps: 1000
 
 training:
   output_dir: checkpoints/revival_r3_zpd_kl_practice
@@ -120,12 +123,12 @@ training:
   max_tokens_per_batch: 32768
   batch_size: null
   grad_accum_steps: 1
-  label_smoothing: 0.02
+  label_smoothing: 0.01
   log_every: 50
   eval_every: 1000
   save_every: 1000
   eval_bleu_samples: 200
-  self_distill_kl_weight: 0.40
+  self_distill_kl_weight: 0.25
   zpd_surprise_curriculum: true
   canary_prompts:
     - include: canary_prompts.yaml
