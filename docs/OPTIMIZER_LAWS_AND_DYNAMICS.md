@@ -670,3 +670,22 @@ Combining these discoveries yields a **100% gauge-invariant, negative-feedback-s
 | :--- | :---: | :--- | :--- | :--- |
 | **`evergreen_carnot_v3` (Arm E1)** | **RTX 5090 (`1:1`)** | `muon_lr=0.0060`, `adamw_lr=0.00115`, `ema=0.9985 (pull=0.06)`, `homeo(W<=300, E<=320)`, `tikh=1.5`, `ls=0.0385` | **Closed-loop real-time Carnot controller** (`carnot_control: true`, `knee=0.22`) | `1k: ~3.25` (beats `v1`'s `4.52`), **never overtaken at `34k` (`≤ 1.555`)**, **`60k: ≤ 1.460–1.472`** (`srank ≥ 66`, `23–25/32` Mastery), **`120k: ≤ 1.385–1.402`** (beats `v1 @ 120k` `~1.415` by cooling late AdamW!) |
 | **`evergreen_decoupled_lever_v3` (Arm E2)** | **RTX 4090 (`2:1`)** | Identical to `Arm E1` | **Open-loop "One Static, One Lever"**: `adamw_scheduler: constant` (`0.00115` static) + Muon `inv_sqrt(tau=2500, min=0.22)` | Matches `E1` through `0 → 45k` (**proving decoupled static-AdamW + gentle Muon lever prevents the `34k` crossover!**), then diverges from `E1` past `60k → 120k` to isolate the exact late-condensation gain of real-time Carnot AdamW cooling! |
+
+#### 4. Empirical Outcome of `Arm E1` vs. `Arm E2` (`0 → 60k–80k`): Clean-Sweep Caveat-1 Resolution & `Arm E3` Un-Pinched Sphere Refinement
+
+Both Law-12 arms obliterated the `s = 34,000` crossover and decomposed the `s = 60,000` (`1.56`-epoch) horizon-free breakthrough into two clean, additive physical contributions (`-0.0357` nats from Gaussian breakout + decoupled static AdamW + Homeostatic WD, plus `-0.0306` nats from real-time closed-loop Carnot thermal-gap control = **`-0.0663` nats total**):
+
+| Run (`s = 60,000`, `1.56` Epochs) | `20k` `VAL` | `34k` `VAL` | **`60k` `VAL` NLL** | Live `60k` Thermal Gap | Held-Out `TEST` `B4` BLEU (`da→en / en→da`, `mean`) | Held-Out `TEST` `B4` chrF2++ | Peak `B4` 5-Axis Mastery |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`evergreen_carnot_v3` (`Arm E1`, Closed-Loop Carnot)** | **`1.5947`** | **`1.4895`** | **`1.4198`** (`1.3975 @80k`!) | **`+0.0135`** (`→ +0.0067 @80k`) | **`36.59 / 36.69` (`36.64`)** | **`56.55 / 57.37`** | **`79.51%` (`23/32 ✓`)** |
+| **`evergreen_decoupled_lever_v3` (`Arm E2`, Open-Loop)** | **`1.5934`** | `1.5135` | **`1.4504`** (`1.4475 @61k`) | `+0.0434` (static AdamW) | — | — | `~74%` (`22/32 ✓`) |
+| `evergreen_neocortex_60k` (`v1.0`, Const LR) | `1.6721` | `1.5706` | `1.4861` (`1.4145 @120k`) | `+0.025` | `35.87 / 36.23` (`36.05`) | `55.98 / 56.92` | `66.4%` (`20/32 ✓`) |
+| `s5_fast_adamw` (`#1` `60k` Quenched Linear D2Z) | `1.8928` | `1.7686` | `1.4868` (`T*=1.4596`) | `0.000` (quenched) | `36.26 / 36.59` (`36.43`) | `56.30 / 57.23` | `75.6%` (`23/32 ✓`) |
+
+- **Caveat 1 Completely Resolved**: Without any `max_steps` schedule parameter or end-of-run quenching, `evergreen_carnot_v3` beat `s5_fast_adamw` at `s = 60,000` across **`VAL` NLL (`-0.0670` nats, and `-0.0398` below `s5`'s optimal-temperature `1.4596`!)**, **both directions of held-out `1,951`-pair `TEST` Beam-4 BLEU (`36.59 / 36.69`) & chrF2++ (`56.55 / 57.37`)**, and **Beam-4 5-Axis Mastery (`79.51%`)**. By `s = 71,000`, `E1` passed `flagship_tempered_120k`'s `120,000`-step quenched final (`1.4061`) **49,000 steps early**, breaking `< 1.4000` at `s = 78,000` (`1.3993 → 1.3975 @ 80k`).
+- **Forensic Discovery & Pre-Registration of `Arm E3` (`evergreen_carnot_unpinched_v3`, RTX 4090)**:
+  - Why was `E1`'s Muon Stable Rank `51.4` (`W = 304`, `E = 330`) instead of `65+`, and why did `E2` lead `E1` by `-0.0164` nats over steps `3k → 15k`?
+    1. Because our 108 Xavier-initialized matrices start at `||W_0||_F ≈ 275`, setting `homeostatic_muon_norm: 300` engaged `homeo_muon_wd = 0.017` by `s = 2,200`, pinching Muon before it could expand to `flagship_tempered_200k` / `neocortex_350k`'s natural `||W|| ≈ 500, ||E|| ≈ 280` sphere!
+    2. Over `3k → 15k`, `E2`'s cooler `thermal_gap ≈ 0.051–0.058` beat `E1`'s `carnot_gap_max = 0.080` ceiling.
+  - **`Arm E3` (`configs/evergreen_carnot_unpinched_v3.yaml` on RTX 4090)**: Sets `homeostatic_muon_norm: 520.0`, `homeostatic_adamw_norm: 280.0`, `carnot_gap_max: 0.052` (`progress_scale: 3.2`), and `carnot_muon_knee_mult: 0.28` (`lr_m_knee = 0.00168`, preserving angular velocity $\Delta\theta = \eta C / \|W\|$ on the larger sphere).
+  - **Pre-Registered `Arm E3` Predictions**: `homeo_muon_wd === 0.0` across Epoch 1, **Muon Mean Stable Rank `≥ 62–68`** (`+11` to `+17` rank points above `E1`), matching/beating `E2`'s `1.645 @ 15k` early record AND matching/beating `E1`'s `1.4895 @ 34k` and `1.4198 @ 60k` with richer multi-axis reasoning capacity!
