@@ -1,12 +1,15 @@
-# Revival Probe R4 — Valley-Secant Start + Hippocampus–Neocortex Moving EMA Crystal (199k -> 224k)
+# Revival Probe R4 — Valley-Secant + Co-Moving Neocortical EMA Crystal + Proper-Scoring ls=0.045 (199k -> 224k)
 #
-# Complementary Learning Systems (`Fast Explorer <-> Co-Moving Neocortical Shadow Crystal`):
+# Adapted directly from R1 (`1.3658`), R2 (`87.41%` Mastery), and R3 (`1.3560`, `41.96` BLEU, Law 9):
 #   1. `secant_extrapolation: 0.15` from `step_190000.pt`: Starts at `W_0 = W_199k + 0.15*(W_199k - W_190k)`
-#      (`val_nll = 1.37529` at Step 0, undoing the `192k` `(1-p)^1.5` glass freeze-out before training begins)
-#      and seeds Muon's momentum along the macroscopic valley tangent.
-#   2. `ema_shadow_decay: 0.9985` + `ema_elastic_pull: 0.06`: Decouples the live exploring weights `W_t`
-#      (linear simmer `lr_muon: 5.5e-4 -> 0`) from an FP32 Neocortical EMA Shadow Crystal `W_tilde_t`
-#      that advances continuously along the valley centerline while integrating out thermal orbit noise.
+#      (`val_nll = 1.37529` at Step 0) and precharges `400` zero-LR steps into an `mu = 0.995` buffer.
+#   2. `ema_shadow_decay: 0.9985` + `ema_elastic_pull: 0.08` (zero origin WD): Replaces R1-R3's static
+#      `W_199k*` anchor with a co-moving FP32 Neocortical EMA Shadow Crystal `W_tilde_t` (`667`-step
+#      integration window) that glides downhill along the valley floor while integrating out orbit jitter.
+#   3. Exact Bayesian Proper-Scoring Thermostat Zero-Crossing (`label_smoothing: 0.045`, unweighted CE):
+#      Interpolating R1/R2 (`ls = 0.100 -> T* = 0.90`) and R3 (`ls_eff = 0.0325 -> T* = 1.028`) predicts
+#      exact native unit-temperature calibration (`T* = 1.000`) at `ls ≈ 0.045` without ZPD proper-scoring
+#      reweighting distortion.
 
 model:
   vocab_size: 16384
@@ -80,21 +83,22 @@ data:
 optim:
   muon_backend: custom
   muon_ortho: polar_express
-  muon_lr: 0.00055
-  muon_momentum: 0.985
+  muon_lr: 0.0011
+  muon_momentum: 0.995
   muon_nesterov: true
   muon_ns_steps: 8
-  muon_weight_decay: 0.00875
+  muon_weight_decay: 0.0
   muon_wd_schedule: constant
   muon_lr_scale: spectral
   muon_normuon: true
   muon_beta2: 0.95
-  muon_tikhonov_gate: 1.5
+  muon_tikhonov_gate: 2.5
+  precharge_zero_lr_steps: 400
   reset_momentum_on_resume: true
-  adamw_lr: 0.000048
+  adamw_lr: 0.0001
   adamw_betas: [0.9, 0.98]
   adamw_eps: 1.0e-8
-  adamw_weight_decay: 0.00875
+  adamw_weight_decay: 0.0
   max_grad_norm: 1.0
   scheduler: wsd_linear
   warmup_steps: 100
@@ -105,7 +109,7 @@ optim:
   reheat_start_step: 199000
   reheat_start_mult: 0.05
   muon_reheat_warmup_steps: 0
-  adamw_reheat_warmup_steps: 500
+  adamw_reheat_warmup_steps: 1000
 
 training:
   output_dir: checkpoints/revival_r4_neocortex_ema
@@ -118,7 +122,7 @@ training:
   max_tokens_per_batch: 32768
   batch_size: null
   grad_accum_steps: 1
-  label_smoothing: 0.1
+  label_smoothing: 0.045
   log_every: 50
   eval_every: 1000
   save_every: 1000
@@ -126,7 +130,7 @@ training:
   secant_prev_checkpoint: /run/media/th/Library/scratch/polyglot/checkpoints/flagship_tempered_200k/step_190000.pt
   secant_extrapolation: 0.15
   ema_shadow_decay: 0.9985
-  ema_elastic_pull: 0.06
+  ema_elastic_pull: 0.08
   canary_prompts:
     - include: canary_prompts.yaml
 
