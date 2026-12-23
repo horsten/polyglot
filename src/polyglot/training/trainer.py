@@ -891,7 +891,7 @@ class Trainer:
                 g_perp = g_stack - torch.bmm(torch.bmm(uk, core_kk), vhk)
                 torch._foreach_copy_(grads, [t.to(grads[0].dtype) for t in g_perp.unbind(0)])
 
-    def _apply_post_step_substrate_hooks(self) -> None:
+    def _apply_post_step_substrate_hooks(self, step: int = 0) -> None:
         """Apply elastic crystal spring, exact SVD core invariant, and Neocortical EMA shadow update."""
         lrs = self.optimizer.current_lrs()
         lr_m = lrs.get("muon", 0.0)
@@ -924,6 +924,8 @@ class Trainer:
 
             if self._ema_live_params:
                 pull = float(self.cfg.training.ema_elastic_pull)
+                if self.start_step == 0 and self.cfg.optim.warmup_steps > 0 and step < self.cfg.optim.warmup_steps:
+                    pull *= float(step + 1) / float(self.cfg.optim.warmup_steps)
                 if pull > 0.0:
                     if self._ema_muon_idx and lr_m > 0.0:
                         m_live = [self._ema_live_params[i] for i in self._ema_muon_idx]
@@ -934,7 +936,10 @@ class Trainer:
                         for i in self._ema_adamw_idx:
                             p = self._ema_live_params[i]
                             p.lerp_(self._ema_shadow_fp32[i].to(p.dtype), w_a)
-                beta = float(self.cfg.training.ema_shadow_decay)
+                raw_beta = float(self.cfg.training.ema_shadow_decay)
+                # Standard EMA warmup ramp `(1 + step) / (10 + step)` sheds random Gaussian W_0 on
+                # from-scratch runs while leaving resumed crystal runs (`step >> 10k`) untouched.
+                beta = min(raw_beta, (1.0 + step) / (10.0 + step))
                 live_fp32 = [p.detach().float() for p in self._ema_live_params]
                 torch._foreach_lerp_(self._ema_shadow_fp32, live_fp32, 1.0 - beta)
 
@@ -1045,7 +1050,7 @@ class Trainer:
                 else:
                     self.optimizer.step()
 
-                self._apply_post_step_substrate_hooks()
+                self._apply_post_step_substrate_hooks(step)
 
                 done_step = step + 1
                 last_done_step = done_step

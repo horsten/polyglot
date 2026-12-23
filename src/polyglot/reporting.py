@@ -971,6 +971,8 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         parts.append(
             f"wsd_hybrid(k={o.hybrid_knee_ratio:g}@{o.hybrid_knee_lr_ratio:g},d={o.decay_ratio:g},min={o.min_lr_ratio:g})"
         )
+    elif o.scheduler == "constant":
+        parts.append("constant(no_decay)")
     elif o.scheduler != "wsd" or o.decay_ratio != 0.2 or o.min_lr_ratio != 0.1:
         parts.append(f"{o.scheduler}(d={o.decay_ratio:g},min={o.min_lr_ratio:g})")
     if (
@@ -998,6 +1000,8 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         )
     if o.muon_tikhonov_gate > 0.0:
         parts.append(f"tikh_gate={o.muon_tikhonov_gate:g}")
+    if o.muon_coherence_gamma > 0.0:
+        parts.append(f"coh_gamma={o.muon_coherence_gamma:g}(min={o.muon_coherence_min_mult:g})")
     if o.crystal_anchor_wd > 0.0:
         parts.append(f"crystal_wd={o.crystal_anchor_wd:g}")
     if o.svd_lock_rank_ratio > 0.0:

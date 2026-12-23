@@ -700,6 +700,8 @@ class Muon(torch.optim.Optimizer):
         fp64_stages: int | None = None,
         fp64_square_only: bool = True,
         tikhonov_gate: float = 0.0,
+        coherence_gamma: float = 0.0,
+        coherence_min_mult: float = 0.08,
         compile_ns: bool = True,
     ) -> None:
         if lr < 0.0:
@@ -722,6 +724,8 @@ class Muon(torch.optim.Optimizer):
             fp64_stages=fp64_stages,
             fp64_square_only=fp64_square_only,
             tikhonov_gate=tikhonov_gate,
+            coherence_gamma=coherence_gamma,
+            coherence_min_mult=coherence_min_mult,
             compile_ns=compile_ns,
         )
         super().__init__(params, defaults)
@@ -762,6 +766,8 @@ class Muon(torch.optim.Optimizer):
                 fp64_stages: int | None = group.get("fp64_stages", None)
                 fp64_square_only: bool = bool(group.get("fp64_square_only", True))
                 tikhonov_gate: float = float(group.get("tikhonov_gate", 0.0))
+                coherence_gamma: float = float(group.get("coherence_gamma", 0.0))
+                coherence_min_mult: float = float(group.get("coherence_min_mult", 0.08))
                 compile_ns: bool = group.get("compile_ns", True)
                 ortho_dtype = torch.float64 if use_fp64 else torch.bfloat16
                 sec_dtype = torch.float64 if use_fp64 else torch.float32
@@ -776,6 +782,8 @@ class Muon(torch.optim.Optimizer):
                         list[torch.Tensor],
                         list[torch.Tensor],
                         list[bool],
+                        list[torch.Tensor],
+                        list[int],
                     ],
                 ] = {}
 
@@ -788,6 +796,11 @@ class Muon(torch.optim.Optimizer):
                         state["momentum_buffer"] = torch.zeros_like(p, dtype=buf_dtype)
                     elif state["momentum_buffer"].dtype != buf_dtype:
                         state["momentum_buffer"] = state["momentum_buffer"].to(dtype=buf_dtype)
+
+                    if coherence_gamma > 0.0:
+                        if "grad_sq_ema" not in state:
+                            state["grad_sq_ema"] = torch.zeros((), device=p.device, dtype=torch.float32)
+                        state["coherence_steps"] = int(state.get("coherence_steps", 0)) + 1
 
                     is_new_sec = False
                     if use_normuon:
@@ -806,14 +819,17 @@ class Muon(torch.optim.Optimizer):
 
                     key = (p.shape, p.dtype, p.device)
                     if key not in buckets:
-                        buckets[key] = ([], [], [], [], [])
-                    p_list, g_list, b_list, s_list, new_list = buckets[key]
+                        buckets[key] = ([], [], [], [], [], [], [])
+                    p_list, g_list, b_list, s_list, new_list, v_list, cstep_list = buckets[key]
                     p_list.append(p)
                     g_list.append(p.grad)
                     b_list.append(state["momentum_buffer"])
                     if use_normuon:
                         s_list.append(state["second_momentum_buffer"])
                         new_list.append(is_new_sec)
+                    if coherence_gamma > 0.0:
+                        v_list.append(state["grad_sq_ema"])
+                        cstep_list.append(int(state["coherence_steps"]))
 
                 for (shape, dtype, _device), (
                     ps,
@@ -821,6 +837,8 @@ class Muon(torch.optim.Optimizer):
                     bufs,
                     sec_bufs,
                     sec_is_new,
+                    v_bufs,
+                    cstep_list,
                 ) in buckets.items():
                     # 1. Fused multi-tensor momentum accumulation: B_t = mu * B_{t-1} + G_t
                     buf_dtype = torch.float64 if use_fp64 else dtype
@@ -866,24 +884,61 @@ class Muon(torch.optim.Optimizer):
                         final_scale = step_size * (v_norm / v_norm_new.clamp_min(clamp_floor))
                         ortho_3d = ortho_3d * final_scale.to(ortho_3d.dtype)
 
-                    # 4. Decoupled (or Cautious) weight decay & orthogonalized step
+                    # 4. Endogenous Brownian-Floor Coherence Cooling (`v_t = mu^2 v_{t-1} + ||G_t||_F^2`)
+                    alpha_coh: torch.Tensor | None = None
+                    if coherence_gamma > 0.0 and v_bufs:
+                        g_sq = torch.stack([g.float().pow(2).sum() for g in gs_acc], dim=0)
+                        b_sq = torch.stack([b.float().pow(2).sum() for b in bufs], dim=0)
+                        v_stack = torch.stack(v_bufs, dim=0)
+                        v_stack.mul_(momentum * momentum).add_(g_sq)
+                        _foreach_copy_(v_bufs, list(v_stack.unbind(dim=0)))
+                        snr = (b_sq / (v_stack + 1e-30) - 1.0).clamp_min(0.0)
+                        raw_coh = (snr / (coherence_gamma + snr)).clamp(
+                            min=coherence_min_mult, max=1.0
+                        )
+                        min_cstep = min(cstep_list) if cstep_list else 25
+                        if min_cstep < 25:
+                            boot_floor = torch.tensor(
+                                [max(0.0, 1.0 - s / 25.0) for s in cstep_list],
+                                device=raw_coh.device,
+                                dtype=raw_coh.dtype,
+                            )
+                            raw_coh = torch.maximum(raw_coh, boot_floor)
+                        alpha_coh = raw_coh.view(-1, 1, 1)
+                        ortho_3d = ortho_3d * alpha_coh.to(ortho_3d.dtype)
+
+                    # 5. Decoupled (or Cautious / Coherence-Coupled) weight decay & orthogonalized step
                     effective_lr = lr * compute_muon_lr_scale(shape, lr_scale_mode)
                     if use_fp64 and dtype != torch.float64:
                         p_stack = torch.stack(ps, dim=0).to(torch.float64)
                         g_cast = ortho_3d.to(torch.float64)
+                        wd_factor = (
+                            (lr * wd) * alpha_coh.to(torch.float64)
+                            if alpha_coh is not None
+                            else (lr * wd)
+                        )
                         if use_cautious and wd != 0.0:
                             mask = (g_cast * p_stack) >= 0
-                            p_stack.sub_(effective_lr * g_cast + (lr * wd) * p_stack * mask)
+                            p_stack.sub_(effective_lr * g_cast + wd_factor * p_stack * mask)
                         else:
                             if wd != 0.0:
-                                p_stack.mul_(1.0 - lr * wd)
+                                p_stack.mul_(1.0 - wd_factor)
                             p_stack.add_(g_cast, alpha=-effective_lr)
                         _foreach_copy_(ps, list(p_stack.to(dtype).unbind(dim=0)))
-                    elif use_cautious and wd != 0.0:
+                    elif (use_cautious or alpha_coh is not None) and wd != 0.0:
                         p_stack = torch.stack(ps, dim=0)
                         g_cast = ortho_3d.to(dtype)
-                        mask = (g_cast * p_stack) >= 0
-                        p_stack.sub_(effective_lr * g_cast + (lr * wd) * p_stack * mask)
+                        wd_factor = (
+                            (lr * wd) * alpha_coh.to(p_stack.dtype)
+                            if alpha_coh is not None
+                            else (lr * wd)
+                        )
+                        if use_cautious:
+                            mask = (g_cast * p_stack) >= 0
+                            p_stack.sub_(effective_lr * g_cast + wd_factor * p_stack * mask)
+                        else:
+                            p_stack.mul_(1.0 - wd_factor)
+                            p_stack.add_(g_cast, alpha=-effective_lr)
                         _foreach_copy_(ps, list(p_stack.unbind(dim=0)))
                     else:
                         if wd != 0.0:
@@ -1021,6 +1076,8 @@ class HybridMuonAdamW:
                     fp64_stages=cfg.muon_fp64_stages,
                     fp64_square_only=cfg.muon_fp64_square_only,
                     tikhonov_gate=cfg.muon_tikhonov_gate,
+                    coherence_gamma=cfg.muon_coherence_gamma,
+                    coherence_min_mult=cfg.muon_coherence_min_mult,
                     compile_ns=compile_muon,
                 )
             for group in self.muon_opt.param_groups:

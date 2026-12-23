@@ -188,6 +188,8 @@ class OptimConfig:
     # - `svd_lock_rank_ratio`: Fraction `r in [0, 1)` of top singular modes `(U_k, V_k)` locked to
     #   exact crystal core `U_k^T W(t) V_k == Sigma_k` (`0` gauge drift, orthogonal tail plasticity).
     muon_tikhonov_gate: float = 0.0
+    muon_coherence_gamma: float = 0.0
+    muon_coherence_min_mult: float = 0.08
     crystal_anchor_wd: float = 0.0
     precharge_zero_lr_steps: int = 0
     reset_momentum_on_resume: bool = False
@@ -299,6 +301,14 @@ class OptimConfig:
         if self.muon_tikhonov_gate < 0.0:
             raise ValueError(
                 f"muon_tikhonov_gate must be >= 0, got {self.muon_tikhonov_gate}"
+            )
+        if self.muon_coherence_gamma < 0.0:
+            raise ValueError(
+                f"muon_coherence_gamma must be >= 0, got {self.muon_coherence_gamma}"
+            )
+        if not (0.0 <= self.muon_coherence_min_mult <= 1.0):
+            raise ValueError(
+                f"muon_coherence_min_mult must be in [0, 1], got {self.muon_coherence_min_mult}"
             )
         if self.crystal_anchor_wd < 0.0:
             raise ValueError(
