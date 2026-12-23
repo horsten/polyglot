@@ -963,3 +963,18 @@ def test_non_melting_revival_mechanisms_r1_to_r4_end_to_end(tmp_path: Path) -> N
     t_carnot2 = Trainer(carnot_cfg2, resume_from=carnot_dir / "latest.pt")
     assert t_carnot2._carnot_state_c == pytest.approx(t_carnot._carnot_state_c, rel=1e-4)
     t_carnot2.train()
+
+    # 6. Verify Run Card feature tags & optimizer descriptions distinguish non-standard flags (e.g. ls=0 vs ls=0.0385)
+    from polyglot.reporting import _describe_optimizer, _extract_run_feature_tags
+
+    repo_root = Path(__file__).resolve().parents[1]
+    cfg_ls0 = load_config(repo_root / "configs" / "evergreen_carnot_ls0_v3.yaml")
+    cfg_c3 = load_config(repo_root / "configs" / "evergreen_carnot_v3.yaml")
+    assert "ls=0" in _describe_optimizer(cfg_ls0)
+    assert "ls=0.0385" in _describe_optimizer(cfg_c3)
+    tags_ls0 = {t["label"] for t in _extract_run_feature_tags(cfg_ls0)}
+    tags_c3 = {t["label"] for t in _extract_run_feature_tags(cfg_c3)}
+    assert "LS = 0 (unsmoothed)" in tags_ls0
+    assert "LS = 0.0385" in tags_c3
+    assert any(lbl.startswith("Carnot [") for lbl in tags_ls0)
+    assert any(lbl.startswith("Homeo W≤") for lbl in tags_c3)

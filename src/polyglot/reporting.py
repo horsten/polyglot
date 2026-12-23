@@ -140,6 +140,7 @@ class RunSummary:
     max_epochs: float | None = None
     default_visible: bool = True
     group: str = "other"  # "flagship", "multi_epoch", "sweep_60k", "baseline", or "other"
+    feature_tags: list[dict[str, str]] = field(default_factory=list)
     evals: dict[int, EvalRecord] = field(default_factory=dict)
     saved_checkpoints: list[SavedCheckpointResult] = field(default_factory=list)
     data_audit: RunDataAudit = field(default_factory=RunDataAudit)
@@ -948,6 +949,8 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         else f"{o.muon_ortho}({o.muon_ns_steps}{fp64_tag})"
     )
     parts = [ortho, f"lr={o.muon_lr:g}"]
+    if abs(o.muon_momentum - 0.95) > 1e-6:
+        parts.append(f"μ={o.muon_momentum:g}")
     if o.muon_weight_decay != 0.01 or o.muon_wd_schedule != "constant":
         wd_tag = f"wd={o.muon_weight_decay:g}"
         if o.muon_wd_schedule == "coupled_lr":
@@ -1027,7 +1030,239 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         parts.append(
             f"carnot({t.carnot_gap_min:g}..{t.carnot_gap_max:g},knee={t.carnot_muon_knee_mult:g})"
         )
+    if abs(t.label_smoothing - 0.1) > 1e-6:
+        parts.append(f"ls={t.label_smoothing:g}")
+    m = cfg.model
+    if abs(m.dropout - 0.1) > 1e-6:
+        parts.append(f"drop={m.dropout:g}")
+    if m.d_model != 512 or m.n_encoder_layers != 6 or m.n_decoder_layers != 6:
+        parts.append(f"arch={m.n_encoder_layers}+{m.n_decoder_layers}x{m.d_model}")
+    if m.ffn_type != "swiglu":
+        parts.append(f"ffn={m.ffn_type}")
+    if not cfg.data.extra_datasets and cfg.data.dataset_name == "Helsinki-NLP/opus-100":
+        parts.append("opus100")
     return ", ".join(parts)
+
+
+def _extract_run_feature_tags(
+    cfg: PolyglotConfig | None,
+    *,
+    first_eval_step: int | None = None,
+) -> list[dict[str, str]]:
+    """Extract concise semantic feature badges for non-standard flags active in `cfg`.
+
+    Baseline reference is the standard 60M augmented SwiGLU Transformer (`polar_express(8)`,
+    `normuon`, `mu=0.95`, `ls=0.10`, `dropout=0.10`, `32k` tok/batch) so ordinary baseline runs
+    stay uncluttered while experimental levers, objectives, and continuations stand out at a glance.
+    """
+    if cfg is None:
+        return []
+    tags: list[dict[str, str]] = []
+    o = cfg.optim
+    t = cfg.training
+    m = cfg.model
+    d = cfg.data
+
+    def _add(label: str, tone: str, tip: str) -> None:
+        tags.append({"label": label, "tone": tone, "tip": tip})
+
+    # 1. Continuation / branching / cooldown / reheat provenance
+    branch_step: int | None = None
+    if o.cooldown_start_step is not None and o.cooldown_start_mult is not None:
+        _add(
+            f"Cooldown @{o.cooldown_start_step // 1000}k (m0={o.cooldown_start_mult:g})",
+            "warn",
+            f"Linear cooldown probe starting at step {o.cooldown_start_step:,} from multiplier {o.cooldown_start_mult:g}",
+        )
+        branch_step = o.cooldown_start_step
+    elif o.reheat_start_step is not None and o.reheat_start_step > 0:
+        _add(
+            f"Reheat @{o.reheat_start_step // 1000}k",
+            "warn",
+            f"Resumed/reheated at step {o.reheat_start_step:,} (Muon warmup={o.muon_reheat_warmup_steps}, AdamW warmup={o.adamw_reheat_warmup_steps})",
+        )
+        branch_step = o.reheat_start_step
+    if first_eval_step is not None and first_eval_step >= 5_000 and branch_step is None:
+        est_origin = max(0, first_eval_step - max(1, t.eval_every))
+        _add(
+            f"Branched @{est_origin // 1000}k",
+            "warn",
+            f"Branched from parent checkpoint around step {est_origin:,} (first eval at {first_eval_step:,})",
+        )
+
+    # 2. Closed-loop / horizon-free / decoupled scheduling features
+    if t.carnot_control:
+        _add(
+            f"Carnot [{t.carnot_gap_min:g}..{t.carnot_gap_max:g}, k={t.carnot_muon_knee_mult:g}]",
+            "good",
+            "Real-time closed-loop Carnot thermal-gap (val_live - val_shadow) controller",
+        )
+    elif o.scheduler == "constant":
+        _add(
+            "Constant LR (no decay)",
+            "good",
+            "Horizon-free constant learning rate after warmup (zero max_steps schedule dependence)",
+        )
+    elif o.scheduler == "inv_sqrt":
+        m_sfx = f", min={o.min_lr_ratio:g}" if o.min_lr_ratio > 0 else ""
+        _add(
+            f"inv_sqrt (τ={o.inv_sqrt_tau:g}{m_sfx})",
+            "good",
+            "Horizon-free inverse-square-root anytime cooling (zero max_steps dependence)",
+        )
+    elif o.scheduler == "wsd_hybrid":
+        _add(
+            f"Hybrid Quad→Lin ({o.hybrid_knee_ratio:g}@{o.hybrid_knee_lr_ratio:g})",
+            "info",
+            "C1 two-regime quadratic-to-linear hybrid Decay-to-Zero schedule",
+        )
+    elif o.scheduler == "wsd_quad":
+        _add("Quadratic D2Z", "info", "Quadratic (1 - p)^2 Decay-to-Zero schedule")
+    elif o.scheduler == "wsd_power":
+        _add(f"Power D2Z (p={o.wsd_power:g})", "info", f"Power-law (1 - p)^{o.wsd_power:g} schedule")
+
+    if (
+        o.adamw_scheduler is not None
+        or o.adamw_wsd_power is not None
+        or o.adamw_decay_ratio is not None
+        or o.adamw_min_lr_ratio is not None
+    ):
+        am = o.adamw_scheduler or o.scheduler
+        _add(
+            f"Decoupled AdamW ({am})",
+            "warn",
+            f"AdamW follows a separate schedule ({am}) from Muon ({o.scheduler})",
+        )
+
+    # 3. Objective, label smoothing & curriculum features
+    if abs(t.label_smoothing) <= 1e-9:
+        _add(
+            "LS = 0 (unsmoothed)",
+            "warn",
+            "Zero label smoothing: pure maximum-likelihood cross-entropy (standard baseline is 0.10)",
+        )
+    elif abs(t.label_smoothing - 0.1) > 1e-6:
+        _add(
+            f"LS = {t.label_smoothing:g}",
+            "info",
+            f"Non-standard label smoothing {t.label_smoothing:g} (proper-scoring temperature centering; baseline is 0.10)",
+        )
+    if t.zpd_surprise_curriculum:
+        _add(
+            "ZPD Curriculum",
+            "good",
+            "Zone-of-Proximal-Development token surprise reweighting [0.35, 3.8] nats",
+        )
+    if t.self_distill_kl_weight > 0.0:
+        _add(
+            f"Self-KL {t.self_distill_kl_weight:g}",
+            "violet",
+            f"Frozen crystal teacher KL memory blend (weight={t.self_distill_kl_weight:g})",
+        )
+
+    # 4. Shadow crystal, homeostatic & weight-space programming features
+    if t.ema_shadow_decay > 0.0:
+        _add(
+            f"EMA {t.ema_shadow_decay:g} (pull={t.ema_elastic_pull:g})",
+            "violet",
+            "FP32 Neocortical EMA Shadow Crystal with Moving-Belay elastic restoring pull",
+        )
+    if t.homeostatic_muon_norm > 0.0 or t.homeostatic_adamw_norm > 0.0:
+        _add(
+            f"Homeo W≤{t.homeostatic_muon_norm:g} E≤{t.homeostatic_adamw_norm:g}",
+            "info",
+            "Homeostatic Sphere-Cap WD: zero origin decay inside target Frobenius sphere, smooth elastic wall outside",
+        )
+    elif o.muon_wd_schedule == "coupled_lr":
+        iso_lbl = f"iso≥{o.muon_wd_min_ratio:g}" if o.muon_wd_min_ratio > 0 else "iso-radius"
+        _add(
+            f"Coupled WD ({iso_lbl})",
+            "info",
+            "Muon weight decay scales with LR multiplier to control late container compression",
+        )
+    elif o.muon_weight_decay == 0.0 and o.adamw_weight_decay == 0.0:
+        _add("Zero Origin WD", "muted", "Origin weight decay disabled on both Muon and AdamW")
+
+    if o.muon_cautious_wd:
+        _add("Cautious WD", "info", "Sign-aligned cautious weight decay on Muon")
+    if o.muon_tikhonov_gate > 0.0:
+        _add(
+            f"Tikhonov {o.muon_tikhonov_gate:g}",
+            "info",
+            "Marchenko-Pastur singular-value noise gate inside Polar Express",
+        )
+    if o.muon_coherence_gamma > 0.0:
+        _add(
+            f"Coherence γ={o.muon_coherence_gamma:g}",
+            "info",
+            f"Per-matrix Brownian-floor gradient coherence gate (floor={o.muon_coherence_min_mult:g})",
+        )
+    if t.secant_extrapolation != 0.0 and t.secant_prev_checkpoint:
+        _add(
+            f"Valley-Secant {t.secant_extrapolation:+g}",
+            "good",
+            "Weight-space valley-secant extrapolation W_0 + γ(W_0 - W_prev) on startup",
+        )
+    if o.crystal_anchor_wd > 0.0:
+        _add(
+            f"Crystal Spring {o.crystal_anchor_wd:g}",
+            "info",
+            "Positional elastic restoring spring toward resumed parent crystal W_0",
+        )
+    if o.svd_lock_rank_ratio > 0.0:
+        _add(
+            f"SVD-Lock {o.svd_lock_rank_ratio * 100:g}%",
+            "violet",
+            f"In-situ top {o.svd_lock_rank_ratio * 100:g}% singular subspace locked to exact parent crystal core",
+        )
+    if o.precharge_zero_lr_steps > 0 or o.reset_momentum_on_resume:
+        p_bits = []
+        if o.precharge_zero_lr_steps > 0:
+            p_bits.append(f"Precharge {o.precharge_zero_lr_steps}")
+        if o.reset_momentum_on_resume:
+            p_bits.append("Reset Mom")
+        _add(" + ".join(p_bits), "muted", "Zero-LR momentum buffer precharging / reset upon resume")
+
+    # 5. Precision, orthogonalizer, momentum & corpus/architecture non-defaults
+    if getattr(o, "muon_fp64", False):
+        k_st = getattr(o, "muon_fp64_stages", None)
+        sq = "sq" if getattr(o, "muon_fp64_square_only", True) else ""
+        fp_lbl = "FP64 Muon" if k_st is None else f"FP64@{k_st}{sq}+FP32"
+        _add(fp_lbl, "violet", "High-precision IEEE-754 float64 Polar Express orthogonalization")
+    if o.muon_backend == "torch":
+        _add("torch.optim.Muon", "muted", "PyTorch native Muon backend")
+    elif o.muon_ortho == "newton_schulz":
+        _add(f"Newton-Schulz({o.muon_ns_steps})", "muted", "Classic quintic Newton-Schulz orthogonalizer")
+    elif o.muon_ns_steps != 8:
+        _add(
+            f"Polar Express({o.muon_ns_steps})",
+            "info",
+            f"Non-default {o.muon_ns_steps}-stage Polar Express schedule (standard is 8)",
+        )
+    if not o.muon_normuon:
+        _add("No NorMuon", "muted", "Neuron-wise second-moment normalization (NorMuon) disabled")
+    if abs(o.muon_momentum - 0.95) > 1e-6:
+        _add(f"Muon μ={o.muon_momentum:g}", "muted", f"Non-default Muon momentum {o.muon_momentum:g} (standard is 0.95)")
+
+    if not d.extra_datasets and d.dataset_name == "Helsinki-NLP/opus-100":
+        _add("OPUS-100 Only (890k)", "warn", "Baseline OPUS-100 corpus without the 5 extra multi-domain datasets (11.1M pairs)")
+    if d.direction != "both":
+        _add(f"Dir: {d.direction}", "warn", f"Single translation direction ({d.direction})")
+    if abs(m.dropout - 0.1) > 1e-6:
+        _add(f"Dropout {m.dropout:g}", "info", f"Non-standard dropout {m.dropout:g} (default is 0.10)")
+    if m.d_model != 512 or m.n_encoder_layers != 6 or m.n_decoder_layers != 6:
+        _add(
+            f"Arch {m.n_encoder_layers}+{m.n_decoder_layers}×{m.d_model}",
+            "violet",
+            f"Non-default Transformer dimensions (enc={m.n_encoder_layers}, dec={m.n_decoder_layers}, d_model={m.d_model}, d_ff={m.d_ff})",
+        )
+    if m.ffn_type != "swiglu":
+        _add(f"FFN: {m.ffn_type}", "violet", f"Non-default FFN activation ({m.ffn_type})")
+    eff_toks = t.max_tokens_per_batch * max(1, t.grad_accum_steps)
+    if eff_toks != 32_768:
+        _add(f"Batch {eff_toks // 1024}k tok", "muted", f"Non-default effective token budget ({eff_toks:,} tokens/step)")
+
+    return tags
 
 
 def _estimate_steps_per_epoch(cfg: PolyglotConfig | None) -> float | None:
@@ -1296,6 +1531,7 @@ def _parse_single_run_logs(
                 best_mean_bleu_step = step
 
     mean_tps = (sum(tok_rates) / len(tok_rates)) if tok_rates else 0.0
+    first_ev_step = min(evals_by_step.keys()) if evals_by_step else None
     summary = RunSummary(
         name=run_dir.name,
         run_dir=run_dir,
@@ -1316,6 +1552,7 @@ def _parse_single_run_logs(
         max_epochs=max_epochs,
         default_visible=(run_dir.name not in _SUPERSEDED_RUN_NAMES),
         group=_classify_run_group(run_dir.name, max_steps),
+        feature_tags=_extract_run_feature_tags(cfg, first_eval_step=first_ev_step),
         evals=dict(sorted(evals_by_step.items())),
         data_audit=audit,
     )
@@ -2277,6 +2514,7 @@ def _bundle_to_json_dict(bundle: ComparisonBundle) -> dict[str, Any]:
                 "name": r.name,
                 "runDir": str(r.run_dir),
                 "optimizerDesc": r.optimizer_desc,
+                "featureTags": r.feature_tags,
                 "maxSteps": r.max_steps,
                 "latestStep": r.latest_step,
                 "stepsPerEpoch": r.steps_per_epoch,
@@ -2362,6 +2600,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --warn-fg: #fbbf24;
       --info-bg: rgba(56, 189, 248, 0.16);
       --info-fg: #7dd3fc;
+      --violet-bg: rgba(168, 85, 247, 0.16);
+      --violet-fg: #d8b4fe;
       --code-bg: #0f1522;
     }
     html.light {
@@ -2399,6 +2639,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       --warn-fg: #b45309;
       --info-bg: rgba(2, 132, 199, 0.12);
       --info-fg: #0369a1;
+      --violet-bg: rgba(124, 58, 237, 0.12);
+      --violet-fg: #6d28d9;
       --code-bg: #f1f5f9;
     }
     * { box-sizing: border-box; }
@@ -2511,6 +2753,28 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
     .stat-label { color: var(--muted); font-size: 11px; display: block; }
     .stat-val { font-weight: 650; font-variant-numeric: tabular-nums; }
+    .feat-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 6px;
+    }
+    .feat-pill {
+      display: inline-flex;
+      align-items: center;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.3;
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      cursor: help;
+    }
+    .feat-pill.good { background: var(--good-bg); color: var(--good-fg); border-color: rgba(52, 211, 153, 0.25); }
+    .feat-pill.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: rgba(251, 191, 36, 0.28); }
+    .feat-pill.info { background: var(--info-bg); color: var(--info-fg); border-color: rgba(125, 211, 252, 0.22); }
+    .feat-pill.violet { background: var(--violet-bg); color: var(--violet-fg); border-color: rgba(216, 180, 254, 0.25); }
+    .feat-pill.muted { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
     .charts-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
@@ -3845,6 +4109,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         const hideBtn = activeRuns.length > 1
           ? `<button type="button" class="card-hide-btn" data-hide-run="${esc(r.name)}" title="Hide ${esc(r.name)}">Hide</button>`
           : "";
+        const featTagsHtml = (Array.isArray(r.featureTags) && r.featureTags.length > 0)
+          ? `<div class="feat-tags">${r.featureTags.map(ft => {
+              const tone = ["good", "warn", "info", "violet", "muted"].includes(ft.tone) ? ft.tone : "muted";
+              return `<span class="feat-pill ${tone}" title="${esc(ft.tip || ft.label)}">${esc(ft.label)}</span>`;
+            }).join("")}</div>`
+          : "";
         return `
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -3856,7 +4126,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                 ${hideBtn}
               </div>
             </div>
-            <div class="mono sub" style="margin-top:4px;">${esc(r.optimizerDesc)}</div>
+            ${featTagsHtml}
+            <div class="mono sub" style="margin-top:5px;">${esc(r.optimizerDesc)}</div>
             ${epLine}
             <div class="progress-track">
               <div class="progress-bar" style="width:${pct}%;background:${color};"></div>
