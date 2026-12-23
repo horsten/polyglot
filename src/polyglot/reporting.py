@@ -131,6 +131,10 @@ class RunSummary:
     best_val_loss: float | None
     best_da_en_bleu: float | None
     best_en_da_bleu: float | None
+    best_da_en_bleu_step: int | None = None
+    best_en_da_bleu_step: int | None = None
+    best_mean_bleu: float | None = None
+    best_mean_bleu_step: int | None = None
     steps_per_epoch: float | None = None
     latest_epoch: float | None = None
     max_epochs: float | None = None
@@ -839,6 +843,45 @@ def compute_axis_scores(
     return scores, credits, milestones
 
 
+def score_online_eval_mastery(eval_metrics: dict[str, Any]) -> tuple[float, int, int]:
+    """Return `(composite_mastery_pct, passing_good_probes, evaluated_probes)` for a `Trainer` eval dict."""
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    translations: dict[str, str] = {}
+
+    def _collect(direction: str, src: str, hyp: str) -> None:
+        if not src or src in _SUPERSEDED_PROMPT_SRCS:
+            return
+        pair = (direction, src)
+        if pair not in seen:
+            seen.add(pair)
+            pairs.append(pair)
+        translations[f"{direction}::{src}"] = hyp
+
+    for sample_key, direction in (("sample_da_en", "da->en"), ("sample_en_da", "en->da")):
+        s_obj = eval_metrics.get(sample_key)
+        if isinstance(s_obj, dict) and s_obj.get("src") and "hyp" in s_obj:
+            _collect(direction, str(s_obj["src"]), str(s_obj["hyp"]))
+
+    for c_obj in eval_metrics.get("canaries", []):
+        if (
+            isinstance(c_obj, dict)
+            and c_obj.get("dir") in ("da->en", "en->da")
+            and c_obj.get("src")
+            and "hyp" in c_obj
+        ):
+            _collect(str(c_obj["dir"]), str(c_obj["src"]), str(c_obj["hyp"]))
+
+    if not pairs:
+        return 0.0, 0, 0
+    prompts = [_classify_prompt(d, s, idx) for idx, (d, s) in enumerate(pairs)]
+    scores, _credits, milestones = compute_axis_scores(prompts, translations)
+    good_probes = sum(
+        1 for p in prompts if any(b.get("kind") == "good" for b in milestones.get(p.key, []))
+    )
+    return float(scores.get("composite", 0.0)), good_probes, int(scores.get("evaluated", 0))
+
+
 _SUPERSEDED_RUN_NAMES: frozenset[str] = frozenset(
     {
         "polar_express_60m",
@@ -1215,15 +1258,26 @@ def _parse_single_run_logs(
     best_val_loss: float | None = None
     best_da_en_bleu: float | None = None
     best_en_da_bleu: float | None = None
+    best_da_en_bleu_step: int | None = None
+    best_en_da_bleu_step: int | None = None
+    best_mean_bleu: float | None = None
+    best_mean_bleu_step: int | None = None
 
     for step, rec in sorted(evals_by_step.items()):
-        if best_val_loss is None or rec.val_loss < best_val_loss:
+        if rec.val_loss > 0.0 and (best_val_loss is None or rec.val_loss < best_val_loss):
             best_val_loss = rec.val_loss
             best_step = step
-        if rec.da_en_bleu is not None:
-            best_da_en_bleu = max(best_da_en_bleu or 0.0, rec.da_en_bleu)
-        if rec.en_da_bleu is not None:
-            best_en_da_bleu = max(best_en_da_bleu or 0.0, rec.en_da_bleu)
+        if rec.da_en_bleu is not None and (best_da_en_bleu is None or rec.da_en_bleu > best_da_en_bleu):
+            best_da_en_bleu = rec.da_en_bleu
+            best_da_en_bleu_step = step
+        if rec.en_da_bleu is not None and (best_en_da_bleu is None or rec.en_da_bleu > best_en_da_bleu):
+            best_en_da_bleu = rec.en_da_bleu
+            best_en_da_bleu_step = step
+        if rec.da_en_bleu is not None and rec.en_da_bleu is not None:
+            m_bleu = round(0.5 * (rec.da_en_bleu + rec.en_da_bleu), 3)
+            if best_mean_bleu is None or m_bleu > best_mean_bleu:
+                best_mean_bleu = m_bleu
+                best_mean_bleu_step = step
 
     mean_tps = (sum(tok_rates) / len(tok_rates)) if tok_rates else 0.0
     summary = RunSummary(
@@ -1237,6 +1291,10 @@ def _parse_single_run_logs(
         best_val_loss=best_val_loss,
         best_da_en_bleu=best_da_en_bleu,
         best_en_da_bleu=best_en_da_bleu,
+        best_da_en_bleu_step=best_da_en_bleu_step,
+        best_en_da_bleu_step=best_en_da_bleu_step,
+        best_mean_bleu=best_mean_bleu,
+        best_mean_bleu_step=best_mean_bleu_step,
         steps_per_epoch=round(steps_per_epoch, 1) if steps_per_epoch else None,
         latest_epoch=latest_epoch,
         max_epochs=max_epochs,
@@ -1394,7 +1452,11 @@ def _evaluate_saved_checkpoints_for_run(
         step_ckpts, _, _ = _discover_step_checkpoints_for_run(run, archive_dir)
 
     named_ckpts = (
-        [p for name in ("best.pt", "latest.pt") if (p := run.run_dir / name).exists()]
+        [
+            p
+            for name in ("best.pt", "best_mastery.pt", "best_bleu.pt", "latest.pt")
+            if (p := run.run_dir / name).exists()
+        ]
         if eval_saved
         else []
     )
@@ -1480,9 +1542,10 @@ def _evaluate_saved_checkpoints_for_run(
         more = f", +{len(missing) - 4} more" if len(missing) > 4 else ""
         return f"{len(missing)}/{total} missing: {', '.join(ids)}{more}"
 
-    # 1. Evaluate `best.pt` (and `latest.pt` if at a newer step than `best.pt`) on local NVMe first
-    #    so `--backfill` also fills that step from fast local NVMe SSD before touching USB archive `step_*.pt`
-    seen_saved_steps: set[tuple[int, int]] = set()
+    # 1. Evaluate `best.pt`, `best_mastery.pt`, `best_bleu.pt`, and `latest.pt` (deduplicated by inode/step)
+    #    so `--backfill` also fills those steps from fast local NVMe SSD before touching USB archive `step_*.pt`
+    seen_saved_steps: dict[tuple[int, int], str] = {}
+    seen_saved_inodes: dict[tuple[int, int, int], tuple[int, str]] = {}
     for ckpt_path in named_ckpts:
         try:
             st = ckpt_path.stat()
@@ -1490,15 +1553,26 @@ def _evaluate_saved_checkpoints_for_run(
         except OSError:
             continue
 
+        inode_key = (st.st_dev, st.st_ino, beams)
+        if st.st_ino > 0 and inode_key in seen_saved_inodes:
+            dup_step, dup_name = seen_saved_inodes[inode_key]
+            run.data_audit.saved_beam_status.append(f"{ckpt_path.name}@{dup_step:,}: ={dup_name}")
+            continue
+
         cached_entry = beam_cache.get(bcache_key)
-        if ckpt_path.name == "latest.pt":
-            known_latest_step = (
+        if ckpt_path.name != "best.pt":
+            known_step = (
                 int(cached_entry.get("step", 0))
                 if isinstance(cached_entry, dict) and cached_entry.get("step")
-                else (run.latest_step if run.latest_step >= run.max_steps > 0 else 0)
+                else (
+                    run.latest_step
+                    if (ckpt_path.name == "latest.pt" and run.latest_step >= run.max_steps > 0)
+                    else 0
+                )
             )
-            if known_latest_step > 0 and (known_latest_step, beams) in seen_saved_steps:
-                run.data_audit.saved_beam_status.append(f"{ckpt_path.name}@{known_latest_step:,}: =best.pt")
+            if known_step > 0 and (known_step, beams) in seen_saved_steps:
+                dup_name = seen_saved_steps[(known_step, beams)]
+                run.data_audit.saved_beam_status.append(f"{ckpt_path.name}@{known_step:,}: ={dup_name}")
                 continue
 
         cached_trans: dict[str, str] = (
@@ -1574,10 +1648,13 @@ def _evaluate_saved_checkpoints_for_run(
                 )
 
         dedup_key = (step, beams)
-        if ckpt_path.name == "latest.pt" and dedup_key in seen_saved_steps:
-            run.data_audit.saved_beam_status[-1] = f"{ckpt_path.name}@{step:,}: =best.pt"
+        if ckpt_path.name != "best.pt" and dedup_key in seen_saved_steps:
+            dup_name = seen_saved_steps[dedup_key]
+            run.data_audit.saved_beam_status[-1] = f"{ckpt_path.name}@{step:,}: ={dup_name}"
             continue
-        seen_saved_steps.add(dedup_key)
+        seen_saved_steps[dedup_key] = ckpt_path.name
+        if st.st_ino > 0:
+            seen_saved_inodes[inode_key] = (step, ckpt_path.name)
         run.saved_checkpoints.append(
             SavedCheckpointResult(
                 label=ckpt_path.name,
@@ -1858,8 +1935,16 @@ def render_markdown_report(bundle: ComparisonBundle) -> str:
             if r.best_val_loss is not None and r.best_eval_step is not None
             else "—"
         )
-        b_da_en = f"{r.best_da_en_bleu:.2f}" if r.best_da_en_bleu is not None else "—"
-        b_en_da = f"{r.best_en_da_bleu:.2f}" if r.best_en_da_bleu is not None else "—"
+        b_da_en = (
+            f"{r.best_da_en_bleu:.2f} (`@{r.best_da_en_bleu_step // 1000}k`)"
+            if (r.best_da_en_bleu is not None and r.best_da_en_bleu_step)
+            else (f"{r.best_da_en_bleu:.2f}" if r.best_da_en_bleu is not None else "—")
+        )
+        b_en_da = (
+            f"{r.best_en_da_bleu:.2f} (`@{r.best_en_da_bleu_step // 1000}k`)"
+            if (r.best_en_da_bleu is not None and r.best_en_da_bleu_step)
+            else (f"{r.best_en_da_bleu:.2f}" if r.best_en_da_bleu is not None else "—")
+        )
         tps = f"{r.mean_tok_per_sec:,.0f} tok/s" if r.mean_tok_per_sec > 0 else "—"
         lines.append(
             f"| **`{r.name}`** | `{_md_escape(r.optimizer_desc)}` | "
@@ -2064,16 +2149,102 @@ def _bundle_to_json_dict(bundle: ComparisonBundle) -> dict[str, Any]:
                 }
             )
 
+        def _count_good_badges(ms_map: dict[str, list[dict[str, str]]]) -> int:
+            return sum(
+                1
+                for p in bundle.prompts
+                if any(b.get("kind") == "good" for b in ms_map.get(p.key, []))
+            )
+
         best_sc = next((s for s in saved_json if s["label"] == "best.pt"), None)
         if best_sc is None and saved_json:
             best_sc = saved_json[0]
         if best_sc is not None:
             summary_axis_scores = best_sc["axisScores"]
+            nll_best_good_probes = _count_good_badges(best_sc["milestones"])
+            nll_best_tag = f"@{int(best_sc['step']) // 1000}k B{best_sc['beams']}"
+        elif r.best_eval_step is not None and str(r.best_eval_step) in evals_json:
+            ev_best = evals_json[str(r.best_eval_step)]
+            summary_axis_scores = ev_best["axisScores"]
+            nll_best_good_probes = _count_good_badges(ev_best["milestones"])
+            nll_best_tag = f"@{int(r.best_eval_step) // 1000}k"
         elif evals_json:
             latest_key = str(max(int(k) for k in evals_json))
             summary_axis_scores = evals_json[latest_key]["axisScores"]
+            nll_best_good_probes = _count_good_badges(evals_json[latest_key]["milestones"])
+            nll_best_tag = f"@{int(latest_key) // 1000}k"
         else:
             summary_axis_scores = {k: 0.0 for k in ("composite", *CAPABILITY_AXES, "evaluated")}
+            nll_best_good_probes = 0
+            nll_best_tag = ""
+
+        nll_best_ev = r.evals.get(r.best_eval_step) if r.best_eval_step is not None else None
+        nll_da_en_bleu = nll_best_ev.da_en_bleu if nll_best_ev is not None else r.best_da_en_bleu
+        nll_en_da_bleu = nll_best_ev.en_da_bleu if nll_best_ev is not None else r.best_en_da_bleu
+
+        # Scan all evaluated snapshots (online/backfilled greedy steps, saved beam checkpoints,
+        # and any historical cached beam evaluations in `backfill_cache.json`) for true run peaks.
+        candidate_snapshots: list[tuple[int, str, dict[str, float], int]] = []
+        for s_key, ev_obj in evals_json.items():
+            s_num = int(s_key)
+            ax_obj = ev_obj["axisScores"]
+            g_cnt = _count_good_badges(ev_obj["milestones"])
+            candidate_snapshots.append((s_num, f"@{s_num // 1000}k", ax_obj, g_cnt))
+        seen_beam_steps_for_peak: set[tuple[int, int]] = set()
+        for sc_obj in saved_json:
+            s_num = int(sc_obj["step"])
+            b_num = int(sc_obj["beams"])
+            seen_beam_steps_for_peak.add((s_num, b_num))
+            g_cnt = _count_good_badges(sc_obj["milestones"])
+            candidate_snapshots.append((s_num, f"@{s_num // 1000}k B{b_num}", sc_obj["axisScores"], g_cnt))
+
+        raw_bcache = _load_backfill_cache(r.run_dir).get("saved_beams", {})
+        if isinstance(raw_bcache, dict):
+            for bkey, bval in raw_bcache.items():
+                if not isinstance(bval, dict) or not isinstance(bval.get("translations"), dict):
+                    continue
+                s_num = int(bval.get("step", 0))
+                parts_k = str(bkey).split("::")
+                try:
+                    b_num = int(parts_k[-1]) if len(parts_k) >= 4 else 4
+                except ValueError:
+                    b_num = 4
+                if s_num <= 0 or (s_num, b_num) in seen_beam_steps_for_peak:
+                    continue
+                seen_beam_steps_for_peak.add((s_num, b_num))
+                hist_ax, _hist_cred, hist_ms = compute_axis_scores(
+                    bundle.prompts, bval["translations"]
+                )
+                hist_good = _count_good_badges(hist_ms)
+                candidate_snapshots.append((s_num, f"@{s_num // 1000}k B{b_num}", hist_ax, hist_good))
+
+        max_eval_count = max(
+            (int(ax_c.get("evaluated", 0)) for _, _, ax_c, _ in candidate_snapshots),
+            default=0,
+        )
+        min_eval_req = max(1, int(0.8 * max_eval_count))
+        eligible_snapshots = [
+            c for c in candidate_snapshots if int(c[2].get("evaluated", 0)) >= min_eval_req
+        ] or candidate_snapshots
+
+        peak_axis_scores = dict(summary_axis_scores)
+        peak_mastery_step = r.best_eval_step
+        peak_mastery_tag = nll_best_tag
+        peak_good_probes = nll_best_good_probes
+        peak_good_step = r.best_eval_step
+        peak_good_tag = nll_best_tag
+
+        if eligible_snapshots:
+            best_m_snap = max(
+                eligible_snapshots,
+                key=lambda c: (float(c[2].get("composite", 0.0)), c[3], c[0]),
+            )
+            peak_mastery_step, peak_mastery_tag, peak_axis_scores, _ = best_m_snap
+            best_g_snap = max(
+                eligible_snapshots,
+                key=lambda c: (c[3], float(c[2].get("composite", 0.0)), c[0]),
+            )
+            peak_good_step, peak_good_tag, _, peak_good_probes = best_g_snap
 
         is_incomplete = 0 < r.latest_step < r.max_steps
         if is_incomplete:
@@ -2103,7 +2274,21 @@ def _bundle_to_json_dict(bundle: ComparisonBundle) -> dict[str, Any]:
                 "bestValLoss": r.best_val_loss,
                 "bestDaEnBleu": r.best_da_en_bleu,
                 "bestEnDaBleu": r.best_en_da_bleu,
+                "bestDaEnBleuStep": r.best_da_en_bleu_step,
+                "bestEnDaBleuStep": r.best_en_da_bleu_step,
+                "bestMeanBleu": r.best_mean_bleu,
+                "bestMeanBleuStep": r.best_mean_bleu_step,
+                "nllBestDaEnBleu": nll_da_en_bleu,
+                "nllBestEnDaBleu": nll_en_da_bleu,
                 "axisScores": summary_axis_scores,
+                "nllBestGoodProbes": nll_best_good_probes,
+                "nllBestTag": nll_best_tag,
+                "peakAxisScores": peak_axis_scores,
+                "peakMasteryStep": peak_mastery_step,
+                "peakMasteryTag": peak_mastery_tag,
+                "peakGoodProbes": peak_good_probes,
+                "peakGoodStep": peak_good_step,
+                "peakGoodTag": peak_good_tag,
                 "evals": evals_json,
                 "savedCheckpoints": saved_json,
             }
@@ -2714,7 +2899,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           <div>
             <div class="prompt-title">Run Leaderboard <span class="sub" id="leaderboard-subtitle" style="font-weight:400;"></span></div>
           </div>
-          <div class="btn-group">
+          <div class="btn-group" style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+            <div class="btn-group" id="lb-scope-group" title="Show each capability metric's all-step run peak, or lock all columns to the single Best-NLL checkpoint">
+              <span class="sub" style="font-weight:600;margin-right:2px;">Metrics:</span>
+              <button type="button" data-lbscope="peak" class="mini-btn active">Peak per Metric</button>
+              <button type="button" data-lbscope="best_nll" class="mini-btn">@ Best-NLL Ckpt</button>
+            </div>
             <span class="sub">Click ★ to set Δ anchor &middot; Alt+Click any run pill to solo</span>
             <button type="button" id="toggle-cards-btn" class="mini-btn">Show Cards</button>
           </div>
@@ -2957,6 +3147,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       promptId: "all",
       search: "",
       anchorRun: pickDefaultAnchor(),
+      leaderboardScope: "peak",
       sortBy: "nll",
       sortAsc: true,
       showCards: DATA.runs.length <= 6,
@@ -3001,6 +3192,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         if (["all", "diff", "good", "warn"].includes(saved.rowFilter)) state.rowFilter = saved.rowFilter;
         if (["stacked", "table"].includes(saved.savedLayout)) state.savedLayout = saved.savedLayout;
         if (["nll", "bleu", "mastery", "prag", "step", "speed", "name"].includes(saved.sortBy)) state.sortBy = saved.sortBy;
+        if (["peak", "best_nll"].includes(saved.leaderboardScope)) state.leaderboardScope = saved.leaderboardScope;
         if (typeof saved.sortAsc === "boolean") state.sortAsc = saved.sortAsc;
         if (typeof saved.showCards === "boolean") state.showCards = saved.showCards;
         if (typeof saved.showPillsDrawer === "boolean") state.showPillsDrawer = saved.showPillsDrawer;
@@ -3057,6 +3249,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           promptId: state.promptId,
           search: state.search,
           anchorRun: state.anchorRun,
+          leaderboardScope: state.leaderboardScope,
           sortBy: state.sortBy,
           sortAsc: state.sortAsc,
           showCards: state.showCards,
@@ -3427,18 +3620,32 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       document.getElementById("leaderboard-subtitle").textContent =
         anchor ? `(Δ measured vs ★ ${anchor.name}${anchorLoss != null ? " = " + anchorLoss.toFixed(4) : ""})` : "";
 
+      const isPeakScope = state.leaderboardScope !== "best_nll";
       const rowsData = activeRuns.map(r => {
-        const meanBleu = (r.bestDaEnBleu != null && r.bestEnDaBleu != null)
-          ? 0.5 * (r.bestDaEnBleu + r.bestEnDaBleu)
-          : (r.bestDaEnBleu ?? r.bestEnDaBleu ?? -1);
-        const ax = r.axisScores || {};
+        const daBleu = isPeakScope ? r.bestDaEnBleu : (r.nllBestDaEnBleu ?? r.bestDaEnBleu);
+        const enBleu = isPeakScope ? r.bestEnDaBleu : (r.nllBestEnDaBleu ?? r.bestEnDaBleu);
+        const meanBleu = (daBleu != null && enBleu != null)
+          ? 0.5 * (daBleu + enBleu)
+          : (daBleu ?? enBleu ?? -1);
+        const nllAx = r.axisScores || {};
+        const peakAx = r.peakAxisScores || nllAx;
+        const ax = isPeakScope ? peakAx : nllAx;
+        const nllGood = r.nllBestGoodProbes != null ? r.nllBestGoodProbes : runTotalGoodBadges(r);
+        const peakGood = r.peakGoodProbes != null ? r.peakGoodProbes : Math.max(nllGood, runTotalGoodBadges(r));
+        const prag = isPeakScope ? peakGood : nllGood;
         return {
           r,
           nll: r.bestValLoss != null ? r.bestValLoss : 999,
           bleu: meanBleu,
+          daBleu,
+          enBleu,
           mastery: ax.composite != null ? ax.composite : 0,
           ax,
-          prag: runTotalGoodBadges(r),
+          nllAx,
+          peakAx,
+          prag,
+          nllGood,
+          peakGood,
           step: r.latestStep,
           speed: r.meanTokPerSec || 0,
         };
@@ -3458,7 +3665,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
       const arrow = col => state.sortBy === col ? (state.sortAsc ? " ▴" : " ▾") : "";
 
-      const trs = rowsData.map(({ r, prag, mastery, ax }) => {
+      const trs = rowsData.map(({ r, daBleu, enBleu, prag, nllGood, peakGood, mastery, ax, nllAx, peakAx }) => {
         const col = runColor(r);
         const pct = Math.min(100, (100 * r.latestStep / Math.max(1, r.maxSteps))).toFixed(0);
         const epTxt = r.latestEpoch != null ? `${fmtEpoch(r.latestEpoch)} ep` : "—";
@@ -3473,14 +3680,42 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           const cls = d < -0.0005 ? "delta-good" : (d > 0.0005 ? "delta-bad" : "sub");
           deltaHtml = `<span class="mono ${cls}">${d >= 0 ? "+" : ""}${d.toFixed(4)}</span>`;
         }
-        const bleuTxt = (r.bestDaEnBleu != null || r.bestEnDaBleu != null)
-          ? `${r.bestDaEnBleu != null ? r.bestDaEnBleu.toFixed(1) : "—"} / ${r.bestEnDaBleu != null ? r.bestEnDaBleu.toFixed(1) : "—"}`
-          : "—";
+        let bleuHtml = "—";
+        if (daBleu != null || enBleu != null) {
+          const daStr = daBleu != null ? daBleu.toFixed(1) : "—";
+          const enStr = enBleu != null ? enBleu.toFixed(1) : "—";
+          let stepSub = "";
+          if (isPeakScope && (r.bestDaEnBleuStep || r.bestEnDaBleuStep)) {
+            const sDa = r.bestDaEnBleuStep ? `@${Math.round(r.bestDaEnBleuStep / 1000)}k` : "";
+            const sEn = r.bestEnDaBleuStep ? `@${Math.round(r.bestEnDaBleuStep / 1000)}k` : "";
+            const stepPair = (sDa && sEn && sDa === sEn) ? sDa : `${sDa || "—"}/${sEn || "—"}`;
+            const nllDiff = (r.nllBestDaEnBleu != null && r.nllBestEnDaBleu != null &&
+              (Math.abs((r.bestDaEnBleu || 0) - r.nllBestDaEnBleu) >= 0.15 || Math.abs((r.bestEnDaBleu || 0) - r.nllBestEnDaBleu) >= 0.15))
+              ? ` · @NLL ${r.nllBestDaEnBleu.toFixed(1)}/${r.nllBestEnDaBleu.toFixed(1)}`
+              : "";
+            stepSub = `<div class="sub mono" style="font-size:10px;white-space:nowrap;">${esc(stepPair + nllDiff)}</div>`;
+          } else if (!isPeakScope && r.bestDaEnBleu != null && r.bestEnDaBleu != null) {
+            stepSub = `<div class="sub mono" style="font-size:10px;white-space:nowrap;">peak ${r.bestDaEnBleu.toFixed(1)}/${r.bestEnDaBleu.toFixed(1)}</div>`;
+          }
+          bleuHtml = `<strong>${esc(daStr)} / ${esc(enStr)}</strong>${stepSub}`;
+        }
         const tps = r.meanTokPerSec > 0 ? `${Math.round(r.meanTokPerSec / 1000)}k/s` : "—";
         const live = r.isActive ? ` <span class="live-badge">● LIVE</span>` : "";
         const isAnchor = anchor && r.name === anchor.name;
         const axTip = `Semantic: ${(ax.semantic || 0).toFixed(1)}% · Syntactic: ${(ax.syntactic || 0).toFixed(1)}% · Pragmatic: ${(ax.pragmatic || 0).toFixed(1)}% · Lexical: ${(ax.lexical || 0).toFixed(1)}% · Morphology: ${(ax.morphology || 0).toFixed(1)}%`;
         const axSub = `S:${(ax.semantic || 0).toFixed(0)} Y:${(ax.syntactic || 0).toFixed(0)} P:${(ax.pragmatic || 0).toFixed(0)} L:${(ax.lexical || 0).toFixed(0)} M:${(ax.morphology || 0).toFixed(0)}`;
+        const mTag = isPeakScope ? (r.peakMasteryTag || "") : (r.nllBestTag || "");
+        const nllComp = nllAx && nllAx.composite != null ? nllAx.composite : mastery;
+        const peakComp = peakAx && peakAx.composite != null ? peakAx.composite : mastery;
+        const mAlt = (isPeakScope && Math.abs(peakComp - nllComp) >= 0.15)
+          ? ` · @NLL ${nllComp.toFixed(1)}%`
+          : (!isPeakScope && Math.abs(peakComp - nllComp) >= 0.15 ? ` · peak ${peakComp.toFixed(1)}%` : "");
+        const gTag = isPeakScope ? (r.peakGoodTag || "") : (r.nllBestTag || "");
+        const gAlt = (isPeakScope && peakGood !== nllGood)
+          ? `<div class="sub mono" style="font-size:10px;white-space:nowrap;">@NLL: ${nllGood}/${DATA.prompts.length}</div>`
+          : (!isPeakScope && peakGood !== nllGood
+            ? `<div class="sub mono" style="font-size:10px;white-space:nowrap;">peak: ${peakGood}/${DATA.prompts.length} ${esc(r.peakGoodTag || "")}</div>`
+            : "");
 
         return `<tr>
           <td style="white-space:nowrap;">
@@ -3498,12 +3733,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           <td class="mono">${esc(epTxt)}</td>
           <td class="mono">${nllTxt}</td>
           <td>${deltaHtml}</td>
-          <td class="mono">${esc(bleuTxt)}</td>
+          <td class="mono">${bleuHtml}</td>
           <td class="mono" title="${esc(axTip)}">
-            <strong>${mastery.toFixed(1)}%</strong>
-            <div class="sub" style="font-size:10px;white-space:nowrap;">${axSub}</div>
+            <strong>${mastery.toFixed(1)}%</strong>${mTag ? ` <span class="sub mono" style="font-size:10.5px;">${esc(mTag)}</span>` : ""}
+            <div class="sub" style="font-size:10px;white-space:nowrap;">${axSub}${esc(mAlt)}</div>
           </td>
-          <td class="mono"><span class="badge badge-good" style="margin-left:0;">✓ ${prag}/${DATA.prompts.length}</span></td>
+          <td class="mono" style="white-space:nowrap;">
+            <span class="badge badge-good" style="margin-left:0;">✓ ${prag}/${DATA.prompts.length}</span>${gTag ? ` <span class="sub mono" style="font-size:10.5px;">${esc(gTag)}</span>` : ""}
+            ${gAlt}
+          </td>
           <td class="mono sub">${esc(tps)}</td>
           <td style="white-space:nowrap;">
             <button type="button" class="mini-btn" data-solo-run="${esc(r.name)}" title="Solo this run">Solo</button>
@@ -3511,6 +3749,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           </td>
         </tr>`;
       }).join("");
+
+      const bleuColHdr = isPeakScope ? "Peak BLEU (da→en / en→da)" : "BLEU @ Best-NLL (da→en / en→da)";
+      const mastColHdr = isPeakScope ? "Peak 5-Axis Mastery" : "5-Axis Mastery @ NLL";
+      const pragColHdr = isPeakScope ? "Peak Probes ✓" : "Probes ✓ @ NLL";
 
       table.innerHTML = `
         <thead>
@@ -3521,9 +3763,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             <th>Epochs</th>
             <th class="sortable-th" data-sort="nll">Best Val NLL${arrow("nll")}</th>
             <th>Δ vs ★</th>
-            <th class="sortable-th" data-sort="bleu">Peak BLEU (da→en / en→da)${arrow("bleu")}</th>
-            <th class="sortable-th" data-sort="mastery" title="Weighted 5-axis diagnostic benchmark score (Semantic / Syntactic / Pragmatic / Lexical / Morphology)">5-Axis Mastery${arrow("mastery")}</th>
-            <th class="sortable-th" data-sort="prag">Probes ✓${arrow("prag")}</th>
+            <th class="sortable-th" data-sort="bleu">${bleuColHdr}${arrow("bleu")}</th>
+            <th class="sortable-th" data-sort="mastery" title="Weighted 5-axis diagnostic benchmark score (Semantic / Syntactic / Pragmatic / Lexical / Morphology)">${mastColHdr}${arrow("mastery")}</th>
+            <th class="sortable-th" data-sort="prag">${pragColHdr}${arrow("prag")}</th>
             <th class="sortable-th" data-sort="speed">Speed${arrow("speed")}</th>
             <th>Actions</th>
           </tr>
@@ -5115,6 +5357,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       document.querySelectorAll("#module-tabs button[data-mod]").forEach(b => {
         b.classList.toggle("active", b.dataset.mod === state.module);
       });
+      document.querySelectorAll("#lb-scope-group button[data-lbscope]").forEach(b => {
+        b.classList.toggle("active", b.dataset.lbscope === state.leaderboardScope);
+      });
       document.querySelectorAll("#xaxis-group button[data-xaxis]").forEach(b => {
         b.classList.toggle("active", b.dataset.xaxis === state.xAxis);
       });
@@ -5193,6 +5438,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         state.showCards = !state.showCards;
         savePersistedState();
         renderRunCards();
+      });
+
+      document.querySelectorAll("#lb-scope-group button[data-lbscope]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.leaderboardScope = btn.dataset.lbscope;
+          savePersistedState();
+          syncControlButtonsFromState();
+          renderLeaderboard();
+        });
       });
 
       document.querySelectorAll("#module-tabs button[data-mod]").forEach(btn => {

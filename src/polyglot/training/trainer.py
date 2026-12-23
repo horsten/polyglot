@@ -148,7 +148,14 @@ class Trainer:
                     f"or `--overwrite` to wipe and restart '{self.output_dir}' from step 0.)"
                 )
             if existing_files and overwrite:
-                for stale_name in ("latest.pt", "best.pt", "metrics.jsonl", "backfill_cache.json"):
+                for stale_name in (
+                    "latest.pt",
+                    "best.pt",
+                    "best_bleu.pt",
+                    "best_mastery.pt",
+                    "metrics.jsonl",
+                    "backfill_cache.json",
+                ):
                     (self.output_dir / stale_name).unlink(missing_ok=True)
 
         seed_everything(cfg.training.seed)
@@ -173,6 +180,8 @@ class Trainer:
         self.start_step = 0
         self.epoch = 0
         self.best_val_loss = float("inf")
+        self.best_mean_bleu = float("-inf")
+        self.best_mastery_key: tuple[float, int] = (-1.0, -1)
         resume_opt_state: dict[str, Any] | None = None
 
         if resume_from is not None:
@@ -180,12 +189,32 @@ class Trainer:
             self.raw_model.load_state_dict(loaded_model.state_dict(), strict=True)
             self.start_step = int(meta["step"])
             self.epoch = int(meta["epoch"])
-            # Preserve existing run's high-water mark on in-place resume; reset when branching to a fresh folder
+            # Preserve existing run's high-water marks on in-place resume; reset when branching to a fresh folder
             self.best_val_loss = (
                 float(meta["best_val_loss"])
                 if (self.output_dir / "best.pt").exists()
                 else float("inf")
             )
+            if (self.output_dir / "metrics.jsonl").exists():
+                from polyglot.reporting import score_online_eval_mastery
+
+                try:
+                    for raw_ln in (self.output_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines():
+                        if not raw_ln.strip():
+                            continue
+                        row = json.loads(raw_ln)
+                        if row.get("type") != "eval":
+                            continue
+                        if (self.output_dir / "best_bleu.pt").exists():
+                            b_vals = [float(row[k]) for k in ("da_en_bleu", "en_da_bleu") if k in row]
+                            if b_vals:
+                                self.best_mean_bleu = max(self.best_mean_bleu, sum(b_vals) / len(b_vals))
+                        if (self.output_dir / "best_mastery.pt").exists():
+                            m_pct, m_good, m_ev = score_online_eval_mastery(row)
+                            if m_ev > 0:
+                                self.best_mastery_key = max(self.best_mastery_key, (m_pct, m_good))
+                except Exception:
+                    pass
             resume_opt_state = meta.get("optimizer_state_dict")
             del loaded_model
 
@@ -1063,7 +1092,11 @@ class Trainer:
                 is_eval_step = done_step % self.cfg.training.eval_every == 0 or is_last
                 is_save_step = done_step % self.cfg.training.save_every == 0 or is_last
                 is_new_best = False
+                is_new_best_bleu = False
+                is_new_best_mastery = False
                 best_path = self.output_dir / "best.pt"
+                best_bleu_path = self.output_dir / "best_bleu.pt"
+                best_mastery_path = self.output_dir / "best_mastery.pt"
                 latest_path = self.output_dir / "latest.pt"
 
                 if is_eval_step or is_save_step:
@@ -1102,6 +1135,30 @@ class Trainer:
                                 self.best_val_loss = val_loss
                                 is_new_best = True
 
+                            bleu_vals = [
+                                float(last_eval_metrics[k])
+                                for k in ("da_en_bleu", "en_da_bleu")
+                                if k in last_eval_metrics
+                            ]
+                            if bleu_vals:
+                                cur_mean_bleu = sum(bleu_vals) / len(bleu_vals)
+                                if cur_mean_bleu > self.best_mean_bleu:
+                                    self.best_mean_bleu = cur_mean_bleu
+                                    is_new_best_bleu = True
+
+                            from polyglot.reporting import score_online_eval_mastery
+
+                            cur_mastery_pct, cur_good_probes, cur_eval_cnt = score_online_eval_mastery(
+                                last_eval_metrics
+                            )
+                            if cur_eval_cnt > 0:
+                                last_eval_metrics["mastery_composite"] = cur_mastery_pct
+                                last_eval_metrics["mastery_good_probes"] = cur_good_probes
+                                cur_m_key = (cur_mastery_pct, cur_good_probes)
+                                if cur_m_key > self.best_mastery_key:
+                                    self.best_mastery_key = cur_m_key
+                                    is_new_best_mastery = True
+
                             self._in_critical_io = True
                             try:
                                 self._log_metrics(
@@ -1111,7 +1168,8 @@ class Trainer:
                                 self._in_critical_io = False
                             window_t0 = time.perf_counter()
 
-                        if is_save_step or is_new_best:
+                        any_new_champion = is_new_best or is_new_best_bleu or is_new_best_mastery
+                        if is_save_step or any_new_champion:
                             self._in_critical_io = True
                             try:
                                 if is_save_step:
@@ -1134,27 +1192,53 @@ class Trainer:
                                         self.console.print(
                                             f"  [bold green]Saved new best checkpoint[/bold green] -> {best_path}{link_tag}"
                                         )
+                                    if is_new_best_bleu:
+                                        linked = self._atomic_hardlink_or_copy(latest_path, best_bleu_path)
+                                        link_tag = " (hardlinked)" if linked else ""
+                                        self.console.print(
+                                            f"  [bold cyan]Saved new peak-BLEU checkpoint[/bold cyan] "
+                                            f"(mean={self.best_mean_bleu:.2f}) -> {best_bleu_path}{link_tag}"
+                                        )
+                                    if is_new_best_mastery:
+                                        linked = self._atomic_hardlink_or_copy(latest_path, best_mastery_path)
+                                        link_tag = " (hardlinked)" if linked else ""
+                                        self.console.print(
+                                            f"  [bold magenta]Saved new peak-Mastery checkpoint[/bold magenta] "
+                                            f"({self.best_mastery_key[0]:.1f}%, ✓{self.best_mastery_key[1]}) -> {best_mastery_path}{link_tag}"
+                                        )
                                     if is_last and self.archive_run_dir is not None and self._archive_pool is not None:
                                         final_dest = self.archive_run_dir / f"step_{done_step:06d}.pt"
                                         if not final_dest.exists():
                                             self._archive_pool.submit(
                                                 shutil.copy2, str(latest_path), str(final_dest)
                                             )
-                                elif is_new_best:
-                                    save_checkpoint(
-                                        best_path,
-                                        model=self.raw_model,
-                                        tokenizer=self.tokenizer,
-                                        cfg=self.cfg,
-                                        optimizer=self.optimizer,
-                                        step=done_step,
-                                        epoch=self.epoch,
-                                        best_val_loss=self.best_val_loss,
-                                        metrics=last_eval_metrics,
-                                    )
-                                    self.console.print(
-                                        f"  [bold green]Saved new best checkpoint[/bold green] -> {best_path}"
-                                    )
+                                else:
+                                    src_champ: Path | None = None
+                                    for flag, dest_p, label in (
+                                        (is_new_best, best_path, "best"),
+                                        (is_new_best_bleu, best_bleu_path, "peak-BLEU"),
+                                        (is_new_best_mastery, best_mastery_path, "peak-Mastery"),
+                                    ):
+                                        if not flag:
+                                            continue
+                                        if src_champ is None:
+                                            save_checkpoint(
+                                                dest_p,
+                                                model=self.raw_model,
+                                                tokenizer=self.tokenizer,
+                                                cfg=self.cfg,
+                                                optimizer=self.optimizer,
+                                                step=done_step,
+                                                epoch=self.epoch,
+                                                best_val_loss=self.best_val_loss,
+                                                metrics=last_eval_metrics,
+                                            )
+                                            src_champ = dest_p
+                                        else:
+                                            self._atomic_hardlink_or_copy(src_champ, dest_p)
+                                        self.console.print(
+                                            f"  [bold green]Saved new {label} checkpoint[/bold green] -> {dest_p}"
+                                        )
                             finally:
                                 self._in_critical_io = False
 
