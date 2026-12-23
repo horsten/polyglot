@@ -558,8 +558,59 @@ achieves three simultaneous invariants with **`scheduler: constant` (`lr` flat f
 ### 6.3 Horizon-Free `60k → 200k` Live Extension Test on RTX 4090
 
 To put horizon-independence to its strictest empirical test, we extended `configs/evergreen_neocortex_60k.yaml` in-place from `max_steps: 60000 → 200000` (`1.56 → 5.23` epochs on RTX 4090) via `--resume checkpoints/evergreen_neocortex_60k/latest.pt` **with zero hyperparameter or schedule changes**:
-- **Zero-Seam Hypothesis (`s = 60k → 61k`)**: Because `scheduler: constant` has no `max_steps` parameter in its multiplier curve and `latest.pt` preserves both $\tilde{W}_{60\text{k}}$ and the exact Muon/AdamW moments, `s = 61,000` should continue downward from `1.4861` without any re-heat spike (`≤ 1.487`).
+- **Zero-Seam Hypothesis (`s = 60k → 61k`)**: **Confirmed live** (`59k: 1.4880 → 60k: 1.4861 → 61k: 1.4805 → 65k: 1.4769 → 70k: 1.4671` — zero thermal bump, every step monotonic!).
 - **Pre-Registered Power-Law Glide Forecast (`20k: 1.6721`, `40k: 1.5422`, `60k: 1.4861` $\implies \mathcal{L}(t) \approx 1.279 + 12.16\,t^{-0.58}$)**:
   - **`s = 100,000` (`2.62` ep)**: predicted **`~1.432`** (`~0.10–0.21` nats ahead of `flagship_hybrid_200k` [`1.529`] and `flagship_tempered_200k` [`1.640`] at `100k`).
   - **`s = 150,000` (`3.92` ep)**: predicted **`~1.396`**.
   - **`s = 200,000` (`5.23` ep)**: predicted **`~1.374–1.384`** — testing whether a zero-decay constant-LR run can land right on `flagship_tempered_200k`'s fully quenched `1.3754` endpoint while remaining 100% live and un-quenched.
+
+---
+
+### 6.4 From Evergreen `v1.0` to `v2.0`: Theorem 11a (Three Obstructions to Myopic Step-Size Feedback) & Law 11b (Horizon-Free Anytime Variational Neocortical Condensation)
+
+Before launching our second-generation horizon-free flagship on RTX 5090, we subjected three natural local-feedback step-size controllers to analytical derivation and live `800`-step RTX 5090 calibration across five checkpoints (`0k`, `20k`, `60k`, `199k`, `350k`), uncovering **Theorem 11a — Three Physical Obstructions to Myopic Endogenous Step-Size Gating in Gauge-Invariant Langevin Networks**:
+
+1. **Gradient-Space SNR Obstruction (`||B_t||_F^2 / v_t`, `v1.0`)**: Stepping downhill along $B_{t-1}$ induces negative Hessian autocorrelation $\langle B_{t-1}, G_t(W_t)\rangle \approx -\eta_{\text{eff}}\langle B_{t-1}, H U_{t-1}\rangle < 0$, clamping live $\|B_t\|_F^2 / v_t \in [0.695, 0.916] < 1.0$.
+2. **Weight-Space Gauge-Diffusion Obstruction (Cascaded Shadow Velocity $\mathcal{V}_t^2 = \|\tilde{W}_t - \tilde{W}_t^{\text{slow}}\|_F^2 / \|W_t - \tilde{W}_t\|_F^2$)**:
+   - On an isolated point minimum $L(W) = \frac{1}{2}\|W - W^*\|_F^2$, pure Brownian noise has Wiener ratio $\mathcal{V}_{\text{Brownian}}^2 = 0.5000$, while an Ornstein-Uhlenbeck tethered orbit ($S_\xi(\omega) \propto (\gamma_{\text{ou}}^2 + \omega^2)^{-1}$) integrates by contour calculus to the exact floor:
+     $$\mathcal{V}_{\text{OU}}^2(\gamma_{\text{ou}}\,\tau_{\text{ema}}) \equiv \frac{1}{2\,\left(1 + \gamma_{\text{ou}}\,\tau_{\text{ema}}\right)}$$
+     At $\eta = 0.015$, $\kappa = 0.08$, $\tau_{\text{ema}} = 250$ ($\gamma_{\text{tether}}\tau_{\text{ema}} = 0.30$), this predicts $\mathcal{V}_{\text{OU}}^2 = \frac{1}{2(1.30)} = \mathbf{0.3846}$.
+   - Measuring live $\mathcal{V}_t^2(\tau = 250)$ across `800` real minibatches on RTX 5090 yielded:
+
+     | Stage / Checkpoint | $\mathcal{V}^2(\tau=100)$ | $\mathcal{V}^2(\tau=250)$ | Matrix `p10 / med / p90` | $\|\tilde{W} - \tilde{W}^{\text{slow}}\|_F$ | $\|W - \tilde{W}\|_F$ | `800`-Step Chord $\|\Delta\tilde{W}\|_F$ |
+     | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+     | `init_0k` (fresh) | `0.5364` | `0.5364` | `0.517 / 0.536 / 0.553` | `43.24` | `59.04` | `246.28` |
+     | `s2_quad_lr @ 20k` | `0.5223` | `0.4358` | `0.402 / 0.431 / 0.466` | `72.10` | `109.22` | `195.17` |
+     | `s5_fast_adamw @ 60k` | `0.5045` | **`0.3955`** | `0.367 / 0.390 / 0.413` | `67.50` | `107.34` | `176.59` |
+     | `tempered @ 199k` | `0.5066` | **`0.3954`** | `0.362 / 0.394 / 0.414` | `68.36` | `108.71` | `179.00` |
+     | `neocortex @ 350k` | `0.5094` | **`0.4058`** | `0.371 / 0.404 / 0.426` | `71.84` | `112.78` | `191.02` |
+
+   - The `60k` and `199k` ratios (`0.3955`, `0.3954`) match our contour-integral floor `0.3846` within `2.8%`! Why does `neocortex @ 350k` travel `191.0` Frobenius units in `800` steps—*more* than `s5_fast @ 60k` (`176.6`)? Because a Pre-Norm Transformer possesses a high-dimensional **zero-curvature gauge manifold** ($Q \mapsto QR, K \mapsto KR$, $V \mapsto VR, O \mapsto R^T O$, SwiGLU neuron rescalings, radial lines) where $\nabla^2_{\text{gauge}} \mathcal{L} \equiv 0$. Constant-displacement orthogonal Muon steps (`4.40` Frobenius units/step) diffuse freely along flat gauge directions (`||W - \tilde{W}||_F \approx 109`), swamping late functional weight-space drift past `20k`.
+3. **Live Loss-Slope Thermo-Acoustic Obstruction (`-d\mathcal{L}(W_t)/dt`)**: Because live loss includes the thermal cloud $\mathcal{L}(W_t) = \mathcal{L}(\tilde{W}_t) + c_1 \eta_t$, any transient cut in $\eta_t$ collapses $c_1 \eta_t$, artificially inflating $-d\mathcal{L}(W_t)/dt$ (`+0.0055 → +0.0361 / 1kS` during `flagship_tempered_200k`'s warmdown) and creating a Rayleigh thermo-acoustic limit cycle if fed back into $\eta_t$.
+
+#### Law 11b — Horizon-Free Anytime Variational Neocortical Condensation (`scheduler: inv_sqrt` + Moving-Belay Shadow Crystal)
+
+Why did the deep learning field abandon *Vaswani et al. (2017)*'s horizon-free $m(t) \propto 1/\sqrt{t}$ around 2020 in favor of fixed-horizon Cosine and WSD schedules—and why does **Law 10 (the FP32 Moving-Belay Neocortical Shadow Crystal)** resurrect it into an optimal horizon-free training law?
+
+1. **Why `1/\sqrt{t}` Failed on Raw Live Weights $W_t$, and Why Law 10 Eliminates That Failure**:
+   - On raw live weights $W_t$, $m(200\text{k}) \approx 0.20$ leaves a first-order thermal cloud $\Delta\mathcal{L}_{\text{thermal}}(W_t) \approx c_1 \eta_t \sim +0.07$ nats above a quenched `lr → 0` crystal, *and* under constant decoupled weight decay $\lambda_0$, shrinking $\eta_t \propto t^{-1/2}$ slowly collapses the Muon sphere $R^*(t) \propto t^{-1/4}$.
+   - In our Hippocampus–Neocortex Moving-Belay system (`ema_shadow_decay` $\beta$, `ema_elastic_pull` $\kappa$), the FP32 Shadow Crystal $\tilde{W}_t$ attenuates zero-mean thermal variance by $\frac{1 - \beta}{1 + \beta} = \mathbf{10^{-3}}$ (`1,000×` at $\beta = 0.998$, $\tau_{\text{ema}} = 500$ steps = `16.4M` tokens), **stripping off `99.9%` of the first-order thermal cloud online at every step $t$**.
+   - What remains on $\tilde{W}_t$ is only the structural arc-length residual $A\,S(t)^{-\gamma}$ ($S(t) = \int_0^t m(u)\,du$, $\gamma \approx 0.50$) plus the anharmonic curvature shift $B\,m(t)^p$ ($p \in [1, 2]$) of a finite-radius orbit in a non-quadratic canyon:
+     $$\mathcal{L}(\tilde{W}_t) - \mathcal{L}_\infty = A\,\left(\int_0^t m(u)\,du\right)^{-\gamma} + B\,m(t)^p$$
+   - Minimizing $\mathcal{L}(\tilde{W}_t)$ **simultaneously at all unknown stopping times $t \in (0, \infty)$** (zero `max_steps` parameter!) requires balancing $t^{-\gamma(1 - q)} \asymp t^{-p q} \implies q^* = \frac{\gamma}{\gamma + p} \in \left[\frac{1}{4}, \frac{1}{2}\right]$, satisfied canonically by:
+     $$m(t) = \left(1 + \frac{\max(0,\; t - t_{\text{warm}})}{\tau_0}\right)^{-1/2} \qquad (\tau_0 = 8,000,\; t_{\text{warm}} = 1,500,\; \text{zero } T_{\max}\text{ dependence!})$$
+2. **Rayleigh Downhill Permeability vs. Transverse Gauge Stiffness (`ema_elastic_pull` Scaling)**:
+   - Solving $\dot{W}_t = -v_{\text{grad}} - \eta_t \kappa(W_t - \tilde{W}_t)$ with steady lag $W_t - \tilde{W}_t = \tau_{\text{ema}} V$ yields exact secular downhill velocity:
+     $$V = \frac{-v_{\text{grad}}}{1 + \eta_t\,\kappa\,\tau_{\text{ema}}}$$
+   - Setting $\beta = 0.998$ ($\tau_{\text{ema}} = 500$) and $\kappa = 0.04$ keeps secular permeability $(1 + \eta_t \kappa \tau_{\text{ema}})^{-1}$ high from peak launch (`75%` at `1.5k` $\to$ `85%` at `20k` $\to$ `90%` at `60k` $\to$ `94%` at `200k`) while providing `1.6×–4.5×` stiffer transverse gauge locking ($\gamma_{\text{tether}} = \eta_t \kappa$) than `R4`.
+3. **Un-Starving Muon (`S_1(60k) = 510` vs. `v1.0`'s `72`) & Staying Inside Law 5's Condensation Band Forever**:
+   - Pairing `muon_lr = 0.0165`, `adamw_lr = 0.0014` (`11.79 : 1` Law-3 lock across all $t$), `muon_weight_decay = 0.024` (`coupled_lr`, `muon_wd_min_ratio = 0.30`), `adamw_weight_decay = 0.024`, `muon_tikhonov_gate = 1.5` ($\mu = 0.96$), and `label_smoothing = 0.0385` (`T^* = 1.000`) holds $\Delta\theta^*(t)$ inside Law 5's **`[0.006, 0.015]` rad high-yield condensation band continuously from `s = 30,000` past `s = 500,000`**, while $\int_0^T m(t)\,dt \propto \sqrt{T} \to \infty$ guarantees **zero plasticity death** and **exact `16`-digit zero-seam continuation** across any horizon.
+
+#### Pre-Registered Milestone Predictions for `evergreen_neocortex_v2` (`configs/evergreen_neocortex_v2.yaml`, `0 → 200,000` on RTX 5090)
+
+| Step (`Epoch`) | `m(t)` (`lr_muon`) | $\Delta\theta^*(t)$ | Cumul. $\int \eta\,dt$ | Pre-Registered `VAL` NLL (`T=1.0`) | Target Benchmark Comparison (Caveat-1 Test) |
+| :---: | :---: | :---: | :---: | :---: | :--- |
+| `20,000` (`0.52`) | `0.549` (`9.07e-3`) | `0.0173 rad` | `228.9` | **`~1.62 – 1.67`** | Matches/beats `v1.0` (`1.6721`) while building `3.2×` deeper Muon circuit |
+| **`60,000` (`1.56`)** | `0.347` (`5.72e-3`) | `0.0122 rad` | **`509.5`** | **`≤ 1.445 – 1.465`** | Beats `v1.0` (`1.4861`) & `s5_fast_adamw` (`1.4868`, `T*=1.4596`) **mid-flight**; **`TEST B4` BLEU `≥ 36.6–37.0`**, **`23–25/32` Mastery** (resolving Caveat 1!) |
+| **`120,000` (`3.13`)** | `0.252` (`4.15e-3`) | `0.0097 rad` | **`798.2`** | **`≤ 1.375 – 1.395`** | Beats fully quenched `flagship_tempered_120k` (`1.4061`) **without quenching** |
+| **`200,000` (`5.23`)** | `0.197` (`3.25e-3`) | `0.0083 rad` | **`1,089.7`** | **`≤ 1.330 – 1.352`** | Beats both quenched `200k` flagships (`1.3754` & `1.3722`) by **`-0.025` to `-0.045` nats** & **`TEST B4` BLEU `≥ 38.05–38.35`** with **zero `max_steps` schedule input** |

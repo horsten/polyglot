@@ -37,6 +37,8 @@ class LRSchedule:
         self.wsd_power = float(cfg.wsd_power)
         self.hybrid_knee_ratio = float(cfg.hybrid_knee_ratio)
         self.hybrid_knee_lr_ratio = float(cfg.hybrid_knee_lr_ratio)
+        self.inv_sqrt_tau = float(cfg.inv_sqrt_tau)
+        self.inv_sqrt_power = float(cfg.inv_sqrt_power)
         self.warmup_steps = max(0, cfg.warmup_steps)
         self.max_steps = max(1, max_steps)
         self.decay_ratio = min(max(cfg.decay_ratio, 0.0), 1.0)
@@ -122,6 +124,13 @@ class LRSchedule:
 
         if mode == "constant":
             return 1.0
+
+        if mode == "inv_sqrt":
+            # Horizon-free anytime cooling: depends ONLY on `step`, `warmup_steps`, and `inv_sqrt_tau`
+            # (zero `max_steps` dependence — extending a run to any horizon has zero seam).
+            elapsed = max(0, step - self.warmup_steps)
+            raw_mult = (1.0 + elapsed / self.inv_sqrt_tau) ** (-self.inv_sqrt_power)
+            return max(min_lr_ratio, raw_mult)
 
         if step >= self.max_steps:
             return min_lr_ratio

@@ -30,6 +30,7 @@ SchedulerType = Literal[
     "wsd_quad",
     "wsd_power",
     "wsd_hybrid",
+    "inv_sqrt",
     "cosine",
     "constant",
 ]
@@ -154,6 +155,8 @@ class OptimConfig:
     wsd_power: float = 1.5  # Exponent q in (1 - progress)^q when scheduler == 'wsd_power'
     hybrid_knee_ratio: float = 0.36  # Progress p_k in (0, 1) where wsd_hybrid hands off quad -> linear
     hybrid_knee_lr_ratio: float = 0.22  # Multiplier m_k in (0, 1 - p_k] at p = p_k for C1 hand-off
+    inv_sqrt_tau: float = 8_000.0  # Horizon-free post-warmup cooling timescale tau_0 in (1 + dt/tau_0)^(-p)
+    inv_sqrt_power: float = 0.5  # Anytime power exponent p in (0, 2] when scheduler == 'inv_sqrt'
     warmup_steps: int = 1_500
     decay_ratio: float = 0.2
     min_lr_ratio: float = 0.1
@@ -203,6 +206,7 @@ class OptimConfig:
             "wsd_quad",
             "wsd_power",
             "wsd_hybrid",
+            "inv_sqrt",
             "cosine",
             "constant",
         )
@@ -258,6 +262,10 @@ class OptimConfig:
                 f"hybrid_knee_lr_ratio must be in (0, 1 - hybrid_knee_ratio={max_knee_lr:.4f}], "
                 f"got {self.hybrid_knee_lr_ratio}"
             )
+        if self.inv_sqrt_tau <= 0.0:
+            raise ValueError(f"inv_sqrt_tau must be > 0, got {self.inv_sqrt_tau}")
+        if not (0.0 < self.inv_sqrt_power <= 2.0):
+            raise ValueError(f"inv_sqrt_power must be in (0, 2], got {self.inv_sqrt_power}")
         if self.adamw_scheduler is not None and self.adamw_scheduler not in valid_schedulers:
             raise ValueError(f"Unsupported adamw_scheduler: {self.adamw_scheduler!r}")
         if self.adamw_wsd_power is not None and self.adamw_wsd_power <= 0.0:

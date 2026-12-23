@@ -973,6 +973,10 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         )
     elif o.scheduler == "constant":
         parts.append("constant(no_decay)")
+    elif o.scheduler == "inv_sqrt":
+        p_tag = f",p={o.inv_sqrt_power:g}" if abs(o.inv_sqrt_power - 0.5) > 1e-9 else ""
+        m_tag = f",min={o.min_lr_ratio:g}" if o.min_lr_ratio > 0.0 else ""
+        parts.append(f"inv_sqrt(tau={o.inv_sqrt_tau:g}{p_tag}{m_tag})")
     elif o.scheduler != "wsd" or o.decay_ratio != 0.2 or o.min_lr_ratio != 0.1:
         parts.append(f"{o.scheduler}(d={o.decay_ratio:g},min={o.min_lr_ratio:g})")
     if (

@@ -385,6 +385,37 @@ def test_wsd_hybrid_c1_continuity_monotonicity_and_validation() -> None:
         )
 
 
+def test_inv_sqrt_horizon_independence_and_validation() -> None:
+    cfg = OptimConfig(
+        scheduler="inv_sqrt",
+        inv_sqrt_tau=8_000.0,
+        inv_sqrt_power=0.5,
+        warmup_steps=1_500,
+        min_lr_ratio=0.0,
+    )
+    # Identical multiplier at EVERY step whether max_steps is 60k, 200k, or 1,000,000!
+    sched_60k = LRSchedule(cfg, max_steps=60_000)
+    sched_200k = LRSchedule(cfg, max_steps=200_000)
+    sched_1m = LRSchedule(cfg, max_steps=1_000_000)
+
+    assert sched_60k.multiplier(1_499) == pytest.approx(1.0)
+    assert sched_60k.multiplier(1_500) == pytest.approx(1.0)
+    assert sched_60k.multiplier(9_500) == pytest.approx(1.0 / (2.0**0.5))
+    assert sched_60k.multiplier(25_500) == pytest.approx(0.5)
+
+    for s in (0, 750, 1_500, 10_000, 60_000, 75_000, 200_000, 500_000):
+        m60 = sched_60k.multiplier(s)
+        m200 = sched_200k.multiplier(s)
+        m1m = sched_1m.multiplier(s)
+        assert m60 == pytest.approx(m200, rel=1e-15)
+        assert m200 == pytest.approx(m1m, rel=1e-15)
+
+    with pytest.raises(ValueError, match="inv_sqrt_tau"):
+        OptimConfig(scheduler="inv_sqrt", inv_sqrt_tau=0.0)
+    with pytest.raises(ValueError, match="inv_sqrt_power"):
+        OptimConfig(scheduler="inv_sqrt", inv_sqrt_power=0.0)
+
+
 def test_polar_express_32_fp64_machine_precision_and_muon_fp64_resume() -> None:
     from dataclasses import asdict
     from pathlib import Path
