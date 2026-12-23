@@ -225,3 +225,18 @@
   1. Breaks cleanly below `60.31M` `PR-11` at matched steps: `s = 60,000` **`VAL` NLL ∈ `[1.330, 1.362]`** (`-0.026` to `-0.058` nats below `60.31M`'s `1.3886`), `s = 80,000` **`VAL` NLL ∈ `[1.312, 1.345]`** (vs. `60.31M`'s `1.3672`), and `80k` held-out `TEST` Beam-4 mean BLEU **`≥ 38.0`**.
   2. Joint 3-scale fit $\mathcal{L}(N_{\text{circ}}, t) = \mathcal{L}_\infty + A\,N_{\text{circ}}^{-\alpha} + B(N_{\text{circ}})\,t^{-\beta}$ across `PR-13 / PR-11 / PR-14` yields positive Chinchilla capacity exponent $\alpha \in [0.22, 0.55]$ and pins $\mathcal{L}_{\text{sat}}(60.3\text{M})$ to `± 0.015` nats.
 - **Falsification Criterion**: `118.65M` fails to beat `60.31M` `PR-11` by at least `-0.015` nats at `60k–80k` (which would imply `60.31M` has already hit the irreducible corpus/language entropy wall $\mathcal{L}_\infty$).
+
+---
+
+## Appended `PR-13` (`25.76M` Small Bracket) Outcome (`2026-12-24 00:48 +0100`)
+
+### `[OUTCOME]` for `PR-13` (`scale_26m_carnot_v3` `25.76M` `0 → 80,000` on RTX 4090, Pre-Reg `7322c0f`) — **Verdict: Finite-Capacity Separation & Dimensionless Sphere-Cap Stability `CONFIRMED` (`+0.1586` Nats Above `60.31M`, `4.5×` Falsification Threshold); Numerical Interval `PARTIAL` (Even Stronger `25.8M` Compression Penalty Than Optimistic `[1.440, 1.490]` Band)**
+- **Matched-Step `VAL` & Held-Out `TEST` NLL vs. `60.31M` Anchor (`PR-11`)**:
+  - `s = 20,000`: `1.7491` vs. `PR-11` `1.5814` (`Δ = +0.1677` nats)
+  - `s = 40,000`: `1.5994` vs. `PR-11` `1.4354` (`Δ = +0.1640` nats)
+  - `s = 60,000`: **`VAL NLL = 1.5465`** (`T* = 1.0685`, `NLL(T*) = 1.5379`; `TEST NLL = 1.5256`, `T* = 1.0664`, `NLL(T*) = 1.5177`) vs. `PR-11` `1.3886` (**`Δ = +0.1579` nats**; pre-registered `[1.455, 1.505]` underestimated the bilingual `2.67×` circuit-compression cost by `+0.0415` nats).
+  - `s = 80,000` (`best.pt`): **`VAL NLL = 1.5272`** (`T* = 1.0715`, `NLL(T*) = 1.5180`) vs. `PR-11 @ 80k` `1.3686` (`T* = 1.0634`, `NLL(T*) = 1.3619`) — **`Δ = +0.1586` nats (`+0.1561` nats at `T*`)**; **Held-Out `1,951`-Pair `TEST` NLL = `1.5065`** (`T* = 1.0694`, `NLL(T*) = 1.4980`) vs. `PR-11 @ 80k` `1.3547` (`T* = 1.0621`, `NLL(T*) = 1.3483`) — **`Δ = +0.1518` nats (`+0.1497` nats at `T*`, `98.6%` pure representational capacity penalty, zero calibration confounding)**.
+  - **Held-Out `1,951`-Pair `TEST` Beam-4 BLEU (`s = 80,000`)**: **`35.06` `da→en` / `35.25` `en→da` (`mean = 35.16`, `chrF2++ = 55.41 / 56.41`)** at `1,381 / 1,313 tok/s`.
+- **Dimensionless Homeostatic Sphere-Cap & Cross-Width `decoder_norm` $\sqrt{d_{\text{model}}}$ Servo Verification**:
+  - Scaling `homeostatic_muon_norm = 1.125 × ||W_0||_F = 212.7` locked `||W||_F / W_cap = 214.98 / 212.7 = 1.0107` at `80k`, matching `60.31M` `PR-11`'s `302.91 / 300.0 = 1.0097` to **`0.10%`** across a `2.67×` circuit-parameter span!
+  - Because $\|\text{RMSNorm}(h)\|_2 = \bar{\gamma}_{\text{dec}}\sqrt{d_{\text{model}}}$ shrinks by $\sqrt{384/512} = 0.8660$ at `d_model = 384`, un-decayed `decoder_norm` gain (`Law 8`) automatically expanded to $\bar{\gamma}_{\text{dec}} = 1.5578$ (vs. `1.4208` at `d_model = 512`), locking $T^* = 1.0715$ within `0.008` of `60.31M`'s $1.0634$ with zero hyperparameter tuning.

@@ -161,8 +161,8 @@ $$t(\mathcal{L};\, N_{\text{circ}}) \;=\; \left(\frac{B(N_{\text{circ}})}{\mathc
 ### 7.2 Aspect-Ratio-Locked 3-Scale Carnot Bracket (`5.55×` Circuit Span, Identical BPE Cache `v16384_len256`)
 To break the single-scale collinearity between $\mathcal{L}_\infty$, $\Delta\mathcal{L}_{\text{cap}}(60.3\text{M}) = A(51.9\text{M})^{-\alpha}$, and $B\,t^{-\beta}$, we hold `vocab_size = 16384`, `max_seq_len = 256`, `head_dim = 64`, SwiGLU expansion `d_ff / d_model = 3.50`, and the entire `0-VAL` Carnot + Moving-Belay (`pull = 0.06`, `ls = 0.0`) optimizer invariant while scaling `homeostatic_muon_norm = 1.125 × ||W_0(N)||_F` and keeping width-invariant `homeostatic_adamw_norm = 300.0` (`||E_0||_F = \sqrt{V} = 128.0`):
 
-| Scale Arm | Config (`Layers`, `d_model`, `n_heads`, `d_ff`) | Total / Non-Embed Circuit Params | Init `||W_0||_F` → `Homeo W` | Pre-Registered `60k` / `80k` `VAL` NLL |
-| :--- | :--- | :---: | :---: | :---: |
-| **`PR-13` (`0.375×` Small)** | `configs/scale_26m_carnot_v3.yaml` (`4E+4D`, `384`, `6`, `1344`) | **`25.76M`** / `19.47M` | `189.05` → **`212.7`** | `60k: 1.455–1.505` · `80k: 1.440–1.490` *(early saturation bend)* |
-| **`PR-11` (`1.000×` Anchor)** | `configs/flagship_evergreen_gold_v3.yaml` (`6E+6D`, `512`, `8`, `1792`) | **`60.31M`** / `51.90M` | `266.73` → **`300.0`** | `60k: 1.3886` *(measured)* · `80k: 1.3672` *(measured)* · `250k: ≤ 1.324` |
-| **`PR-14` (`2.084×` Large)** | `configs/scale_119m_carnot_v3.yaml` (`8E+8D`, `640`, `10`, `2240`) | **`118.65M`** / `108.16M` | `344.12` → **`387.1`** | `60k: 1.330–1.362` · `80k: 1.312–1.345` *(breaks `< 60M` floor)* |
+| Scale Arm | Config (`Layers`, `d_model`, `n_heads`, `d_ff`) | Total / Non-Embed Circuit Params | Init `||W_0||_F` → `Homeo W` | Pre-Registered `60k` / `80k` `VAL` NLL & Observed Status |
+| :--- | :--- | :---: | :---: | :--- |
+| **`PR-13` (`0.375×` Small)** | `configs/scale_26m_carnot_v3.yaml` (`4E+4D`, `384`, `6`, `1344`) | **`25.76M`** / `19.47M` | `189.05` → **`212.7`** | Pre-reg `1.455–1.505` / `1.440–1.490` → **Done: `60k = 1.5465`, `80k = 1.5272` (`TEST = 1.5065`, `B4 = 35.06/35.25`, `||W||_F = 214.98`)** |
+| **`PR-11` (`1.000×` Anchor)** | `configs/flagship_evergreen_gold_v3.yaml` (`6E+6D`, `512`, `8`, `1792`) | **`60.31M`** / `51.90M` | `266.73` → **`300.0`** | **`60k = 1.3886`**, **`80k = 1.3686`** (`TEST = 1.3547`), **`140k = 1.3393`** *(live → `250k`, pre-reg `≤ 1.324`)* |
+| **`PR-14` (`2.084×` Large)** | `configs/scale_119m_carnot_v3.yaml` (`8E+8D`, `640`, `10`, `2240`) | **`118.65M`** / `108.16M` | `344.12` → **`387.1`** | Pre-reg `60k: 1.330–1.362` · `80k: 1.312–1.345` *(launching on RTX 4090)* |
