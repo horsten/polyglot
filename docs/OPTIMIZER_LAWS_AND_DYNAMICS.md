@@ -314,13 +314,50 @@ To track higher-order linguistic reasoning alongside continuous NLL and SacreBLE
 
 ---
 
-## 5. Next-Generation Dual-Track Flagship & Mechanistic Experiments
+## 5. Multi-Epoch `200k` Crossover, Memoryless Re-Melting, & Non-Melting Crystal Revival
 
-Combining the `200,000`-step breakthrough of `flagship_hybrid_200k` (`1.3722` Val NLL, `37.34 / 38.16` `TEST` BLEU, `86.0%` Mastery achieved with only $S_1 = 732.3$) with the RTX 4090 cooldown-probe audit (`P1–P4` proving `wsd_power(1.5)` beats `wsd_hybrid`'s low-LR glide by `-0.0148` NLL at `120k` matched compute) motivates a clean two-GPU experimental split:
+### 5.1 `flagship_tempered_200k` vs. `flagship_hybrid_200k`: Exact `s* = 183,007` LR-Intersection & Late Convex Freeze-Out
 
-1. **RTX 5090 Long Flagship — `flagship_tempered_200k` (`200,000` Steps / `5.20` Epochs)**:
-   - Scales `flagship_tempered_120k` (`wsd_power(1.5)` + `coupled_lr(0.35)` + `adamw_lr = 1.5e-3`) cleanly to `200,000` steps ($S_1 = 1,408.8$, **`1.92×` the forward LR area of `flagship_hybrid_200k`** while preserving `5.2` full corpus passes and smooth tail annealing), providing an unconfounded 1-variable comparison against both `flagship_hybrid_200k` (schedule shape at `200k`) and `flagship_tempered_120k` (horizon scaling `120k → 200k`).
-   - *Falsifiable prediction*: **`val_nll ∈ [1.350, 1.364]`**, `TEST` BLEU surpassing `37.6+ / 38.4+`.
-2. **RTX 4090 Incremental Mechanistic & Cooldown-Probe Track**:
-   - **Decoupled AdamW Schedule Test (`optim.adamw_scheduler: wsd_linear`)**: Because `HybridMuonAdamW` previously scaled Muon and AdamW by a single shared multiplier, convex Muon power decay (`p = 1.5`) also cut cumulative AdamW travel by `20%`. Keeping Muon on `wsd_power(1.5)` + `coupled_lr(0.35)` while running AdamW on slower `wsd_linear` isolates Hypothesis `H3` cleanly (either via branched resume from archived `step_040000.pt` in `80k` steps with zero early seed noise, or full `120k`).
-   - **Matched-Compute Cooldown Probes (`optim.cooldown_start_step`, `optim.cooldown_start_mult`) & Seed-Noise Floor (`seed: 43`)**: Short `12k–20k` (`25–40` min) linear quenches from archived `80k` checkpoints pin down the exact `60k → 100k` crossover curve and calibrate the finite-memory annealing exponent $\xi$, while a `seed=43` replicate measures run-to-run training noise (`~0.003–0.006` NLL).
+Completing `flagship_tempered_200k` (`wsd_power(1.5)` + `coupled_lr(0.35)` + `adamw_lr = 1.5e-3`, $S_1 = 1,408.8$) alongside `flagship_hybrid_200k` (`wsd_hybrid(0.25 @ 0.22)`, $S_1 = 732.3$) delivered three quantitative confirmations of Law 6:
+
+1. **Exact Algebraic Temperature Intersection ($s^* = 183{,}007$)**:
+   - Setting $(1 - p)^{1.5} = \frac{0.22}{0.75}(1 - p) = 0.29333(1 - p)$ gives $p^* = 1 - 0.29333^2 = 0.91396 \implies s^* = 2{,}500 + 0.91396 \times 197{,}500 = \mathbf{183{,}007}$ ($\eta_{\text{muon}} = 4.42 \times 10^{-4}$).
+   - Despite `tempered_200k` carrying `1.92×` more cumulative LR area ($S_1$) and trailing by `+0.2016` nats at `40k` (`2.62×` hotter LR) and `+0.1112` nats at `100k` (`2.43×` hotter LR), **the entire `0.20`-nat mid-run gap collapsed to `< 0.0005` nats at the exact step their instantaneous learning rates crossed** (`1.3971` vs. `1.3975` at `s = 182,000`), confirming that `>98%` of the mid-run separation was reversible Langevin thermal elevation $\Delta\mathcal{L}_{\text{thermal}} \propto \eta(t)$.
+2. **Late Convex Glass Freeze-Out (`191k → 200k`)**:
+   - From `188k` to `191k`, `tempered_200k` overtook `hybrid_200k` (`1.3827` vs. `1.3842` [`-0.0015`] at `190k`, matched-minibatch train loss `-0.0028` lower, peak greedy `da→en` BLEU `39.66` vs. `39.33`).
+   - Once $(1 - p)^{1.5}$ pinched $\eta_{\text{muon}} < 1.7 \times 10^{-4}$ after `191k` ($dm/dp \to 0$), `tempered_200k` received `42%` less cumulative step budget over the final `9,000` steps than `hybrid_200k`'s linear `(1 - p)^1.0` ramp (`0.61` vs. `1.05`), freezing out early at **`1.3754`** (`@ 199k`) vs. `hybrid_200k`'s **`1.3722`**. Thus **terminal quenches below `m ≈ 0.03` should remain linear `(1 - p)^1.0` (`dm/dp < 0`) rather than convex**.
+3. **$T^{-1/2}$ Quenched-Endpoint Capacity Envelope (`60k → 200k`)**:
+   - Across all four fully quenched ($\eta \to 0$) endpoints on this `60.31M` `6+6` model + `augmented_da_en` corpus (`s5_fast_adamw @ 60k = 1.4868`, `probe_p5 @ 96k = 1.4398`, `flagship_tempered_120k @ 120k = 1.4061`, `flagship_hybrid_200k @ 200k = 1.3722`), best validation NLL follows:
+     $$\mathcal{L}^*(T) \approx 1.2262 + 57.78 \cdot T^{-0.491} \quad (\text{RMSE} = 0.0044\text{ nats})$$
+     matching the $1/\sqrt{T}$ Zipfian statistical convergence rate within `2%` of the exponent.
+
+---
+
+### 5.2 Why Un-Gated Resurrection Rewinds the Clock: `probe_tempered_resurrect_300k` & CPU Weight-Space Forensics
+
+To test whether a cold crystal can be "resurrected" onto an extended `300,000`-step `(1 - p)^{1.5}` horizon by skipping Muon warmup (`lr_muon: 1.99e-4 → 3.93e-3`) while slowly re-warming AdamW over `3,000` steps (`1.71e-5 → 3.24e-4`), we branched `probe_tempered_resurrect_300k` from `step_190000.pt` (`1.3827`) and ran `40,000` steps to `s = 230,000`:
+
+1. **Exact Blind Verification of Memoryless $\mathcal{L}(\eta)$ Thermal Replay**:
+   - Validation NLL lifted smoothly to `1.5612` (`@ 194k`) and settled onto a `-0.00251` nat/`1k`-step glide (`0.685×` of `tempered_200k`'s `-0.00366` slope across the matched LR band — matching the `197.5k / 297.5k = 0.664×` schedule time-stretch).
+   - From `202k` to `230k`, validation NLL tracked `flagship_tempered_200k`'s historical NLL **at the exact same instantaneous $\eta_{\text{muon}}$** within `±0.001–0.004` nats (`213k: 1.5098 vs. 1.5101`; `220k: 1.4899 vs. 1.4942`; **`230k: 1.4752` vs. blind pre-registered `1.4735`** at $s_{\text{orig}} = 153{,}529$, $\eta_{\text{muon}} = 1.997 \times 10^{-3}$). Standard un-gated re-heating erased `130k → 190k` condensation into the thermal bath, projecting to only `~1.369` at `300k` (`+9.7%` extra $S_1$).
+2. **Four Forensic Measurements Explaining the "Crystal vs. Continual Learner" Divide**:
+   - **`387.6`-Unit (`36°`) Coordinate-Gauge Drift**: Across `180k → 199k` (`19k` steps of productive crystal descent), all 108 Muon matrices moved `58.66` Frobenius units (out of `||W_199k||_F = 623.20`). Across `190k → 230k` (`40k` re-melted steps), they moved **`387.58` Frobenius units (`36°` global chord)** with `cos(W_230k - W_199k, W_199k - W_180k) = +0.1018` (`+733σ` in `51.9M` dimensions): `~39.5` units advanced downhill along the valley while **`385.6` units (`99.5%` of squared step energy) diffused through internal gauge symmetries** (`Q/K`, `V/O`, and residual-stream rotations).
+   - **Polar Express as an Infinite-Gain Compressor Without a Noise Gate**: Inside a converged crystal (`1.3754`), a 20-step momentum buffer ($\mu = 0.95$) is dominated by zero-mean minibatch sampling hiss; Polar Express boosts all 512 hiss singular values to `1.0` (`0 dB`). Averaging just 7 hot checkpoints (`224k..230k`) collapsed `val_nll` by **`-0.0491` nats (`1.4752 → 1.4261`)**.
+   - **Plastic Gauge Barrier & Opposite Hoop/Impedance Rupture**: Linearly interpolating `W_199k → W_224..230k_soup` increased loss (`1.3754 → 1.3875 → 1.4474`), and grafting `230k`'s orthogonal SVD tail onto `199k`'s top-50% SVD core scored `1.5558` (`+0.1804`) because the tail adapted to a `36°`-rotated core. Simultaneously, Muon's norm inflated `+4.0%` (`623.2 → 647.9`) while AdamW's constant WD shrank `shared_embedding.weight` `-5.0%` (`265.9 → 252.6`), deflating $\beta_{\text{out}}$.
+   - **Zero-Step Valley-Secant Proof**: `W_199k + 0.15 * (W_199k - W_190k)` achieved **`val_nll = 1.37529`** (`-0.00009` below `best.pt`) before taking a single gradient step, confirming the valley centerline still points downhill past `199k`.
+
+---
+
+### 5.3 Pre-Registered Adaptive Non-Melting Crystal Revival Program (`R1–R4`, `199k → 224k`)
+
+To continue learning below `1.3754` *without* rewinding the clock (`val_nll` required to stay `≤ 1.380` from step `200k` onward and break `< 1.375` before `224k`), we evaluate four mechanistically distinct substrate interventions branched from `flagship_tempered_200k/best.pt` (`s = 199,000`, `val_nll = 1.3754`) over `25,000`-step linear Decay-to-Zero horizons (`(1 - p)^1.0`), adapting subsequent arms after inspecting each completed run:
+
+1. **Arm `R1` (`revival_r1_tikhonov_spring`, Launching First on RTX 5090)**:
+   - **Tikhonov Noise-Gated Polar Express (`muon_tikhonov_gate: 2.5`)**: Uses the exact block-polar identity $\operatorname{polar}([X_{\text{unit}},\; \tau I])_{:, :N} = U \operatorname{diag}\!\left(\frac{\sigma_k}{\sqrt{\sigma_k^2 + \tau^2}}\right) V^T$ ($\tau = 2.5/\sqrt{\min(M, N)}$) on compiled Tensor Cores so coherent cross-corpus error modes ($\sigma_k \gg \tau$) get full orthogonalized gain while minibatch hiss modes ($\sigma_k \ll \tau$) damp smoothly toward `0`.
+   - **`400`-Step `0`-LR Pre-Charge + Ultra-Long Momentum ($\mu = 0.995$, `200`-batch window) + Elastic Crystal Spring (`crystal_anchor_wd: 0.08`, zero origin WD)**: Pre-populates $B_0$ with a 13M-token residual gradient at `lr = 0` (`0.0000` initial rewind) and pulls idle directions back toward $W_{199\text{k}}^*$ (`lr_muon: 1.2e-3 → 0`, `lr_adamw: 1.0e-4 → 0`), preventing both `36°` gauge drift and `-5%` embedding shrinkage.
+2. **Arm `R2` (`revival_r2_svd_corelock`)**:
+   - **In-Situ SVD Core-Lock (`svd_lock_rank_ratio: 0.50`)**: Enforces the exact invariant $U_{256}^T W(t) V_{256} \equiv \Sigma_{256}$ on every step (`0.000°` gauge rotation possible on the top-50% singular core holding `~93%` of spectral energy) while giving Muon (`lr_muon: 1.6e-3 → 0`) full plasticity across the complementary `75%` matrix entries (`core↔tail` + `tail↔tail`, `38.9M` weights) inside `W_199k*`'s fixed coordinate frame.
+3. **Arm `R3` (`revival_r3_zpd_kl_practice`)**:
+   - **Zone-of-Proximal-Development Curriculum + Frozen-Crystal Functional KL Lock**: Keeps a frozen BF16 copy of `W_199k*` in VRAM (`0.60 * ZPD_CE + 0.40 * KL(p_199k || p_θ)`), boosting `[0.35, 3.8]`-nat uncertain tokens (`1.60×`) while downweighting mastered tokens (`< 0.35 → 0.25×`) and corrupted `quickmt` web-scrape outliers (`> 5.2 → 0.12×`).
+4. **Arm `R4` (`revival_r4_neocortex_ema`)**:
+   - **Valley-Secant Start (`+0.15`, `1.37529` at Step 0) + Hippocampus–Neocortex Moving EMA Shadow Crystal (`β = 0.9985`, `pull = 0.06`)**: Couples a linear-simmering fast explorer (`lr_muon: 5.5e-4 → 0`) elastically to a co-moving FP32 shadow crystal $\tilde{W}_t$ so the anchor advances forward along the valley floor while orbit jitter cancels continuously.
