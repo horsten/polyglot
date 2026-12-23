@@ -679,3 +679,49 @@ def test_shared_canary_prompts_include_and_composition(tmp_path: Path) -> None:
 
     with pytest.raises(FileNotFoundError, match="not found"):
         load_config(overrides=["training.canary_prompts=nonexistent_prompts_file.yaml"])
+
+
+def test_decoupled_reheat_resurrection_schedule() -> None:
+    from polyglot.model import Seq2SeqTransformer
+    from polyglot.optim.muon import HybridMuonAdamW
+    from polyglot.optim.scheduler import LRSchedule
+    from polyglot.reporting import _describe_optimizer
+
+    cfg = load_config("configs/probe_tempered_resurrect_300k.yaml")
+    sched = LRSchedule(cfg.optim, max_steps=cfg.training.max_steps)
+    assert sched.is_decoupled_adamw
+
+    # At 0-indexed step=190_000 (done_step=190_001), Muon skips warmup onto 300k (1-p)^1.5 curve
+    # while AdamW starts 1/3000th above reheat_start_mult=0.011395
+    m_muon_0 = sched.multiplier(190_000)
+    m_adam_0 = sched.adamw_multiplier(190_000)
+    p_190k = (190_000 - 2_500) / float(300_000 - 2_500)
+    expected_base = (1.0 - p_190k) ** 1.5
+    assert abs(m_muon_0 - expected_base) < 1e-12
+    assert abs(m_adam_0 - ((2999 / 3000) * 0.011395 + (1 / 3000) * expected_base)) < 1e-12
+    assert m_adam_0 < 0.012 < 0.20 < m_muon_0
+
+    # At step=192_999 (done_step=193_000, elapsed=3000) and beyond, AdamW locks onto Muon's curve
+    for s in (192_999, 193_000, 240_000, 299_999):
+        assert abs(sched.adamw_multiplier(s) - sched.multiplier(s)) < 1e-12
+
+    # Verify HybridMuonAdamW applies decoupled LRs while keeping coupled WD tied to Muon's multiplier
+    small_cfg = load_config(
+        "configs/probe_tempered_resurrect_300k.yaml",
+        overrides=[
+            "model.vocab_size=320",
+            "model.d_model=64",
+            "model.n_heads=4",
+            "model.n_encoder_layers=1",
+            "model.n_decoder_layers=1",
+            "model.d_ff=128",
+        ],
+    )
+    model = Seq2SeqTransformer(small_cfg.model, pad_id=0)
+    opt = HybridMuonAdamW(model, small_cfg.optim, compile_muon=False)
+    sched.step_optimizer(opt, 190_000)
+    lrs = opt.current_lrs()
+    assert abs(lrs["muon"] - 0.0175 * m_muon_0) < 1e-12
+    assert abs(lrs["adamw"] - 0.0015 * m_adam_0) < 1e-12
+    desc = _describe_optimizer(small_cfg)
+    assert "reheat@190000(muon_w=0,adamw_w=3000)" in desc

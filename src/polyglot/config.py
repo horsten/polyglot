@@ -169,6 +169,14 @@ class OptimConfig:
     cooldown_start_step: int | None = None
     cooldown_start_mult: float | None = None
 
+    # Optional decoupled resurrection / re-warmup envelope when branching/extending a run at
+    # `reheat_start_step`: linearly blends each optimizer arm from `reheat_start_mult` onto the
+    # active schedule curve over `*_reheat_warmup_steps` (`0` = skip warmup, jump straight onto curve).
+    reheat_start_step: int | None = None
+    reheat_start_mult: float = 0.0
+    muon_reheat_warmup_steps: int = 0
+    adamw_reheat_warmup_steps: int = 0
+
     def __post_init__(self) -> None:
         valid_schedulers = (
             "wsd",
@@ -255,6 +263,22 @@ class OptimConfig:
         if self.cooldown_start_mult is not None and not (0.0 <= self.cooldown_start_mult <= 1.0):
             raise ValueError(
                 f"cooldown_start_mult must be in [0, 1], got {self.cooldown_start_mult}"
+            )
+        if self.reheat_start_step is not None and self.reheat_start_step < 0:
+            raise ValueError(
+                f"reheat_start_step must be >= 0, got {self.reheat_start_step}"
+            )
+        if not (0.0 <= self.reheat_start_mult <= 1.0):
+            raise ValueError(
+                f"reheat_start_mult must be in [0, 1], got {self.reheat_start_mult}"
+            )
+        if self.muon_reheat_warmup_steps < 0:
+            raise ValueError(
+                f"muon_reheat_warmup_steps must be >= 0, got {self.muon_reheat_warmup_steps}"
+            )
+        if self.adamw_reheat_warmup_steps < 0:
+            raise ValueError(
+                f"adamw_reheat_warmup_steps must be >= 0, got {self.adamw_reheat_warmup_steps}"
             )
 
 

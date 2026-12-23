@@ -944,6 +944,12 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
             parts.append(f"adamw_sched={am}")
     if o.cooldown_start_step is not None and o.cooldown_start_mult is not None:
         parts.append(f"cooldown({o.cooldown_start_step}@{o.cooldown_start_mult:g})")
+    if o.reheat_start_step is not None and (
+        o.muon_reheat_warmup_steps > 0 or o.adamw_reheat_warmup_steps > 0
+    ):
+        parts.append(
+            f"reheat@{o.reheat_start_step}(muon_w={o.muon_reheat_warmup_steps},adamw_w={o.adamw_reheat_warmup_steps})"
+        )
     return ", ".join(parts)
 
 
@@ -2876,6 +2882,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       flagship_synth_120k: 6,
       flagship_tempered_120k: 14,
       flagship_tempered_200k: 7,
+      probe_tempered_resurrect_300k: 16,
       flagship_linear_tempered_120k: 8,
       s1_isoradius_wd: 8,
       augmented_wsd50_60m: 9,

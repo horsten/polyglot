@@ -47,6 +47,11 @@ class LRSchedule:
             float(cfg.cooldown_start_mult) if cfg.cooldown_start_mult is not None else None
         )
 
+        self.reheat_start_step = cfg.reheat_start_step
+        self.reheat_start_mult = min(max(float(cfg.reheat_start_mult), 0.0), 1.0)
+        self.muon_reheat_warmup_steps = max(0, int(cfg.muon_reheat_warmup_steps))
+        self.adamw_reheat_warmup_steps = max(0, int(cfg.adamw_reheat_warmup_steps))
+
         self.adamw_mode = cfg.adamw_scheduler if cfg.adamw_scheduler is not None else self.mode
         self.adamw_wsd_power = (
             float(cfg.adamw_wsd_power) if cfg.adamw_wsd_power is not None else self.wsd_power
@@ -70,7 +75,25 @@ class LRSchedule:
             or abs(self.adamw_wsd_power - self.wsd_power) > 1e-12
             or abs(self.adamw_decay_ratio - self.decay_ratio) > 1e-12
             or abs(self.adamw_min_lr_ratio - self.min_lr_ratio) > 1e-12
+            or (
+                self.reheat_start_step is not None
+                and self.muon_reheat_warmup_steps != self.adamw_reheat_warmup_steps
+            )
         )
+
+    def _apply_reheat(self, step: int, base_mult: float, reheat_warmup_steps: int) -> float:
+        """Blend linearly from `reheat_start_mult` onto `base_mult` over `reheat_warmup_steps`."""
+        if (
+            self.reheat_start_step is None
+            or reheat_warmup_steps <= 0
+            or step < self.reheat_start_step
+        ):
+            return base_mult
+        elapsed = (step - self.reheat_start_step) + 1
+        if elapsed >= reheat_warmup_steps:
+            return base_mult
+        alpha = elapsed / float(reheat_warmup_steps)
+        return (1.0 - alpha) * self.reheat_start_mult + alpha * base_mult
 
     def _eval_curve(
         self,
@@ -148,25 +171,27 @@ class LRSchedule:
 
     def multiplier(self, step: int) -> float:
         """Compute primary (Muon) LR multiplier for 0-indexed optimizer `step`."""
-        return self._eval_curve(
+        base = self._eval_curve(
             step,
             mode=self.mode,
             wsd_power=self.wsd_power,
             decay_ratio=self.decay_ratio,
             min_lr_ratio=self.min_lr_ratio,
         )
+        return self._apply_reheat(step, base, self.muon_reheat_warmup_steps)
 
     def adamw_multiplier(self, step: int) -> float:
         """Compute AdamW LR multiplier for 0-indexed optimizer `step`."""
         if not self.is_decoupled_adamw:
             return self.multiplier(step)
-        return self._eval_curve(
+        base = self._eval_curve(
             step,
             mode=self.adamw_mode,
             wsd_power=self.adamw_wsd_power,
             decay_ratio=self.adamw_decay_ratio,
             min_lr_ratio=self.adamw_min_lr_ratio,
         )
+        return self._apply_reheat(step, base, self.adamw_reheat_warmup_steps)
 
     def step_optimizer(self, optimizer: SupportsLRMultiplier | object, step: int) -> float:
         """Apply LR multiplier(s) for `step` to `HybridMuonAdamW` and return Muon's multiplier."""
