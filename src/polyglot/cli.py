@@ -411,8 +411,12 @@ def translate_cmd(
 @app.command("chat")
 def chat_cmd(
     checkpoint: Annotated[
-        Path | None,
-        typer.Option("--checkpoint", "-k", help="Path to trained .pt checkpoint."),
+        list[Path] | None,
+        typer.Option(
+            "--checkpoint",
+            "-k",
+            help="Path or run name of trained .pt checkpoint (repeat -k for multi-checkpoint comparison).",
+        ),
     ] = None,
     to: Annotated[
         str,
@@ -426,77 +430,135 @@ def chat_cmd(
         str,
         typer.Option("--device", help="Inference device ('auto', '5090', 'cuda:0', 'cpu')."),
     ] = "auto",
+    max_vram: Annotated[
+        float | None,
+        typer.Option("--max-vram", help="Max GPU VRAM (MiB) for simultaneously loaded checkpoints."),
+    ] = None,
+    max_ram: Annotated[
+        float | None,
+        typer.Option(
+            "--max-ram",
+            help="Max system RAM (MiB) for CPU checkpoints or CUDA swap cache (0 disables CUDA RAM cache).",
+        ),
+    ] = None,
+    max_loaded: Annotated[
+        int | None,
+        typer.Option("--max-loaded", help="Max number of checkpoints loaded simultaneously on device."),
+    ] = None,
+    history_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--history-file",
+            help="Path to persistent readline history file (default: ~/.polyglot_chat_history).",
+        ),
+    ] = None,
 ) -> None:
-    """Interactive Danish <-> English REPL keeping the model warm on GPU."""
-    ckpt_path = _resolve_checkpoint_path(checkpoint)
-    resolved_dev = resolve_device(device)
-    model, tokenizer, cfg, meta = load_checkpoint(ckpt_path, device=resolved_dev)
-    precision = "fp32" if resolved_dev.type == "cpu" else cfg.training.precision
-    translator = Translator(model, tokenizer, device=resolved_dev, precision=precision)
-
-    icfg = InferenceConfig(
-        max_new_tokens=cfg.inference.max_new_tokens,
-        num_beams=beams,
-        length_penalty=cfg.inference.length_penalty,
-        do_sample=False,
-        temperature=cfg.inference.temperature,
-        top_p=cfg.inference.top_p,
-    )
-    mode_to = to
-
-    console.print(
-        Panel(
-            f"Loaded [bold]{ckpt_path}[/bold] (step {meta['step']:,}) on [cyan]{resolved_dev}[/cyan].\n"
-            "Type any Danish or English sentence to translate.\n"
-            "Commands: [cyan]/to auto|en|da[/cyan], [cyan]/beams N[/cyan], [cyan]/sample[/cyan], [cyan]/quit[/cyan]",
-            title="Polyglot Interactive Translator",
-            border_style="cyan",
-        )
+    """Interactive Danish <-> English REPL keeping one or more models warm on GPU."""
+    from polyglot.chat import (
+        DEFAULT_HISTORY_PATH,
+        ChatState,
+        CheckpointPool,
+        LoadedCheckpoint,
+        estimate_model_bytes,
+        resolve_checkpoint_arg,
+        run_chat_repl,
+        validate_target_mode,
     )
 
-    while True:
-        try:
-            prompt_tag = f"[bold cyan](to={mode_to}, beams={1 if icfg.do_sample else icfg.num_beams})>[/bold cyan] "
-            line = console.input(prompt_tag).strip()
-        except (EOFError, KeyboardInterrupt):
-            console.print("\n[dim]Farvel / Goodbye![/dim]")
-            break
+    try:
+        initial_mode = validate_target_mode(to)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2) from exc
 
-        if not line:
-            continue
-        if line in ("/quit", "/exit", "/q"):
-            console.print("[dim]Farvel / Goodbye![/dim]")
-            break
-        if line == "/help":
-            console.print("Commands: /to auto|en|da | /beams <int> | /sample | /quit")
-            continue
-        if line.startswith("/to "):
-            arg = line.split(maxsplit=1)[1].strip().lower()
-            if arg in ("auto", "en", "da"):
-                mode_to = arg
-                console.print(f"[dim]Target language set to {mode_to!r}[/dim]")
-            else:
-                console.print("[red]Expected /to auto, /to en, or /to da[/red]")
-            continue
-        if line.startswith("/beams "):
+    if max_loaded is not None and max_loaded < 1:
+        console.print("[red]--max-loaded must be >= 1[/red]")
+        raise typer.Exit(code=2)
+    if max_vram is not None and max_vram <= 0:
+        console.print("[red]--max-vram must be > 0 MiB[/red]")
+        raise typer.Exit(code=2)
+    if max_ram is not None and max_ram < 0:
+        console.print("[red]--max-ram must be >= 0 MiB[/red]")
+        raise typer.Exit(code=2)
+
+    ckpt_paths: list[Path] = []
+    if not checkpoint:
+        ckpt_paths = [_resolve_checkpoint_path(None)]
+    else:
+        seen: set[Path] = set()
+        for raw_ckpt in checkpoint:
             try:
-                icfg.num_beams = max(1, int(line.split(maxsplit=1)[1]))
-                icfg.do_sample = False
-                console.print(f"[dim]Beam width set to {icfg.num_beams}[/dim]")
-            except ValueError:
-                console.print("[red]Expected integer beam width, e.g. /beams 4[/red]")
-            continue
-        if line == "/sample":
-            icfg.do_sample = not icfg.do_sample
-            console.print(f"[dim]Sampling {'enabled' if icfg.do_sample else 'disabled'}[/dim]")
-            continue
+                resolved = resolve_checkpoint_arg(str(raw_ckpt))
+            except FileNotFoundError as exc:
+                console.print(f"[bold red]{exc}[/bold red]")
+                raise typer.Exit(code=1) from exc
+            key = resolved.resolve()
+            if key not in seen:
+                seen.add(key)
+                ckpt_paths.append(resolved)
 
-        res = translator.translate(line, target_lang=None if mode_to == "auto" else mode_to, cfg=icfg)
-        src_lang = "da" if res.target_lang == "en" else "en"
+    resolved_dev = resolve_device(device)
+    if resolved_dev.type != "cuda" and max_vram is not None and max_ram is None:
         console.print(
-            f"  [bold green]{src_lang} -> {res.target_lang}:[/bold green] {res.translations[0]} "
-            f"[dim]({res.elapsed_sec * 1000:.0f} ms, {res.tokens_per_sec:.0f} tok/s)[/dim]"
+            "[dim]Note: --max-vram applies to CUDA devices; use --max-ram or --max-loaded to cap CPU memory.[/dim]"
         )
+
+    def _load_one(path: Path) -> LoadedCheckpoint:
+        model, tokenizer, cfg, meta = load_checkpoint(
+            path,
+            device=resolved_dev,
+            include_optimizer=False,
+        )
+        precision = "fp32" if resolved_dev.type == "cpu" else cfg.training.precision
+        tr = Translator(model, tokenizer, device=resolved_dev, precision=precision)
+        inf_defaults = InferenceConfig(
+            max_new_tokens=cfg.inference.max_new_tokens,
+            num_beams=beams,
+            length_penalty=cfg.inference.length_penalty,
+            do_sample=False,
+            temperature=cfg.inference.temperature,
+            top_p=cfg.inference.top_p,
+        )
+        return LoadedCheckpoint(
+            translator=tr,
+            step=int(meta["step"]),
+            size_bytes=estimate_model_bytes(model),
+            location="device",
+            inference_defaults=inf_defaults,
+        )
+
+    pool = CheckpointPool(
+        device=resolved_dev,
+        loader=_load_one,
+        max_vram_mb=max_vram,
+        max_ram_mb=max_ram,
+        max_loaded=max_loaded,
+    )
+    pool.set_checkpoints(ckpt_paths)
+
+    first_loaded = pool.slots[0].loaded
+    base_defaults = (
+        first_loaded.inference_defaults
+        if first_loaded is not None and first_loaded.inference_defaults is not None
+        else InferenceConfig(num_beams=beams, do_sample=False)
+    )
+    icfg = InferenceConfig(
+        max_new_tokens=base_defaults.max_new_tokens,
+        num_beams=beams,
+        length_penalty=base_defaults.length_penalty,
+        do_sample=False,
+        temperature=base_defaults.temperature,
+        top_p=base_defaults.top_p,
+    )
+    state = ChatState(mode_to=initial_mode, icfg=icfg, num_checkpoints=len(pool.slots))
+    run_chat_repl(
+        None,
+        state,
+        console,
+        device=resolved_dev,
+        history_path=DEFAULT_HISTORY_PATH if history_file is None else history_file,
+        pool=pool,
+    )
 
 
 @app.command("evaluate")
