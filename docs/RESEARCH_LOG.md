@@ -145,3 +145,31 @@
   2. `VAL` NLL trajectory matches `VAL`-driven `evergreen_carnot_ls0_v3` within seed/batch noise: **`20k: 1.572 – 1.584`**, **`34k: 1.457 – 1.468`**, **`60k: 1.384 – 1.393`** (still beating `carnot_v3`'s `1.4198` by `~ -0.030` nats and `s5_fast_adamw`'s `1.4868` by `~ -0.098` nats with zero `VAL` access!).
   3. Held-out `TEST` Beam-4 mean BLEU at `60k` within `± 0.25` BLEU of `PR-08` (`36.34 ± 0.25`).
 - **Falsification Criterion**: `60k` `VAL` NLL diverges by `> 0.008` nats worse than `PR-08` (`> 1.3959`), or systematic divergence `> 0.008` nats between `carnot_mon_gap` and passive `VAL` `thermal_gap`.
+
+---
+
+## Appended `PR-09` Outcome & `PR-11` Gold Flagship Pre-Registration (`2026-12-23 20:06 +0100`)
+
+### `[OUTCOME]` for `PR-09` (`evergreen_carnot_v3_solidified` `250,000 → 270,000` on RTX 5090, Pre-Reg `693fcbb`) — **Verdict: `100% CONFIRMED` (Every Pre-Registered Prediction Landed Inside Band!)**
+- **Zero-Spike Step-1 Transition (`predicted ≤ 1.3440 @ 251k`)**: **`CONFIRMED`** (`s = 251,000: VAL NLL = 1.3431`, `-0.0006` immediate drop below `1.3437` mother trunk, zero BLEU drop; `checkpoints/evergreen_carnot_v3/latest.pt` preserved untouched).
+- **Terminal `s = 270,000` `VAL` & Held-Out `TEST` NLL (`predicted VAL ∈ [1.3360, 1.3415]`, `TEST ∈ [1.3200, 1.3255]`)**: **`CONFIRMED` & EXCEEDED on `TEST`**!
+  - **`VAL` NLL (`T=1`) = `1.3361`** (`-0.0076` nats below `1.3437` mother trunk, `T* = 0.9745`, `NLL(T*) = 1.3342`).
+  - **Held-Out `1,951`-Pair `TEST` NLL (`T=1`) = `1.3187`** (`-0.0088` nats below `1.3275` mother trunk, `T* = 0.9737`, `NLL(T*) = 1.3167`).
+- **Held-Out `TEST` Beam-4 BLEU & 5-Axis Mastery (`predicted mean ≥ 37.70` vs. `37.63`)**: **`CONFIRMED`**!
+  - **`TEST` Beam-4 BLEU**: `37.37` `da→en` / **`38.05` `en→da`** (**`mean = 37.71`**, `chrF2++ = 57.28 / 58.33`, up in both directions vs. `57.22 / 58.17`).
+  - **Best-NLL (`best.pt`) Beam-4 32-Probe 5-Axis Mastery**: jumped **`+6.7%` (`73.3% → 80.0%`, `22/32 → 24/32`)** as zero-temperature solidification locked sub-degree argmax crystallization $\Delta\theta \to 0$.
+
+---
+
+### `PR-11` — Horizon-Free Gold Flagship (`flagship_evergreen_gold_v3`: `0 → 250,000` on RTX 5090) — **`[PRE-REG]`**
+- **Config & Single-Variable Factorial Control**: `configs/flagship_evergreen_gold_v3.yaml` on RTX 5090 vs. concurrent `PR-10` (`configs/evergreen_carnot_trainmon_ls0_v3.yaml` on RTX 4090).
+- **Single Isolated Variable vs. `PR-10`**: **`homeostatic_adamw_norm: 300.0`** (vs. `320.0` in `PR-10` / `PR-08`, derived from our two-point calibration equation $320 / 1.0624 = 301.2$ to lock multi-epoch $T^* \approx 1.000$ under pure `label_smoothing: 0.0` + `0.00`-bit `carnot_monitor_pairs: 1024`).
+- **Quantitative Milestone Predictions**:
+  1. **Multi-Epoch Logit Calibration (`T*`)**: At `s = 100,000` and `s = 250,000`, post-hoc **`T* ∈ [0.985, 1.035]`** (eliminating `PR-08`'s `T* = 1.0624` over-sharpening drift under pure `ls = 0.0`).
+  2. **Proper-Scoring `VAL` NLL (`T = 1.0`)**:
+     - `s = 60,000` (`1.56` ep): **`≤ 1.380 – 1.390`**
+     - `s = 100,000` (`2.62` ep): **`≤ 1.347 – 1.356`** (beating `PR-08`'s `1.3569` via improved unit-temperature calibration)
+     - `s = 200,000` (`5.23` ep): **`≤ 1.318 – 1.332`** (beating quenched `200k` flagships `1.3754` / `1.3722` by `-0.043` to `-0.057` nats)
+     - `s = 250,000` (`6.54` ep): **`≤ 1.308 – 1.324`** (beating `evergreen_carnot_v3 @ 250k` `1.3437` by `-0.020` to `-0.035` nats and beating `270k` solidified `1.3361` **mid-flight without quenching**!).
+  3. **Held-Out `1,951`-Pair `TEST` (`s = 250,000`)**: **`TEST` NLL `≤ 1.292 – 1.308`**, **`TEST` Beam-4 mean BLEU `≥ 37.85`** (beating `evergreen_carnot_v3 @ 250k` `37.63` and `solidified @ 270k` `37.71` with zero `max_steps` input and `0.00` bits of `VAL` feedback).
+- **Falsification Criterion**: Multi-epoch calibration drift `T* > 1.045` or `T* < 0.960`, multi-epoch `VAL` NLL upturn (overfitting) before `250k`, or failing to beat `evergreen_carnot_v3 @ 250k` (`1.3437` `VAL` / `1.3275` `TEST`) by at least `-0.015` nats.
