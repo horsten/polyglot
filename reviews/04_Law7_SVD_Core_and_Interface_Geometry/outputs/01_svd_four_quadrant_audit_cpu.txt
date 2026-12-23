@@ -1,0 +1,148 @@
+=========================================================================================
+  PACKAGE 04 — SCRIPT 01: FOUR-QUADRANT SVD SUBSPACE & LAW 8 RMSNORM HOMEOSTASIS AUDIT
+  Execution Mode: 100% CPU-Only (FP32/FP64 exact orthogonal projections)
+=========================================================================================
+
+[1] BASE CRYSTAL REFERENCE: checkpoints/flagship_tempered_200k/best.pt (step=199,000, best_val_loss=1.3754)
+    Muon 2D Matrices : 108 tensors | 51,904,512 parameters | ||W_0||_F = 496.9952
+    RMSNorm Vectors  : 32 tensors | 16,384 parameters
+    Tied Embedding   : (16384, 512) | ||E_0||_F = 265.8690
+
+    Computing exact reduced SVDs (r = 512) for all 108 base crystal matrices W_0...
+
+[2] EXACT LOCKED DEGREES-OF-FREEDOM & SPECTRAL ENERGY ACCOUNTING ON W_0:
+    (Note: `Trainer` locks `k = round(min(m, n) * ratio)` per matrix; for rectangular `1792x512`
+     SwiGLU matrices, `min(m, n) = 512`, so `k = 64` locks `64x64 = 4,096` of `917,504` entries = `0.4464%`!)
+    k   | ratio | Locked Core<->Core Entries | % of 512x512 Span | % of All 51.90M Params | % of ||W_0||_F^2 Energy
+  ------+-------+----------------------------+-------------------+------------------------+------------------------
+    16  | 0.031 |        27,648 / 51,904,512 |       0.098%      |        0.0533%         |         11.17%
+    32  | 0.062 |       110,592 / 51,904,512 |       0.391%      |        0.2131%         |         19.58%
+    64  | 0.125 |       442,368 / 51,904,512 |       1.562%      |        0.8523%         |         33.70%
+   128  | 0.250 |     1,769,472 / 51,904,512 |       6.250%      |        3.4091%         |         55.20%
+   256  | 0.500 |     7,077,888 / 51,904,512 |      25.000%      |        13.6364%         |         81.64%
+
+=========================================================================================
+[3] FOUR-QUADRANT SINGULAR-SUBSPACE DISPLACEMENT AUDIT (`Delta W = W_run - W_0`)
+    Orthogonal Projectors: P_k = U_k U_k^T, P_perp = I_m - P_k; Q_k = V_k V_k^T, Q_perp = I_n - Q_k
+    Exact Identity: ||Delta W||_F^2 == ||Core<->Core||_F^2 + ||Core<->Tail||_F^2 + ||Tail<->Core||_F^2 + ||Tail<->Tail||_F^2
+=========================================================================================
+
+--- R1_tikhonov_spring (checkpoints/revival_r1_tikhonov_spring/best.pt @ step=224,000, best_val=1.3658) ---
+    ||W||_F = 514.761 (vs W_0 496.995) | ||Delta W||_F = 65.8355 | Global Chord = 7.186 deg | 1280-D FFN Nullspace Share = 45.86%
+    k   | Core<->Core (Diag% / Shear%) | Core<->Tail | Tail<->Core | Tail<->Tail | Plastic Complement | Mean dSigma_1..k/Sigma
+  ------+------------------------------+-------------+-------------+-------------+--------------------+-----------------------
+    16  |   1.68% ( 1.52% /  0.16%)   |     2.34%   |     3.16%   |    92.82%   |        98.32%      |        +3.995%
+    32  |   2.41% ( 2.03% /  0.38%)   |     4.02%   |     6.01%   |    87.55%   |        97.59%      |        +3.590%
+    64  |   3.86% ( 2.77% /  1.09%)   |     6.92%   |    11.28%   |    77.94%   |        96.14%      |        +3.276%
+   128  |   7.38% ( 3.73% /  3.65%)   |    11.32%   |    20.32%   |    60.98%   |        92.62%      |        +3.025%
+   256  |  17.81% ( 4.72% / 13.09%)   |    15.37%   |    33.09%   |    33.73%   |        82.19%      |        +2.758%
+
+--- R2_svd_corelock_k64 (checkpoints/revival_r2_svd_corelock/best.pt @ step=224,000, best_val=1.3659) ---
+    ||W||_F = 508.147 (vs W_0 496.995) | ||Delta W||_F = 65.0826 | Global Chord = 7.315 deg | 1280-D FFN Nullspace Share = 47.07%
+    k   | Core<->Core (Diag% / Shear%) | Core<->Tail | Tail<->Core | Tail<->Tail | Plastic Complement | Mean dSigma_1..k/Sigma
+  ------+------------------------------+-------------+-------------+-------------+--------------------+-----------------------
+    16  |   0.00% ( 0.00% /  0.00%)   |     3.43%   |     3.20%   |    93.37%   |       100.00%      |        -0.000%
+    32  |   0.00% ( 0.00% /  0.00%)   |     5.27%   |     6.16%   |    88.58%   |       100.00%      |        -0.000%
+    64  |   0.00% ( 0.00% /  0.00%)   |     8.70%   |    11.93%   |    79.37%   |       100.00%      |        -0.000%
+   128  |   3.71% ( 0.81% /  2.90%)   |    12.99%   |    21.11%   |    62.19%   |        96.29%      |        +1.235%
+   256  |  14.65% ( 1.63% / 13.02%)   |    16.78%   |    34.09%   |    34.48%   |        85.35%      |        +1.705%
+
+--- R3_zpd_kl_practice (checkpoints/revival_r3_zpd_kl_practice/best.pt @ step=224,000, best_val=1.3560) ---
+    ||W||_F = 512.243 (vs W_0 496.995) | ||Delta W||_F = 65.3317 | Global Chord = 7.219 deg | 1280-D FFN Nullspace Share = 46.63%
+    k   | Core<->Core (Diag% / Shear%) | Core<->Tail | Tail<->Core | Tail<->Tail | Plastic Complement | Mean dSigma_1..k/Sigma
+  ------+------------------------------+-------------+-------------+-------------+--------------------+-----------------------
+    16  |   1.22% ( 1.06% /  0.16%)   |     2.31%   |     3.27%   |    93.20%   |        98.78%      |        +3.308%
+    32  |   1.81% ( 1.43% /  0.38%)   |     4.03%   |     6.18%   |    87.98%   |        98.19%      |        +3.001%
+    64  |   3.06% ( 1.95% /  1.11%)   |     7.00%   |    11.56%   |    78.38%   |        96.94%      |        +2.753%
+   128  |   6.35% ( 2.63% /  3.73%)   |    11.50%   |    20.76%   |    61.38%   |        93.65%      |        +2.543%
+   256  |  16.68% ( 3.31% / 13.37%)   |    15.68%   |    33.66%   |    33.98%   |        83.32%      |        +2.305%
+
+--- R4_neocortex_ema (checkpoints/revival_r4_neocortex_ema/best.pt @ step=224,000, best_val=1.3169) ---
+    ||W||_F = 525.386 (vs W_0 496.995) | ||Delta W||_F = 99.8552 | Global Chord = 10.750 deg | 1280-D FFN Nullspace Share = 46.47%
+    k   | Core<->Core (Diag% / Shear%) | Core<->Tail | Tail<->Core | Tail<->Tail | Plastic Complement | Mean dSigma_1..k/Sigma
+  ------+------------------------------+-------------+-------------+-------------+--------------------+-----------------------
+    16  |   1.50% ( 1.36% /  0.15%)   |     2.27%   |     3.05%   |    93.17%   |        98.50%      |        +5.846%
+    32  |   2.17% ( 1.81% /  0.36%)   |     3.94%   |     5.87%   |    88.02%   |        97.83%      |        +5.252%
+    64  |   3.52% ( 2.47% /  1.05%)   |     6.84%   |    11.10%   |    78.54%   |        96.48%      |        +4.789%
+   128  |   6.88% ( 3.32% /  3.56%)   |    11.28%   |    20.18%   |    61.66%   |        93.12%      |        +4.408%
+   256  |  17.14% ( 4.18% / 12.96%)   |    15.39%   |    33.23%   |    34.24%   |        82.86%      |        +3.988%
+
+--- resurrect_300k_ungated (checkpoints/probe_tempered_resurrect_300k/latest.pt @ step=230,000, best_val=1.3827) ---
+    ||W||_F = 540.539 (vs W_0 496.995) | ||Delta W||_F = 351.5826 | Global Chord = 39.334 deg | 1280-D FFN Nullspace Share = 39.60%
+    k   | Core<->Core (Diag% / Shear%) | Core<->Tail | Tail<->Core | Tail<->Tail | Plastic Complement | Mean dSigma_1..k/Sigma
+  ------+------------------------------+-------------+-------------+-------------+--------------------+-----------------------
+    16  |   0.52% ( 0.33% /  0.19%)   |     2.48%   |     2.72%   |    94.29%   |        99.48%      |        -7.971%
+    32  |   1.02% ( 0.62% /  0.40%)   |     4.28%   |     5.31%   |    89.39%   |        98.98%      |        -9.378%
+    64  |   2.40% ( 1.26% /  1.14%)   |     7.45%   |    10.17%   |    79.98%   |        97.60%      |       -11.069%
+   128  |   6.42% ( 2.54% /  3.88%)   |    12.27%   |    18.64%   |    62.66%   |        93.58%      |       -13.221%
+   256  |  19.21% ( 4.77% / 14.44%)   |    16.23%   |    30.57%   |    34.00%   |        80.79%      |       -16.487%
+
+=========================================================================================
+[4] EXACT MACHINE-PRECISION VERIFICATION OF R2 IN-SITU TOP-64 SVD CORE-LOCK
+    Testing Invariant: ||U_64^T W_R2 V_64 - Sigma_64||_F across all 108 Muon matrices
+=========================================================================================
+    Total 108-Matrix ||Sigma_64(W_0)||_F          : 288.5101
+    Unlocked R1 ||U_64^T W_R1 V_64 - Sigma_64||_F : 12.934027 (relative = 4.4830%)
+    Locked   R2 ||U_64^T W_R2 V_64 - Sigma_64||_F : 3.914083e-02 (relative = 1.356654e-02%)
+    Per-Matrix R2 Core Error: mean = 3.659269e-03 | max = 5.409631e-03 (encoder_layers.2.ffn.w_gate.weight, rel=1.349206e-02%)
+    Stored tensor dtype in R2 best.pt             : torch.float32 (note: FP32 single-precision SVD floor ~ 1e-5..1e-3)
+
+=========================================================================================
+[5] DIRECT FORENSIC TEST OF LAW 8: PRE-NORM `RMSNorm` HOMEOSTASIS & CROSS-TERM ABSORPTION
+    Comparing W_0 (199k) vs. R1 (Free Core, 224k) vs. R2 (Locked k=64 Core, 224k) [vs. R4]
+=========================================================================================
+
+  [5A] All 32 `RMSNorm` Gain Vectors (Mean across 512 channels):
+  RMSNorm Parameter                          | W_0 (199k) |  R1 (Free) |  R2 (k=64) |  d(R2-R1)% |  d(R1-W0)% |   R4 (EMA)
+  ------------------------------------------------------------------------------------------------------------------------
+  encoder_layers.0.self_attn_norm.weight     |    0.77435 |    0.79113 |    0.79264 |   +0.1913% |   +2.1673% |    0.78677
+  encoder_layers.0.ffn_norm.weight           |    0.32596 |    0.32774 |    0.32719 |   -0.1691% |   +0.5451% |    0.32680
+  encoder_layers.1.self_attn_norm.weight     |    0.37841 |    0.38375 |    0.38664 |   +0.7526% |   +1.4129% |    0.38308
+  encoder_layers.1.ffn_norm.weight           |    0.43662 |    0.44269 |    0.44262 |   -0.0165% |   +1.3910% |    0.44197
+  encoder_layers.2.self_attn_norm.weight     |    0.43452 |    0.44171 |    0.44370 |   +0.4504% |   +1.6538% |    0.44075
+  encoder_layers.2.ffn_norm.weight           |    0.53927 |    0.54670 |    0.54625 |   -0.0820% |   +1.3766% |    0.54621
+  encoder_layers.3.self_attn_norm.weight     |    0.50818 |    0.51472 |    0.51731 |   +0.5037% |   +1.2854% |    0.51356
+  encoder_layers.3.ffn_norm.weight           |    0.61880 |    0.63013 |    0.62949 |   -0.1018% |   +1.8306% |    0.62996
+  encoder_layers.4.self_attn_norm.weight     |    0.50276 |    0.50998 |    0.51312 |   +0.6153% |   +1.4363% |    0.50895
+  encoder_layers.4.ffn_norm.weight           |    0.74345 |    0.75981 |    0.75919 |   -0.0816% |   +2.2006% |    0.75991
+  encoder_layers.5.self_attn_norm.weight     |    0.44782 |    0.45708 |    0.46087 |   +0.8306% |   +2.0664% |    0.45705
+  encoder_layers.5.ffn_norm.weight           |    0.68783 |    0.69901 |    0.70031 |   +0.1861% |   +1.6258% |    0.69864
+  encoder_norm.weight                        |    0.53215 |    0.53666 |    0.54148 |   +0.8983% |   +0.8464% |    0.53395
+  decoder_layers.0.self_attn_norm.weight     |    0.70716 |    0.72705 |    0.73071 |   +0.5023% |   +2.8130% |    0.72468
+  decoder_layers.0.cross_attn_norm.weight    |    0.49620 |    0.50081 |    0.50337 |   +0.5127% |   +0.9280% |    0.49955
+  decoder_layers.0.ffn_norm.weight           |    0.32945 |    0.33239 |    0.33279 |   +0.1201% |   +0.8938% |    0.33280
+  decoder_layers.1.self_attn_norm.weight     |    0.36823 |    0.37534 |    0.37817 |   +0.7541% |   +1.9306% |    0.37536
+  decoder_layers.1.cross_attn_norm.weight    |    0.50303 |    0.51053 |    0.51201 |   +0.2896% |   +1.4915% |    0.50900
+  decoder_layers.1.ffn_norm.weight           |    0.42497 |    0.43162 |    0.43199 |   +0.0863% |   +1.5642% |    0.43231
+  decoder_layers.2.self_attn_norm.weight     |    0.46527 |    0.47113 |    0.47466 |   +0.7485% |   +1.2596% |    0.47105
+  decoder_layers.2.cross_attn_norm.weight    |    0.66923 |    0.67661 |    0.68064 |   +0.5949% |   +1.1024% |    0.67487
+  decoder_layers.2.ffn_norm.weight           |    0.52395 |    0.53377 |    0.53406 |   +0.0533% |   +1.8752% |    0.53407
+  decoder_layers.3.self_attn_norm.weight     |    0.50130 |    0.50759 |    0.51229 |   +0.9253% |   +1.2545% |    0.50740
+  decoder_layers.3.cross_attn_norm.weight    |    0.64580 |    0.65359 |    0.65868 |   +0.7793% |   +1.2063% |    0.65139
+  decoder_layers.3.ffn_norm.weight           |    0.61046 |    0.62223 |    0.62335 |   +0.1805% |   +1.9280% |    0.62140
+  decoder_layers.4.self_attn_norm.weight     |    0.66104 |    0.66798 |    0.67193 |   +0.5907% |   +1.0501% |    0.66650
+  decoder_layers.4.cross_attn_norm.weight    |    0.65379 |    0.65966 |    0.66588 |   +0.9434% |   +0.8976% |    0.65658
+  decoder_layers.4.ffn_norm.weight           |    0.70005 |    0.71349 |    0.71543 |   +0.2721% |   +1.9196% |    0.70928
+  decoder_layers.5.self_attn_norm.weight     |    0.65490 |    0.66849 |    0.67199 |   +0.5233% |   +2.0751% |    0.66290
+  decoder_layers.5.cross_attn_norm.weight    |    0.72386 |    0.73311 |    0.74024 |   +0.9732% |   +1.2776% |    0.72537
+  decoder_layers.5.ffn_norm.weight           |    0.76869 |    0.78730 |    0.78901 |   +0.2169% |   +2.4214% |    0.77404
+  decoder_norm.weight                        |    2.44731 |    2.51721 |    2.51523 |   -0.0784% |   +2.8562% |    2.60100
+
+  Summary across 32 RMSNorms: R2 > R1 in 26/32 layers | Mean hidden d(R2 - R1) = +0.4208%
+
+  [5B] Sublayer Gain & Off-Core Energy Absorption (Testing Law 8 Servo vs. Tail Absorption):
+  Family           | W_0: sig1 / Frob / g*sig1 | R1: sig1 / Frob / g*sig1  | R2: sig1 / Frob / g*sig1  | d(sig1) R2-R1 | d(g*sig1) R2-R1 | R1->R2 NonCore ||dW_perp||_F
+  -----------------+---------------------------+---------------------------+---------------------------+---------------+-----------------+-----------------------------
+  QK (512x512)     |  5.22 /  38.1 /  2.853    |  5.68 /  39.4 /  3.151    |  5.26 /  38.8 /  2.942    |     -7.351%   |      -6.634%    |  26.97 ->  27.63 (+2.47%)
+  VO (512x512)     |  3.74 /  35.2 /  2.073    |  3.99 /  36.6 /  2.248    |  3.77 /  36.0 /  2.131    |     -5.708%   |      -5.191%    |  23.74 ->  23.69 (-0.25%)
+  FFNin (1792x512) |  7.73 /  73.7 /  4.404    |  8.43 /  76.2 /  4.879    |  7.85 /  75.4 /  4.552    |     -6.906%   |      -6.702%    |  49.81 ->  50.17 (+0.72%)
+  FFNdn (512x1792) |  4.54 /  38.7 /  2.678    |  4.73 /  40.1 /  2.847    |  4.56 /  39.7 /  2.740    |     -3.739%   |      -3.772%    |  19.86 ->  19.85 (-0.07%)
+
+  [5C] Output Readout Thermostat (`shared_embedding` + `decoder_norm.weight`):
+  Checkpoint           | ||E||_F  | Mean ||e_v|| | ||e_bar|| | ||dE||_F | Mean ||de_v|| | dec_norm_g | beta_out | beta_semantic
+  ---------------------+----------+--------------+-----------+----------+---------------+------------+----------+--------------
+  W_0 (tempered_200k)  |  265.862 |     2.0738   |    1.9768 |   81.616 |      0.6208   |   2.44731  |   5.0752 |      1.5193
+  R1 (free core)       |  268.623 |     2.0953   |    1.9977 |   82.304 |      0.6274   |   2.51721  |   5.2743 |      1.5794
+  R2 (locked k=64)     |  268.613 |     2.0952   |    1.9976 |   82.312 |      0.6275   |   2.51523  |   5.2700 |      1.5783
+  R3 (ZPD + KL)        |  269.941 |     2.1056   |    1.9998 |   85.715 |      0.6553   |   2.68335  |   5.6500 |      1.7583
+  R4 (neocortex EMA)   |  269.896 |     2.1051   |    2.0002 |   85.440 |      0.6535   |   2.60100  |   5.4753 |      1.6999

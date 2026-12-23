@@ -1,0 +1,75 @@
+
+================================================================================================
+  PART 1: Theorem 11a.1 — Moving-Trajectory Hessian Bounce & Gradient-SNR Obstruction
+================================================================================================
+[1A] Finite-t Zero-Bias Identity on Fixed Weights (h = 0, E[G] = 0, mu = 0.98, N = 40,000):
+  step t=  1 | E[b_t^2]=  1.0054 | E[v_t]=  1.0054 | analytic=  1.0000 | ratio E[b^2]/E[v]=1.00000
+  step t=  5 | E[b_t^2]=  4.6670 | E[v_t]=  4.6356 | analytic=  4.6194 | ratio E[b^2]/E[v]=1.00676
+  step t= 25 | E[b_t^2]= 15.9577 | E[v_t]= 16.0689 | analytic= 16.0563 | ratio E[b^2]/E[v]=0.99308
+  step t=100 | E[b_t^2]= 24.8547 | E[v_t]= 24.8263 | analytic= 24.8084 | ratio E[b^2]/E[v]=1.00115
+
+[1B] Moving-Trajectory Quadratic Oscillator (mu = 0.98): Exact Heavy-Ball Theorem vs. Nesterov Monte-Carlo:
+    alpha*h | HB Exact Ratio | HB Sim E[b^2]/E[v] | HB E[b_{t-1}g_t] | Nest Sim E[b^2]/E[v]
+  ----------------------------------------------------------------------------------------
+     0.0020 |        0.95284 |            0.93481 |         -0.06123 |              0.85547
+     0.0040 |        0.90993 |            0.91838 |         -0.01534 |              0.78000
+     0.0080 |        0.83474 |            0.82458 |         -0.12160 |              0.62424
+     0.0180 |        0.69182 |            0.70467 |         -0.05783 |              0.43945
+     0.0400 |        0.50254 |            0.50071 |         -0.53936 |              0.24987
+
+[1C] 32x32 Orthogonalized Matrix Muon (mu=0.98):
+  Fixed-weight 80-batch accumulation : ||B_t||_F^2 / v_t = 12.0946 > 1.0 (SNR = +11.0946)
+  Live moving-trajectory orbit       : ||B_t||_F^2 / v_t median = 0.9846 (p10..p90 = 0.9173..1.0493) < 1.0!
+  -> Matches evergreen_neocortex_60k empirical median [0.695 @ 1k -> 0.916 @ 60k] < 1.0,
+     proving why max(0, ||B||^2/v - 1) clamps alpha_coh onto floor 0.08.
+
+================================================================================================
+  PART 2: Theorem 11a.2 — Contour-Integral OU Floors (Point Tether vs. Co-Moving Gauge Belay)
+================================================================================================
+[2A/2B/2C] Continuous-Time Frequency Quadrature vs. Closed-Form Contour Integrals (tau_ema = 250):
+  Regime / Parameters                          |  Closed-Form Formula |   Analytic | Quadrature |    Abs Err
+  --------------------------------------------------------------------------------------------------------
+  Pure Brownian (gamma_wd=0, gamma_tether=0)   |                1 / 2 |   0.500000 |   0.500002 |   1.75e-06
+  Model 2A: Point OU (g_ou*tau=0.30, tether=0) |   1 / [2(1 + g*tau)] |   0.384615 |   0.384618 |   2.55e-06
+  Model 2B: Flat Co-Moving Belay (wd=0, g_t*tau=0.30) |    1 / (2 + g_t*tau) |   0.434783 |   0.434785 |   2.19e-06
+  Model 2B: Flat Co-Moving Belay (wd=0, g_t*tau=0.12) |    1 / (2 + g_t*tau) |   0.471698 |   0.471700 |   1.94e-06
+  Model 2C: Unified (wd*tau=0.0825, g_t*tau=0.30) |   1/(2+2g_w*t+g_t*t) |   0.405680 |   0.405682 |   2.86e-06
+
+[2D] Discrete Finite-Horizon & Momentum Decomposition of `calibrate_neo_v2_5090.py`
+     (lr_m=0.015, wd=0.022, pull=0.08 -> sh_250, b100=0.99, b250=0.996):
+  1. Stationary White-Noise (T=20,000, mu=0.00) : V^2(100)=0.4345 | V^2(250)=0.4058 (2C exact=0.4057)
+  2. Finite-Window White-Noise (T=800, mu=0.00) : V^2(100)=0.4265 | V^2(250)=0.3875
+  3. Full Nesterov Linear Model (T=800, mu=0.97): V^2(100)=0.5541 | V^2(250)=0.4509
+  4. Live RTX 5090 Transformer Measurements (`OPTIMIZER_LAWS_AND_DYNAMICS.md` §6.4):
+       s5_fast_adamw @ 60k   : V^2(100)=0.5045 | V^2(250)=0.3955
+       tempered      @ 199k  : V^2(100)=0.5066 | V^2(250)=0.3954
+       neocortex     @ 350k  : V^2(100)=0.5094 | V^2(250)=0.4058
+     -> Note: Polar Express nonlinearly whitens momentum temporal coloration along flat gauge modes,
+        pinning V^2(250) right onto 0.395..0.406 (between Point-OU 0.3846 and Unified-2C 0.4057)!
+
+================================================================================================
+  PART 3: Synthetic Curved-Valley + Flat-Gauge SDE & Law 12b Carnot Stability Audit
+================================================================================================
+[3A] 128D Hybrid Landscape (32D Curved Functional Valley + 96D Zero-Curvature Gauge Nullspace):
+     (Basin drifts for steps 1..4,000, then freezes completely for steps 4,001..12,000)
+  Constant LR (open-loop)        | final L_shad=0.01748 L_live=0.14751 | late gap=0.09777 | V^2=0.2210 | ||B||^2/v=0.9273 | late mult=1.000+/-0.000 | ||W_gauge||=8.22
+  Live Loss-Slope (-dL_live/dt)  | final L_shad=0.00738 L_live=0.01803 | late gap=0.00488 | V^2=0.4963 | ||B||^2/v=0.9887 | late mult=0.059+/-0.010 | ||W_gauge||=3.77
+  Law 12b Carnot Thermal-Gap     | final L_shad=0.00381 L_live=0.00640 | late gap=0.00546 | V^2=0.4994 | ||B||^2/v=1.0169 | late mult=0.064+/-0.023 | ||W_gauge||=6.95
+
+[3B] Empirical Carnot Linear-Control Stability Eigenvalues lambda_ctrl = 1 - 0.35*p:
+     (Fitted from 20-point RTX 5090 live-vs-shadow surface; static AdamW floor Delta_0 subtracted for pure power p_muon)
+  Checkpoint Stage         | Above-Knee Total p_eff | lambda_above | Muon-Excess p_muon | Below-Knee lambda (p in [1,2])
+  --------------------------------------------------------------------------------------------------------------------
+  v2 @ 5k   (val=1.9704)   |                 0.6190 |       0.7833 |             1.2298 |      [0.3000, 0.6500] ⊂ (0, 1)
+  v1 @ 37k  (val=1.5577)   |                 0.3855 |       0.8651 |             1.2534 |      [0.3000, 0.6500] ⊂ (0, 1)
+  v1 @ 100k (val=1.4297)   |                 0.3947 |       0.8619 |             1.1677 |      [0.3000, 0.6500] ⊂ (0, 1)
+  neo @ 350k(val=1.2743)   |                 0.4275 |       0.8504 |             1.5818 |      [0.3000, 0.6500] ⊂ (0, 1)
+
+[3C] Law 10 Moving-Belay Secular Downhill Permeability (Discrete Exact vs. Continuous 1 / (1 + lr*pull*tau)):
+  carnot_v3 Peak Breakout (lr_m=0.0060)    | tau= 666.7 | cont= 80.65% | disc_exact= 80.64% | rel_diff=0.0070%
+  carnot_v3 Knee Cruise   (lr_m=0.00132)   | tau= 666.7 | cont= 94.98% | disc_exact= 94.98% | rel_diff=0.0004%
+  carnot_v3 Static AdamW  (lr_a=0.00115)   | tau= 666.7 | cont= 95.60% | disc_exact= 95.60% | rel_diff=0.0003%
+  carnot_v3 Deep 120k     (lr_m=0.00029)   | tau= 666.7 | cont= 98.85% | disc_exact= 98.85% | rel_diff=0.0000%
+  neocortex_v2 Launch     (lr_m=0.01650)   | tau= 500.0 | cont= 75.19% | disc_exact= 75.18% | rel_diff=0.0164%
+
+[OK] All Theorem 11a & Law 12b mathematical and SDE checks completed on CPU.
