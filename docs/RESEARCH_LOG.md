@@ -173,3 +173,25 @@
      - `s = 250,000` (`6.54` ep): **`≤ 1.308 – 1.324`** (beating `evergreen_carnot_v3 @ 250k` `1.3437` by `-0.020` to `-0.035` nats and beating `270k` solidified `1.3361` **mid-flight without quenching**!).
   3. **Held-Out `1,951`-Pair `TEST` (`s = 250,000`)**: **`TEST` NLL `≤ 1.292 – 1.308`**, **`TEST` Beam-4 mean BLEU `≥ 37.85`** (beating `evergreen_carnot_v3 @ 250k` `37.63` and `solidified @ 270k` `37.71` with zero `max_steps` input and `0.00` bits of `VAL` feedback).
 - **Falsification Criterion**: Multi-epoch calibration drift `T* > 1.045` or `T* < 0.960`, multi-epoch `VAL` NLL upturn (overfitting) before `250k`, or failing to beat `evergreen_carnot_v3 @ 250k` (`1.3437` `VAL` / `1.3275` `TEST`) by at least `-0.015` nats.
+
+---
+
+## Appended `PR-10` Outcome & `PR-12` Passive-EMA Ablation Pre-Registration (`2026-12-23 21:29 +0100`)
+
+### `[OUTCOME]` for `PR-10` (`evergreen_carnot_trainmon_ls0_v3` `0 → 60,000` on RTX 4090, Pre-Reg `693fcbb`) — **Verdict: `CONFIRMED` on Paired Thermal-Gap Invariance & All-Time `60k` `TEST` Beam-4 Record (`36.92` Mean BLEU); `PARTIAL` (`+0.0003` Over `0.008`-Nat Bound) on `60k` `VAL` NLL**
+- **Paired Thermal-Gap Invariance (`predicted median |mon_gap - val_gap| ≤ 0.004` nats)**: **`CONFIRMED`**! Across `5,000 → 60,000`, `median |carnot_mon_gap - thermal_gap| = 0.00190` nats (`mean = 0.00274` nats) even though `train_monitor` baseline loss (`1.2722 @ 60k`) is `-0.124` nats easier than OPUS-100 `VAL` (`1.3962 @ 60k`).
+- **`VAL` NLL Trajectory (`0.00` bits of `VAL` feedback)**:
+  - `20k`: `1.5855` (vs. `1.572–1.584`, `+0.0015` above band)
+  - `34k`: **`1.4621`** (`CONFIRMED` inside `1.457–1.468`, matching `VAL`-driven `PR-08` `1.4592` to `+0.0029` nats)
+  - `60k`: **`1.3962`** (`+0.0083` nats above `PR-08`'s `1.3879` — `0.0003` nats past the `1.3959` tight threshold because `-9%` lower absolute `mon_loss` held `c` `~15%` warmer late in Epoch 1, while STILL beating `evergreen_carnot_v3` `1.4198` by **`-0.0236` nats**, `120k` `flagship_tempered_120k` `1.4061` by **`-0.0099` nats in half the steps**, and `s5_fast_adamw` `1.4868` by **`-0.0906` nats** with zero `VAL` queries!).
+- **Held-Out `1,951`-Pair `TEST` Beam-4 BLEU (`predicted 36.34 ± 0.25`)**: **EXCEEDED ON THE UPSIDE (NEW ALL-TIME `60,000`-STEP `TEST` RECORD IN BOTH DIRECTIONS!)** — **`36.77` `da→en` / `37.06` `en→da` (`mean = 36.92`, `chrF2++ = 56.67 / 57.68`)**, beating `s5_fast_adamw` (`36.26 / 36.59`), `evergreen_carnot_v3` (`36.59 / 36.69`), and `VAL`-driven `PR-08` (`36.62 / 36.06`) across every translation metric with `0.00` bits of `VAL` feedback!
+
+---
+
+### `PR-12` — Active Moving-Belay (`κ = 0.06`) vs. Passive Iterate-Averaged EMA (`κ = 0.0`) Ablation (`evergreen_carnot_passive_ema_v3`: `0 → 60,000` on RTX 4090) — **`[PRE-REG]`**
+- **Config & Control**: `configs/evergreen_carnot_passive_ema_v3.yaml` on RTX 4090 vs. concurrent control `PR-11` (`configs/flagship_evergreen_gold_v3.yaml` on RTX 5090).
+- **Single Isolated Variable vs. `PR-11`**: **`ema_elastic_pull: 0.0`** (pure passive post-hoc FP32 EMA shadow crystal, `BEMA` / `Anytime Pretraining` style) vs. **`ema_elastic_pull: 0.06`** (active Moving-Belay pullback, `Law 10`) under identical `Homeo(W≤300, E≤300)`, `ls = 0.0`, and `0-VAL` `carnot_monitor_pairs: 1024`.
+- **Hypothesis (`Law 10` Transverse Gauge Tethering)**: Without active elastic pullback ($\kappa = 0$), unconstrained `36°+` zero-curvature gauge diffusion allows `||W_live - W_shadow||_F` to drift outside the local quadratic chart over $\tau_{\text{ema}} = 667$ steps, inflating `carnot_mon_gap` via nonlinear chord-averaging bias and forcing Carnot to throttle `c_k` prematurely.
+- **Quantitative Predictions**:
+  1. `PR-12` (`pull = 0.0`) exhibits higher live-vs-shadow gap at equal LR (or steeper premature Carnot `c_k` drop) and trails `PR-11` (`pull = 0.06`) by **`≥ +0.010` nats on `VAL` NLL at `s = 60,000`** (`PR-12 ≥ 1.398` vs. `PR-11 ≤ 1.388`).
+- **Explicit Falsification Criterion**: If `PR-12` (`ema_elastic_pull = 0.0`) matches within `< 0.005` nats or beats `PR-11` (`ema_elastic_pull = 0.06`) on `60k` `VAL` NLL and `60k` held-out `TEST` Beam-4 BLEU, then active elastic pullback $\kappa$ is **redundant** once Homeostatic Sphere-Cap + Closed-Loop Carnot control are active (allowing $\kappa$ to be dropped for a simpler zero-pull Carnot algorithm!).
