@@ -1,0 +1,17 @@
+# IDEAS_BACKLOG.md — Unclassified & Exploratory Ideas (Spare-GPU Queue)
+
+Living scratchpad of exploratory architectural, optimizer, and mechanistic ideas to pre-register (`AGENTS.md` §6.1) and run whenever an RTX 4090 or RTX 5090 slot opens up without an urgent flagship leg queued.
+
+---
+
+## Unclassified Random Ideas
+
+### 1. Collapse `SwiGLU` into `ReLU²` (`relu_sq`: $\max(0, x W_{\text{up}})^2 W_{\text{down}}$)
+- **Origin**: User intuition (`2026-12-23`) — collapse the 3-matrix `SwiGLU` FFN (`w_gate`, `w_up`, `w_down`) into a 2-matrix **Squared ReLU (`ReLU²`)** FFN (`F.relu(w_up(x)).square() -> w_down`).
+- **Why This Is Especially Interesting Under Hybrid Muon + Homeostatic Sphere-Cap**:
+  1. **Self-Gating Without a Third Matrix**: `ReLU²` ($z \mapsto \max(0, z)^2$) provides smooth $C^1$ quadratic self-gating and ~90–95% activation sparsity (So et al., *Primer*, 2021) without spending `33%` of the FFN parameter budget on a separate `w_gate` matrix—and is notably the native activation used in Keller Jordan's `modded-nanogpt` Muon benchmarks.
+  2. **Exact Degree-2 Scale Homogeneity**: Unlike `SwiGLU` ($z \cdot \sigma(z) \cdot u$, where $\sigma(z)$ changes functional shape as $\|W_{\text{gate}}\|_F$ varies), `ReLU²` satisfies $(\alpha z)_+^2 = \alpha^2 z_+^2$, making its functional geometry pure power-homogeneous under `RMSNorm` and Homeostatic Sphere-Cap (`W ≤ 300`).
+  3. **Two Clean Single-Variable Variants to A/B Test Under `0-VAL` Carnot (`60k` on RTX 4090)**:
+     - **Variant 1A — Direct Collapse (`d_ff = 1792`, 2 matrices → `49.30M` params, `-18.3%` total params, `-33%` FFN FLOPs & Beam-4 FFN bandwidth)**: Tests whether `w_gate` is genuine associative capacity or redundant bilinear overhead; also gives `+25%` higher training/inference throughput.
+     - **Variant 1B — Iso-Parameter / Iso-FLOP Slot Expansion (`d_ff = 2688 = 1.5 × 1792`, 2 matrices → `60.31M` params, `72` larger Muon matrices instead of `108`)**: Exact same parameter count and FLOPs as `60.31M` `SwiGLU`, trading gating parameterization for **+50% more bilingual FFN memory slots (`2,688` vs. `1,792` neurons/layer)**.
+- **Implementation Note**: `ModelConfig.ffn_type` (`src/polyglot/config.py` / `src/polyglot/model/ffn.py`) already switches cleanly between `"swiglu"` and `"gelu"`; adding `"relu_sq"` (`F.relu(self.w_up(x)).square()`) is ~6 lines of code + 1 config test.

@@ -111,6 +111,7 @@ All augmented dataset configs (`configs/augmented_60m.yaml`) MUST keep `Helsinki
 - **`docs/OPTIMIZER_LAWS_AND_DYNAMICS.md`**: Canonical theoretical monograph containing all empirical findings, derived dynamical laws ($R^* \propto \sqrt{\eta/\lambda}$, $\Delta\theta^* = \sqrt{2\eta\lambda}$, power-law Decay-to-Zero angular cooling, Muon:AdamW interface impedance matching / output inverse-temperature $\beta_{\text{out}} \propto \|e_v\|_2 \cdot \bar{\gamma}_{\text{dec}}$, Neocortex EMA Moving-Belay dynamics, and Law 12 Homeostatic Sphere-Cap WD + Closed-Loop Carnot Thermal-Gap Control), internal SVD/Frobenius audits, and sub-surface qualitative logit analyses. Update this document whenever new controlled ablations or theoretical refinements are completed.
 - **`docs/RESEARCH_LOG.md`**: Strictly **append-only** ledger of immutable pre-registered experimental predictions, falsification criteria, Git commit hashes, and observed outcomes.
 - **`ARCHITECTURE.md`**: Architectural scaling analysis, parameter budget audits, activation/depth trade-offs, and encoder-decoder vs. decoder-only deliberations.
+- **`docs/IDEAS_BACKLOG.md`**: Scratchpad of unclassified/exploratory architectural and optimizer ideas (e.g., collapsing `SwiGLU` into `ReLU²`) queued for spare GPU slots.
 - **`paper/`**: Literature surveys, novelty classifications, prior-art bibliographies, and manuscript drafts.
 
 ---
