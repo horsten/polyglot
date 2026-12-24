@@ -1,0 +1,53 @@
+# Pre-Computed Post-Review-02 Verification Digest Part 2: PR-25 (250k Unified Synthesis Flagship), PR-27 (P0-1 seed=43 Baseline), & PR-28 (P0-3 Iso-Action inv_sqrt+Hyperball+EMA External Baseline)
+# Generated on 2026-12-25 by audit_pr19_pr24.py, polyglot evaluate --compare, and scripts/tiebreak.py
+
+==============================================================================================================
+1. FULL-SPLIT VAL (1,963p), TEST (1,951p), ZERO-VAL CALIBRATION (Law 8b), & SVD SPECTRUM
+==============================================================================================================
+PR-25 (Unified 60.31M: Looped 10E_eff-6D + Zero-Drop + Carnot-v4.2 @ 250k) | step=250000 | S_Muon=173.92 | S_AdamW=28.78
+  VAL : NLL(1)=1.2665 | T*_VAL=1.0251 | NLL(T*)=1.2655 | dNLL=0.0010 | val - carnot_mon = 0.1141
+  TEST: NLL(1)=1.2551 | T*_TST=1.0238 | NLL(T*)=1.2542 | dNLL=0.0009 | T*_mon=1.0236 -> TEST(cal)=1.2542 (100.0% cap, T*_after=1.0002)
+  SVD : ||W||=303.37 | ||E||=298.91 | gamma_dec=1.5985 | SRank=67.48 | GD_spikes=21.76 | E[257+]=16.54% | E[385..480]=4.14% | E[481+]=0.75%
+  LOOP: Pass-1 inner RMSNorm mean = 0.9365 -> Pass-2 untied inner RMSNorm mean = 1.0530 (+12.4% Picard step-up)
+
+PR-27 (Review 02 P0-1 Multi-Seed Carnot-v3 seed=43 on RTX 4090 @ 60k) | step=60000 | S_Muon=138.06 | S_AdamW=50.55
+  VAL : NLL(1)=1.3931 | T*_VAL=1.0602 | NLL(T*)=1.3869 | dNLL=0.0062
+  TEST: NLL(1)=1.3748 | T*_TST=1.0583 | NLL(T*)=1.3691 | dNLL=0.0057 | T*_mon=1.0543 -> TEST(cal)=1.3691 (99.5% cap, T*_after=1.0038)
+  SVD : ||W||=303.80 | ||E||=317.67 | gamma_dec=1.3124 | SRank=52.08 | GD_spikes=48.44 | E[257+]=12.97% | E[385..480]=3.03% | E[481+]=0.53%
+  (Compare seed=42 PR-11 @ 60k: TEST NLL(1)=1.3738 -> |dTEST| = 0.0010 nats! T*_TST=1.0576, SRank=51.68)
+
+PR-28 (Review 02 P0-3 Iso-Action inv_sqrt(tau=4000) + Hyperball + EMA, carnot_control=False @ 60k) | step=60000 | S_Muon=146.28 | S_AdamW=28.04
+  VAL : NLL(1)=1.4191 | T*_VAL=1.0691 | NLL(T*)=1.4110 | dNLL=0.0081 | val_live - val = 0.0315
+  TEST: NLL(1)=1.3992 | T*_TST=1.0657 | NLL(T*)=1.3919 | dNLL=0.0073 | T*_mon=1.0680 -> TEST(cal)=1.3919 (99.9% cap, T*_after=0.9979)
+  SVD : ||W||=309.27 | ||E||=309.81 | gamma_dec=1.3250 | SRank=55.44 | GD_spikes=38.41 | E[257+]=13.97% | E[385..480]=3.33% | E[481+]=0.59%
+  (Compare 2-seed Carnot-v3 @ 60k TEST = 1.3743 +- 0.0005 -> open-loop inv_sqrt is +0.0249 nats = 24.9x multi-seed spread worse at 99.71% iso-action!)
+
+==============================================================================================================
+2. HELD-OUT TEST (1,951 PAIRS, BEAMS=4) KOEHN PAIRED BOOTSTRAP (1,000) & APPROX. RANDOMIZATION (10,000)
+==============================================================================================================
+A) PR-25 (60.31M Unified @ 250k, 3,177 tok/s) vs. PR-19 (60.31M Carnot-v4.2 @ 246k, 2,767 tok/s):
+  da->en SacreBLEU : 38.66 vs 37.97 | Delta = +0.69 | 95% CI = [+0.13, +1.26] | p_bs = 0.0120* | p_ar = 0.0177*
+  da->en chrF2++   : 58.19 vs 57.66 | Delta = +0.53 | 95% CI = [+0.15, +0.91] | p_bs = 0.0040* | p_ar = 0.0065*
+  en->da SacreBLEU : 38.94 vs 38.31 | Delta = +0.63 | 95% CI = [+0.06, +1.25] | p_bs = 0.0210* | p_ar = 0.0352*
+  en->da chrF2++   : 58.84 vs 58.62 | Delta = +0.22 | 95% CI = [-0.17, +0.61] | p_bs = 0.1099  | p_ar = 0.2747
+
+B) PR-25 (60.31M Unified @ 250k, 3,177 tok/s) vs. PR-14 (118.65M 2x-Param Carnot-v3 @ 80k, 1,008 tok/s):
+  da->en SacreBLEU : 38.66 vs 38.18 | Delta = +0.48 | 95% CI = [-0.14, +1.03] | p_bs = 0.0450* | p_ar = 0.0960
+  da->en chrF2++   : 58.19 vs 57.64 | Delta = +0.55 | 95% CI = [+0.12, +0.93] | p_bs = 0.0050* | p_ar = 0.0073*
+  en->da SacreBLEU : 38.94 vs 38.18 | Delta = +0.76 | 95% CI = [+0.18, +1.38] | p_bs = 0.0030* | p_ar = 0.0097*
+  en->da chrF2++   : 58.84 vs 58.60 | Delta = +0.24 | 95% CI = [-0.16, +0.62] | p_bs = 0.0929  | p_ar = 0.2592
+
+C) PR-28 (Open-Loop inv_sqrt+Hyperball+EMA @ 60k) vs. PR-11 (Closed-Loop Carnot-v3 @ 60k):
+  da->en SacreBLEU : 36.14 vs 36.81 | Delta = -0.67 | 95% CI = [-1.09, -0.21] | p_bs = 0.0010* | p_ar = 0.0038*
+  da->en chrF2++   : 56.19 vs 56.76 | Delta = -0.57 | 95% CI = [-0.87, -0.25] | p_bs = 0.0010* | p_ar = 0.0003*
+  en->da SacreBLEU : 36.24 vs 36.95 | Delta = -0.71 | 95% CI = [-1.74, +0.25] | p_bs = 0.0709  | p_ar = 0.1480
+  en->da chrF2++   : 57.24 vs 57.59 | Delta = -0.35 | 95% CI = [-0.70, -0.02] | p_bs = 0.0240* | p_ar = 0.0481*
+
+==============================================================================================================
+3. 56-PROBE DEEP TIEBREAKER SUMMARY (BEAMS=4)
+==============================================================================================================
+  1. flagship_neocortex_350k (60.31M, 350k)         : 68.8% (32✓ / 13~ / 11⚠) | Reasoning = 74.3% | Subword/Rare = 57.9%
+  2. flagship_looped_nodrop_carnot_v42 (PR-25, 250k): 46.4% (21✓ / 10~ / 13⚠) | Reasoning = 47.3% | Subword/Rare = 44.7%
+  3. flagship_carnot_v42_unclamped (PR-19, 246k)    : 40.2% (18✓ /  9~ / 21⚠) | Reasoning = 40.5% | Subword/Rare = 39.5%
+  4. flagship_evergreen_gold_v3 (PR-11, 249k)       : 38.4% (18✓ /  7~ / 29⚠) | Reasoning = 39.2% | Subword/Rare = 36.8%
+  5. scale_119m_carnot_v3 (PR-14 118.7M, 80k)       : 36.6% (17✓ /  7~ / 26⚠) | Reasoning = 45.9% | Subword/Rare = 18.4%
