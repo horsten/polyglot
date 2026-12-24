@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import re
 import sys
@@ -53,6 +54,7 @@ def _preparse_cpu_guard(argv: list[str]) -> bool:
 
 _IS_CPU_ONLY = _preparse_cpu_guard(sys.argv[1:])
 
+import numpy as np  # noqa: E402
 import torch  # noqa: E402
 import yaml  # noqa: E402
 from rich.console import Console  # noqa: E402
@@ -366,6 +368,84 @@ def compute_summary_metrics(
     }
 
 
+def _exact_two_sided_mcnemar_p(wins_b: int, wins_a: int) -> float:
+    """Exact two-sided binomial McNemar/sign-test p-value on discordant probe pairs `(wins_b, wins_a)`."""
+    m = wins_b + wins_a
+    if m <= 0:
+        return 1.0
+    k = min(wins_b, wins_a)
+    tail = sum(math.comb(m, i) * (0.5**m) for i in range(k + 1))
+    return min(1.0, 2.0 * tail)
+
+
+def compute_pairwise_significance(
+    probes: list[TiebreakerProbe],
+    ev_base: CheckpointEval,
+    ev_cand: CheckpointEval,
+    *,
+    n_bootstrap: int = 5000,
+    seed: int = 12345,
+) -> dict[str, dict[str, Any]]:
+    """Compute exact McNemar/sign-test p-values & paired bootstrap 95% CIs (`cand - base`).
+
+    Evaluates both:
+      - `"all"`: All evaluated probes (`n = 56` by default)
+      - `"reasoning"`: `COMMON`/`ATTESTED` pure reasoning probes (`n = 37` by default)
+    """
+    rng = np.random.default_rng(seed)
+    subsets = {
+        "all": probes,
+        "reasoning": [p for p in probes if p.coverage_tier in ("COMMON", "ATTESTED")],
+    }
+    results: dict[str, dict[str, Any]] = {}
+    for key, sub in subsets.items():
+        if not sub:
+            continue
+        a_cred = np.array([ev_base.grades[p.id].credit for p in sub], dtype=np.float64)
+        b_cred = np.array([ev_cand.grades[p.id].credit for p in sub], dtype=np.float64)
+        diffs_pct = 100.0 * (b_cred - a_cred)
+        delta_pct = float(diffs_pct.mean())
+
+        # Strict binary pass (`credit >= 1.0`) discordant pairs (exact McNemar)
+        a_pass = a_cred >= 1.0
+        b_pass = b_cred >= 1.0
+        bin_b_only = int(np.sum(b_pass & (~a_pass)))
+        bin_a_only = int(np.sum(a_pass & (~b_pass)))
+        p_mcnemar_bin = _exact_two_sided_mcnemar_p(bin_b_only, bin_a_only)
+
+        # Graded directional wins (`b > a` vs. `a > b`) exact sign test
+        grad_b_wins = int(np.sum(b_cred > a_cred))
+        grad_a_wins = int(np.sum(a_cred > b_cred))
+        p_sign_graded = _exact_two_sided_mcnemar_p(grad_b_wins, grad_a_wins)
+
+        # Paired bootstrap 95% CI & two-sided bootstrap p-value on `delta_pct`
+        n_items = len(sub)
+        idx = rng.integers(0, n_items, size=(n_bootstrap, n_items))
+        boot_means = diffs_pct[idx].mean(axis=1)
+        ci_low, ci_high = np.percentile(boot_means, [2.5, 97.5])
+        p_boot = float(
+            min(
+                1.0,
+                2.0 * min(np.mean(boot_means <= 0.0), np.mean(boot_means >= 0.0)),
+            )
+        )
+
+        results[key] = {
+            "n_probes": n_items,
+            "delta_pct": round(delta_pct, 2),
+            "ci95_low": round(float(ci_low), 2),
+            "ci95_high": round(float(ci_high), 2),
+            "binary_wins_cand": bin_b_only,
+            "binary_wins_base": bin_a_only,
+            "p_mcnemar_binary": round(p_mcnemar_bin, 4),
+            "graded_wins_cand": grad_b_wins,
+            "graded_wins_base": grad_a_wins,
+            "p_sign_graded": round(p_sign_graded, 4),
+            "p_bootstrap": round(p_boot, 4),
+        }
+    return results
+
+
 def _format_rich_badges(grade: ProbeGrade) -> str:
     if not grade.badges:
         return "[dim]· no rule hit[/dim]"
@@ -468,6 +548,43 @@ def print_rich_report(
             row.append(cell)
         cat_table.add_row(*row)
     console.print(cat_table)
+
+    # 2b. Pairwise Statistical Significance vs. Anchor Checkpoint (`evals[0]`)
+    if len(evals) >= 2:
+        anchor = evals[0]
+        sig_table = Table(
+            title=(
+                f"Pairwise Significance vs. Anchor ({rich_escape(anchor.short_label)}) — "
+                "Exact Two-Sided McNemar & 5,000-Sample Paired Bootstrap"
+            ),
+            border_style="green",
+        )
+        sig_table.add_column("Candidate", style="bold")
+        sig_table.add_column("Subset", justify="left")
+        sig_table.add_column("Δ% (95% CI)", justify="right")
+        sig_table.add_column("Binary + / −", justify="center")
+        sig_table.add_column("Exact McNemar p", justify="right")
+        sig_table.add_column("Graded + / − (Sign p)", justify="right")
+
+        for cand in evals[1:]:
+            psig = compute_pairwise_significance(probes, anchor, cand)
+            for sub_key, sub_lbl in (("all", "All Probes"), ("reasoning", "Reasoning (COMMON/ATT)")):
+                if sub_key not in psig:
+                    continue
+                st = psig[sub_key]
+                pm = st["p_mcnemar_binary"]
+                ps = st["p_sign_graded"]
+                pm_str = f"[bold green]{pm:.4f}*[/bold green]" if pm < 0.05 else f"{pm:.4f}"
+                ps_str = f"[bold green]{ps:.4f}*[/bold green]" if ps < 0.05 else f"{ps:.4f}"
+                sig_table.add_row(
+                    rich_escape(cand.short_label),
+                    f"{sub_lbl} (n={st['n_probes']})",
+                    f"{st['delta_pct']:+.1f}% [{st['ci95_low']:+.1f}, {st['ci95_high']:+.1f}]",
+                    f"+{st['binary_wins_cand']} / -{st['binary_wins_base']}",
+                    pm_str,
+                    f"+{st['graded_wins_cand']} / -{st['graded_wins_base']} ({ps_str})",
+                )
+        console.print(sig_table)
 
     # 3. Divergent Probes Detail
     selected_rows: list[tuple[TiebreakerProbe, bool]] = []
@@ -585,6 +702,28 @@ def write_markdown_report(
             cs = summaries[ev.short_label]["by_category"][cat_key]
             cells.append(f"`{cs['score_pct']:.0f}%` (`{int(cs['traps'])}⚠`)")
         md.append(f"| **{cat_title}** | `{len(c_probes)}` | " + " | ".join(cells) + " |")
+
+    if len(evals) >= 2:
+        anchor = evals[0]
+        md.extend([
+            "",
+            f"## 2b. Pairwise Statistical Significance (vs. Anchor `{anchor.short_label}`)",
+            "",
+            "| Candidate | Subset | Δ% (Paired Bootstrap 95% CI) | Binary `+ / -` | Exact McNemar `p` | Graded `+ / -` | Exact Sign `p` |",
+            "| :--- | :--- | ---: | :---: | ---: | :---: | ---: |",
+        ])
+        for cand in evals[1:]:
+            psig = compute_pairwise_significance(probes, anchor, cand)
+            for sub_key, sub_lbl in (("all", "All Probes"), ("reasoning", "Reasoning (`COMMON`/`ATTESTED`)")):
+                if sub_key not in psig:
+                    continue
+                st = psig[sub_key]
+                md.append(
+                    f"| **`{cand.short_label}`** | {sub_lbl} (`n={st['n_probes']}`) | "
+                    f"`{st['delta_pct']:+.1f}%` (`[{st['ci95_low']:+.1f}%, {st['ci95_high']:+.1f}%]`) | "
+                    f"`+{st['binary_wins_cand']} / -{st['binary_wins_base']}` | `{st['p_mcnemar_binary']:.4f}` | "
+                    f"`+{st['graded_wins_cand']} / -{st['graded_wins_base']}` | `{st['p_sign_graded']:.4f}` |"
+                )
 
     md.extend([
         "",
@@ -856,10 +995,18 @@ def main(argv: list[str] | None = None) -> int:
         console.print(f"[bold green]✓ Markdown tiebreaker report written to:[/bold green] {args.markdown}")
 
     if args.json is not None:
+        pairwise_sig = {}
+        if len(evals) >= 2:
+            anchor = evals[0]
+            for cand in evals[1:]:
+                pairwise_sig[f"{cand.short_label}_vs_{anchor.short_label}"] = compute_pairwise_significance(
+                    probes, anchor, cand
+                )
         payload = {
             "beams": max(1, args.beams),
             "device": str(resolved_dev),
             "probe_count": len(probes),
+            "pairwise_significance": pairwise_sig,
             "checkpoints": [
                 {
                     "short_label": ev.short_label,

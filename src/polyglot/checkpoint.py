@@ -14,9 +14,13 @@ only `--checkpoint path/to/best.pt` with zero external metadata files.
 from __future__ import annotations
 
 from collections.abc import Callable
+import datetime as dt
+import functools
 import io
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -44,6 +48,38 @@ def unwrap_model(model: nn.Module) -> Seq2SeqTransformer:
     if not isinstance(raw, Seq2SeqTransformer):
         raise TypeError(f"Expected Seq2SeqTransformer, got {type(raw).__name__}")
     return raw
+
+
+@functools.lru_cache(maxsize=4)
+def get_git_provenance(repo_dir: Path | None = None) -> dict[str, Any]:
+    """Return cached `(git_sha, git_dirty)` for `repo_dir` (safe fallback if outside git)."""
+    cwd = repo_dir or Path(__file__).resolve().parents[2]
+    sha = "unknown"
+    dirty = False
+    try:
+        res_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if res_sha.returncode == 0 and res_sha.stdout.strip():
+            sha = res_sha.stdout.strip()
+        res_st = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if res_st.returncode == 0:
+            dirty = bool(res_st.stdout.strip())
+    except Exception:
+        pass
+    return {"git_sha": sha, "git_dirty": dirty}
 
 
 def clean_state_dict(state_dict: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
@@ -78,6 +114,9 @@ def save_checkpoint(
     target.parent.mkdir(parents=True, exist_ok=True)
     raw_model = unwrap_model(model)
 
+    now_ts = round(time.time(), 3)
+    iso_utc = dt.datetime.fromtimestamp(now_ts, tz=dt.timezone.utc).isoformat()
+    prov = get_git_provenance()
     payload: dict[str, Any] = {
         "config": cfg.to_dict(),
         "tokenizer_json": tokenizer.to_json_str(),
@@ -87,6 +126,10 @@ def save_checkpoint(
         "epoch": epoch,
         "best_val_loss": best_val_loss,
         "metrics": metrics or {},
+        "wall_time": now_ts,
+        "timestamp_utc": iso_utc,
+        "git_sha": prov["git_sha"],
+        "git_dirty": prov["git_dirty"],
     }
 
     tmp = target.with_suffix(".tmp.pt")
@@ -225,6 +268,10 @@ def load_checkpoint(
         "epoch": int(payload.get("epoch", 0)),
         "best_val_loss": float(payload.get("best_val_loss", float("inf"))),
         "metrics": payload.get("metrics", {}),
+        "wall_time": payload.get("wall_time"),
+        "timestamp_utc": payload.get("timestamp_utc"),
+        "git_sha": payload.get("git_sha"),
+        "git_dirty": payload.get("git_dirty"),
         "optimizer_state_dict": payload.pop("optimizer_state_dict", None) if include_optimizer else None,
     }
     del payload

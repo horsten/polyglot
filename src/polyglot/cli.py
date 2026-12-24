@@ -38,7 +38,7 @@ from polyglot.model import Seq2SeqTransformer
 from polyglot.optim import partition_parameters
 from polyglot.reporting import DEFAULT_ARCHIVE_DIR, discover_run_dirs, write_comparison_reports
 from polyglot.tokenizer import PolyglotTokenizer
-from polyglot.training import Trainer, compute_corpus_metrics
+from polyglot.training import Trainer, compute_corpus_metrics, compute_paired_significance
 
 app = typer.Typer(
     name="polyglot",
@@ -591,6 +591,20 @@ def evaluate_cmd(
         str,
         typer.Option("--device", help="Evaluation device ('auto', '5090', 'cuda:0', 'cpu')."),
     ] = "auto",
+    save_hyps: Annotated[
+        Path | None,
+        typer.Option(
+            "--save-hyps",
+            help="Optional JSON output path saving decoded hypotheses, references, and paired significance.",
+        ),
+    ] = None,
+    bootstrap_samples: Annotated[
+        int,
+        typer.Option(
+            "--bootstrap-samples",
+            help="Paired bootstrap resamples (Koehn 2004) in --compare mode (default: 1000; 0 skips significance).",
+        ),
+    ] = 1000,
 ) -> None:
     """Evaluate one (or `--compare` two) checkpoints on SacreBLEU, chrF2++, and canary prompts."""
     if split not in ("val", "test"):
@@ -642,6 +656,15 @@ def evaluate_cmd(
         score_table.add_column("Speed (tok/s)", justify="right")
 
         examples: list[tuple[str, str, str, str]] = []
+        saved_single: dict[str, object] = {
+            "mode": "single",
+            "split": split,
+            "num_pairs": len(pairs),
+            "beams": icfg.num_beams,
+            "checkpoint": str(ckpt_path),
+            "step": int(meta_a["step"]),
+            "directions": {},
+        }
 
         if cfg_a.data.direction in ("both", "da-en"):
             da_srcs = [p[0] for p in pairs]
@@ -654,6 +677,12 @@ def evaluate_cmd(
                 f"{m_en['chrf2pp']:.2f}",
                 f"{res_en.tokens_per_sec:,.1f}",
             )
+            saved_single["directions"]["da->en"] = {  # type: ignore[index]
+                "metrics": m_en,
+                "srcs": da_srcs,
+                "refs": en_refs,
+                "hyps": res_en.translations,
+            }
             for s, r, h in zip(da_srcs[:2], en_refs[:2], res_en.translations[:2], strict=True):
                 examples.append(("da->en", s, r, h))
 
@@ -668,10 +697,22 @@ def evaluate_cmd(
                 f"{m_da['chrf2pp']:.2f}",
                 f"{res_da.tokens_per_sec:,.1f}",
             )
+            saved_single["directions"]["en->da"] = {  # type: ignore[index]
+                "metrics": m_da,
+                "srcs": en_srcs,
+                "refs": da_refs,
+                "hyps": res_da.translations,
+            }
             for s, r, h in zip(en_srcs[:2], da_refs[:2], res_da.translations[:2], strict=True):
                 examples.append(("en->da", s, r, h))
 
         console.print(score_table)
+        if save_hyps is not None:
+            import json as _json
+
+            save_hyps.parent.mkdir(parents=True, exist_ok=True)
+            save_hyps.write_text(_json.dumps(saved_single, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            console.print(f"[green]✓ Saved hypotheses bundle ->[/green] {save_hyps}")
         for direction_tag, src_s, ref_s, hyp_s in examples:
             console.print(
                 f"[cyan][{direction_tag}][/cyan] [dim]SRC:[/dim] {src_s}\n"
@@ -695,6 +736,32 @@ def evaluate_cmd(
     cmp_table.add_column(label_b, justify="right")
     cmp_table.add_column("Delta (B - A)", justify="right")
 
+    run_sig = bootstrap_samples > 0 and len(pairs) >= 2
+    sig_table = Table(
+        title=(
+            f"Paired Statistical Significance (B - A | n={len(pairs):,} pairs | "
+            f"bootstrap={bootstrap_samples:,}, approx_rand=10,000)"
+        ),
+        border_style="cyan",
+    )
+    sig_table.add_column("Direction & Metric", style="bold")
+    sig_table.add_column("Delta (B - A)", justify="right")
+    sig_table.add_column("95% Paired Bootstrap CI", justify="right")
+    sig_table.add_column("p (Bootstrap)", justify="right")
+    sig_table.add_column("p (Approx. Rand.)", justify="right")
+
+    saved_cmp: dict[str, object] = {
+        "mode": "compare",
+        "split": split,
+        "num_pairs": len(pairs),
+        "beams": icfg.num_beams,
+        "checkpoint_a": str(ckpt_path),
+        "step_a": int(meta_a["step"]),
+        "checkpoint_b": str(compare),
+        "step_b": int(meta_b["step"]),
+        "directions": {},
+    }
+
     da_srcs = [p[0] for p in pairs]
     en_refs = [p[1] for p in pairs]
     for dir_title, srcs, refs, tgt_lang in (
@@ -705,6 +772,20 @@ def evaluate_cmd(
         hyps_b = trans_b.translate_batch(srcs, target_lang=tgt_lang, cfg=icfg).translations  # type: ignore[arg-type]
         ma = compute_corpus_metrics(hyps_a, refs)
         mb = compute_corpus_metrics(hyps_b, refs)
+        sig_res = (
+            compute_paired_significance(hyps_a, hyps_b, refs, n_bootstrap=bootstrap_samples)
+            if run_sig
+            else {}
+        )
+        saved_cmp["directions"][dir_title] = {  # type: ignore[index]
+            "metrics_a": ma,
+            "metrics_b": mb,
+            "significance": sig_res,
+            "srcs": srcs,
+            "refs": refs,
+            "hyps_a": hyps_a,
+            "hyps_b": hyps_b,
+        }
         for mkey, mlabel in (("bleu", "SacreBLEU"), ("chrf2pp", "chrF2++")):
             diff = mb[mkey] - ma[mkey]
             color = "green" if diff > 0.05 else ("red" if diff < -0.05 else "dim")
@@ -714,7 +795,35 @@ def evaluate_cmd(
                 f"{mb[mkey]:.2f}",
                 f"[{color}]{diff:+.2f}[/{color}]",
             )
+            if run_sig:
+                msig = sig_res.get(mkey, {})
+                lo = msig.get("delta_ci95_low")
+                hi = msig.get("delta_ci95_high")
+                pbs = msig.get("p_bootstrap")
+                par = msig.get("p_approx_rand")
+                ci_str = f"[{lo:+.2f}, {hi:+.2f}]" if lo is not None and hi is not None else "—"
+                pbs_str = f"{pbs:.4f}" if pbs is not None else "—"
+                par_str = f"{par:.4f}" if par is not None else "—"
+                if pbs is not None and pbs < 0.05:
+                    pbs_str = f"[bold green]{pbs_str}*[/bold green]"
+                if par is not None and par < 0.05:
+                    par_str = f"[bold green]{par_str}*[/bold green]"
+                sig_table.add_row(
+                    f"{dir_title} {mlabel}",
+                    f"[{color}]{diff:+.2f}[/{color}]",
+                    ci_str,
+                    pbs_str,
+                    par_str,
+                )
     console.print(cmp_table)
+    if run_sig:
+        console.print(sig_table)
+    if save_hyps is not None:
+        import json as _json
+
+        save_hyps.parent.mkdir(parents=True, exist_ok=True)
+        save_hyps.write_text(_json.dumps(saved_cmp, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        console.print(f"[green]✓ Saved paired hypotheses & significance bundle ->[/green] {save_hyps}")
 
     # Side-by-side translations on val/test pair 0 + curated canary prompts
     canary_items: list[tuple[str, str]] = []

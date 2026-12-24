@@ -424,6 +424,24 @@ class Trainer:
             stale_tmp.unlink(missing_ok=True)
         self.cfg.save_yaml(self.output_dir / "config.yaml")
         self.metrics_log_path = self.output_dir / "metrics.jsonl"
+        from polyglot.checkpoint import get_git_provenance
+        import datetime as _dt
+
+        self._git_prov = get_git_provenance()
+        now_init = round(time.time(), 3)
+        prov_rec = {
+            "event": "resume" if resume_from is not None else "init",
+            "start_step": self.start_step,
+            "max_steps": self.cfg.training.max_steps,
+            "resume_from": str(resume_from) if resume_from is not None else None,
+            "device": str(self.device),
+            "wall_time": now_init,
+            "timestamp_utc": _dt.datetime.fromtimestamp(now_init, tz=_dt.timezone.utc).isoformat(),
+            "git_sha": self._git_prov["git_sha"],
+            "git_dirty": self._git_prov["git_dirty"],
+        }
+        with (self.output_dir / "provenance.jsonl").open("a", encoding="utf-8") as prov_fh:
+            prov_fh.write(json.dumps(prov_rec, ensure_ascii=False) + "\n")
 
         self._stop_requested = False
         self._interrupt_count = 0
@@ -915,8 +933,15 @@ class Trainer:
         return metrics
 
     def _log_metrics(self, record: dict[str, Any]) -> None:
+        stamped = {
+            **record,
+            "wall_time": round(time.time(), 3),
+            "git_sha": str(self._git_prov.get("git_sha", "unknown"))[:12],
+        }
+        if self._git_prov.get("git_dirty"):
+            stamped["git_dirty"] = True
         with self.metrics_log_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            handle.write(json.dumps(stamped, ensure_ascii=False) + "\n")
 
     def _print_banner(self) -> None:
         routing = self.optimizer.routing
