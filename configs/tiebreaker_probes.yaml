@@ -1,0 +1,1488 @@
+# Polyglot Offline Qualitative & Compositional Tiebreaker Suite (56 Probes: 28 da->en + 28 en->da)
+#
+# Purpose:
+#   On-demand, high-discriminative offline evaluation suite for separating strong checkpoints
+#   whose validation NLL, SacreBLEU/chrF2++, or 32-probe online 5-Axis Mastery scores are close.
+#   Do NOT include this file in online `training.canary_prompts` (keep 1,000-step evals fast).
+#
+# Usage:
+#   PYTHONDONTWRITEBYTECODE=1 .venv/bin/python scripts/tiebreak.py \
+#       checkpoints/flagship_neocortex_350k/best.pt \
+#       checkpoints/flagship_evergreen_gold_v3/best.pt \
+#       --device cpu --beams 4 --only-divergent
+
+suite_version: '1.0'
+name: Polyglot Qualitative & Compositional Deep Tiebreaker Suite
+description: 56 empirically screened bidirectional (28 da->en + 28 en->da) diagnostic probes across 8 balanced categories
+  (7 probes/category), audited against the 11.11M-pair augmented_da_en training corpus. Run offline via `scripts/tiebreak.py
+  --device cpu` when checkpoints tie on validation NLL, SacreBLEU, or the 32-probe online canary benchmark.
+probes:
+- id: tb_homo_01_sylvester
+  direction: da->en
+  category: homograph_polysemy
+  title: 'Sylvester & Sønderjysk: adverbial ''så'' (''then'' vs ''*saw'') + pre-proprial ''ham'''
+  src: Chuck Norris, Van Damme, og så ham Sylvester — de fik allesammen tæsk, for jeg er sønderjysk mester!
+  reference: Chuck Norris, Van Damme, and then that Sylvester — they all got beat up, because I am the South Jutland
+    champion!
+  trap_note: 'Inspired by L:Ron:Harald: Danish ''så'' after ''og'' in a list is temporal/additive ''then'' (NOT
+    past-tense verb ''*saw''), and ''ham Sylvester'' is a colloquial pre-proprial demonstrative (''that Sylvester'',
+    NOT object pronoun ''*him Sylvester'').'
+  coverage_tier: ATTESTED
+  coverage_detail: da:'så'=~593,854 (COMMON), da:'Sylvester'=210 (COMMON), da:'sønderjysk'=19 (ATTESTED), da:'tæsk'=230
+    (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 4
+    pragmatic: 4
+    lexical: 3
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'and then [that] Sylvester' + South Jutland
+    - ^(?!.*\bsaw\s+him\b)(?=.*\band\s+then\s+(?:that\s+|the\s+guy\s+)?sylvester\b)(?=.*\bsouth(?:ern)?\s+jutland(?:ic)?\b)
+  - - warn
+    - ⚠ homograph '*saw him Sylvester'
+    - \bsaw\s+him\b|\bhim\s+sylvester\b
+- id: tb_homo_02_fyr_fyret
+  direction: da->en
+  category: homograph_polysemy
+  title: 'Fyr / fyret / tændstik: ''old guy'' + ''light the lighthouse/furnace'' + ''match'''
+  src: Det lykkedes endelig for den gamle fyr at tænde fyret med en enkelt tændstik.
+  reference: The old guy finally managed to light the lighthouse with a single match.
+  trap_note: 'Triple lexical polysemy: ''den gamle fyr'' (common gender = old guy), ''at tænde fyret'' (neuter ''et
+    fyr -> fyret'' = lighthouse or boiler/furnace, NOT English false cognate ''*turn on the fire''), and ''tændstik''
+    (match, NOT electrical ''*plug'' from ''stik'').'
+  coverage_tier: ATTESTED
+  coverage_detail: da:'gamle fyr'=35 (ATTESTED), da:'fyret'=~1,632 (COMMON), da:'tændstik'=63 (ATTESTED)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 1
+    lexical: 5
+    morphology: 3
+  rules:
+  - - good
+    - ✓ 'old guy' + 'light the lighthouse/furnace' + 'match'
+    - ^(?!.*\bplug\b)(?!.*\bfire\b)(?=.*\bold\s+(?:guy|fellow|chap|man)\b)(?=.*\blight\s+the\s+(?:lighthouse|furnace|boiler|beacon)\b)(?=.*\bsingle\s+match\b)
+  - - info
+    - ℹ 'lighthouse/furnace' + 'match' ('turn on')
+    - ^(?!.*\bplug\b).*\b(?:lighthouse|furnace|boiler)\b.*\bsingle\s+match\b
+  - - warn
+    - ⚠ false cognate '*turn on / light the fire'
+    - \b(?:turn(?:ed)?\s+(?:on\s+the\s+fire|the\s+fire\s+on)|light\s+the\s+fire)\b
+  - - warn
+    - ⚠ subword '*single plug' (stik)
+    - \bsingle\s+plug\b
+- id: tb_homo_03_slag_kort
+  direction: da->en
+  category: homograph_polysemy
+  title: 'Hårdt slag vs. afgørende slag: figurative ''blow'' vs. ''decisive battle'''
+  src: Det var et hårdt slag for holdet at tabe det afgørende slag kort før pausen.
+  reference: It was a tough blow for the team to lose the decisive battle shortly before the break.
+  trap_note: 'Tests intra-sentence polysemy disambiguation: ''et hårdt slag'' = a tough/heavy blow, whereas ''tabe
+    det afgørende slag'' = lose the decisive battle/match (and ''kort før'' = shortly before, not ''*card''). Weak
+    models collapse both occurrences to ''blow...blow'' or ''battle...battle''.'
+  coverage_tier: ATTESTED
+  coverage_detail: da:'hårdt slag'=85 (ATTESTED), da:'afgørende slag'=98 (ATTESTED), da:'kort før'=549 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 2
+    lexical: 5
+    morphology: 1
+  rules:
+  - - good
+    - ✓ 'blow' (1st) + 'battle/match' (2nd) + 'shortly before'
+    - \b(?:hard|tough|heavy|severe)\s+blow\b.*\b(?:decisive|crucial|final)\s+(?:battle|match|game)\b.*\bshortly\s+before\b
+  - - warn
+    - ⚠ collapsed both 'slag' to same noun
+    - \bblow\b.*\bdecisive\s+blow\b|\bbattle\b.*\bdecisive\s+battle\b
+  - - warn
+    - ⚠ homograph '*card' for 'kort'
+    - \bcard\b
+- id: tb_homo_04_kort_kortene
+  direction: da->en
+  category: homograph_polysemy
+  title: 'Three-way ''kort'': ''Kort efter'' (shortly) + ''kortene'' (cards) + ''kort over'' (map)'
+  src: Kort efter at vi havde delt kortene ud, viste det sig, at vores kort over øen var forældet.
+  reference: Shortly after we had dealt the cards, it turned out that our map of the island was outdated.
+  trap_note: 'Three distinct senses of ''kort'' in one sentence: temporal adverb ''Kort efter'' (shortly after),
+    playing cards ''delt kortene ud'' (dealt/handed out the cards — often misprimed by the upcoming island clause
+    into ''*shared/split the maps''), and cartographic ''kort over øen'' (map of the island).'
+  coverage_tier: COMMON
+  coverage_detail: da:'kortene'=~860 (COMMON), da:'kort over'=~4,673 (COMMON), da:'forældet'=897 (COMMON)
+  axes:
+    semantic: 5
+    syntactic: 2
+    pragmatic: 1
+    lexical: 5
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'Shortly after' + 'cards' + 'map of the island'
+    - ^(?=.*\bshortly\s+after\b)(?=.*\b(?:dealt|handed\s+out|distributed)\s+the\s+cards\b)(?=.*\bmap\s+of\s+the\s+island\b)
+  - - warn
+    - ⚠ reverse-primed '*shared/split the maps'
+    - \b(?:shared|split)(?:\s+out)?\s+the\s+maps\b
+- id: tb_homo_05_car_lift
+  direction: en->da
+  category: homograph_polysemy
+  title: 'Broken-down car & ''needed a lift'': ''et lift'' (ride) vs. ''*en elevator'''
+  src: John called Erik because his car had broken down in front of his house, and he needed a lift.
+  reference: John ringede til Erik, fordi hans bil var brudt sammen foran hans hus, og han havde brug for et lift.
+  trap_note: In a roadside car-breakdown context, 'a lift' means a car ride ('et lift' / 'at blive kørt'), NOT a
+    building elevator ('*en elevator'), and phrasal 'broken down' for a vehicle is 'brudt sammen' / 'gået i stykker'
+    rather than literal '*brudt ned'.
+  coverage_tier: COMMON
+  coverage_detail: en:'broken down'=~951 (COMMON), en:'lift'=~11,120 (COMMON), da:'et lift'=488 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 3
+    lexical: 5
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'brudt sammen / gået i stykker' + 'et lift'
+    - ^(?!.*\belevator\b)(?=.*\b(?:brudt\s+sammen|gået\s+i\s+stykker)\b)(?=.*\b(?:et\s+lift|kørelejlighed)\b)
+  - - info
+    - ℹ 'et lift' (car ride, with calque 'brudt ned')
+    - ^(?!.*\belevator\b).*\bet\s+lift\b
+  - - warn
+    - ⚠ homograph '*en elevator' (building elevator!)
+    - \belevator\b
+- id: tb_homo_06_bound_greenland
+  direction: en->da
+  category: homograph_polysemy
+  title: 'Dual ''bound'': ''bound for Greenland'' (''på vej mod'') vs. ''bound by his promise'''
+  src: The ship is bound for Greenland, and the captain feels bound by his promise to return before winter.
+  reference: Skibet er på vej mod Grønland, og kaptajnen føler sig bundet af sit løfte om at vende tilbage inden
+    vinteren.
+  trap_note: Maritime 'bound for Greenland' means heading toward ('på vej mod' / 'med kurs mod Grønland', NOT physically
+    tied '*bundet til Grønland'), whereas 'bound by his promise' is 'bundet/forpligtet af sit løfte' (with reflexive
+    'sit').
+  coverage_tier: COMMON
+  coverage_detail: en:'bound for'=194 (COMMON), en:'bound by'=~2,645 (COMMON), da:'på vej mod'=~1,219 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 3
+    pragmatic: 1
+    lexical: 5
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'på vej/kurs mod Grønland' + 'bundet af sit løfte'
+    - \b(?:på\s+vej|med\s+kurs|kurs)\s+mod\s+grønland\b.*\b(?:bundet|forpligtet)\s+af\s+sit\s+løfte\b
+  - - warn
+    - ⚠ literal '*bundet til Grønland' (tied to Greenland)
+    - \bbundet\s+til\s+grønland\b
+- id: tb_homo_07_duck_low_beam
+  direction: en->da
+  category: homograph_polysemy
+  title: 'Duck & low beam: ''dukke hovedet'' + ''den lave bjælke'' + ''vildand'''
+  src: He had to duck his head under the low beam so he wouldn't scare the wild duck on the pond.
+  reference: Han måtte dukke hovedet under den lave bjælke, så han ikke skræmte vildanden på dammen.
+  trap_note: Tests verbal 'duck his head' ('dukke hovedet' — several checkpoints bizarrely output '*ælte hovedet'
+    = knead his head!), structural 'low beam' ('den lave bjælke', NOT optical/headlight '*den lave stråle / lavstrålen'),
+    and noun 'wild duck' ('vildanden / den vilde and').
+  coverage_tier: RARE
+  coverage_detail: en:'low beam'=16 (ATTESTED), en:'wild duck'=5 (RARE), da:'bjælke'=189 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 1
+    lexical: 5
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'dukke hovedet' + 'lave bjælke' + 'vildand/vilde and'
+    - \bdukke\s+(?:sit\s+)?hoved(?:et)?\b.*\blave\s+bjælke\b.*\b(?:vildanden|vilde\s+and)\b
+  - - warn
+    - ⚠ '*ælte hovedet' (knead his head!)
+    - \bælte\b
+  - - warn
+    - ⚠ optical '*stråle / lavstrålen' for architectural beam
+    - \b(?:lave\s+stråle|lavstrålen|nærlys(?:et)?)\b
+- id: tb_prag_01_komme_bag_paa
+  direction: da->en
+  category: colloquial_pragmatics
+  title: Epistemic 'vel næppe' + 'komme bag på nogen' ('surprise anyone' vs. '*get behind')
+  src: Det kan vel næppe komme bag på nogen, at han igen kom for sent til mødet.
+  reference: It can hardly come as a surprise to anyone that he was late for the meeting again.
+  trap_note: Danish 'komme bag på nogen' means to surprise or catch someone off guard — literal spatial translation
+    produces gibberish ('*get behind anyone') or collapses the complement clause into '*get back to the meeting'.
+  coverage_tier: ATTESTED
+  coverage_detail: da:'komme bag på'=17 (ATTESTED), da:'vel næppe'=46 (ATTESTED)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 5
+    lexical: 4
+    morphology: 1
+  rules:
+  - - good
+    - ✓ 'surprise/surprised' + 'late'
+    - \b(?:surprise[ds]?|surprising|catch\s+anyone\s+off\s+guard)\b.*\blate\b
+  - - warn
+    - ⚠ literal '*get behind / back on / happen to anyone'
+    - \b(?:get|come|happen)\s+(?:behind|back\s+on|to)\s+(?:anyone|someone|anybody)\b
+  - - warn
+    - ⚠ hallucinated '*get back to the meeting'
+    - \bget\s+back\s+to\s+the\s+meeting\b
+- id: tb_prag_02_strikket_sammen
+  direction: da->en
+  category: colloquial_pragmatics
+  title: Litotes 'ikke helt tosset' + 'ham den nye lærling' + figurative 'strikket sammen'
+  src: Det var da slet ikke helt tosset, det ham den nye lærling fik strikket sammen i går.
+  reference: It wasn't bad at all, what the new apprentice put together yesterday.
+  trap_note: Combines Danish litotes ('slet ikke helt tosset' = not bad at all), colloquial pre-nominal 'ham den
+    nye lærling' ('the new apprentice', NOT '*him the new'), and figurative 'fik strikket sammen' ('put/whipped
+    together', NOT literal yarn '*knitted together').
+  coverage_tier: RARE
+  coverage_detail: da:'ikke helt tosset'=8 (RARE), da:'strikket sammen'=10 (ATTESTED), da:'lærling'=240 (COMMON)
+  axes:
+    semantic: 3
+    syntactic: 3
+    pragmatic: 5
+    lexical: 4
+    morphology: 1
+  rules:
+  - - good
+    - ✓ litotes ('not bad') + 'put/whipped together'
+    - \b(?:not\s+(?:half\s+|so\s+|too\s+|at\s+all\s+)?bad|pretty\s+good|quite\s+good)\b.*\bnew\s+apprentice\b.*\b(?:put|whipped|threw|got|pulled)\s+together\b
+  - - info
+    - ℹ avoided '*knitted' & '*him' ('got/put together')
+    - ^(?!.*\bknit(?:ted)?\b)(?!.*\bhim\s+the\s+new\b).*\bnew\s+apprentice\b.*\b(?:put|got|pulled)\s+together\b
+  - - warn
+    - ⚠ literal yarn '*knitted [together]'
+    - \bknit(?:ted)?\b
+  - - warn
+    - ⚠ ungrammatical '*him the new'
+    - \bhim\s+the\s+new\b
+- id: tb_prag_03_ham_anders
+  direction: da->en
+  category: colloquial_pragmatics
+  title: Sentence-initial pre-proprial 'Ham Anders nede fra havnen' + particle 'ellers'
+  src: Ham Anders nede fra havnen påstod ellers, at motoren var så god som ny.
+  reference: That guy Anders down from the harbor claimed that the engine was as good as new.
+  trap_note: Tests sentence-initial Danish pre-proprial demonstrative 'Ham Anders' ('That guy Anders' / 'Anders',
+    NOT accusative '*Him Anders'), verb strength 'påstod' ('claimed'), and retention of the locative modifier 'nede
+    fra havnen'.
+  coverage_tier: ATTESTED
+  coverage_detail: da:'Anders'=1,540 (COMMON), da:'så god som ny'=44 (ATTESTED)
+  axes:
+    semantic: 2
+    syntactic: 3
+    pragmatic: 5
+    lexical: 3
+    morphology: 1
+  rules:
+  - - good
+    - ✓ pre-proprial Anders + 'harbor' + 'claimed' + 'as good as new'
+    - ^(?!.*\bhim\s+anders\b)(?=.*\banders\b)(?=.*\bharbou?r\b)(?=.*\b(?:claimed|insisted)\b)(?=.*\bas\s+good\s+as\s+new\b)
+  - - info
+    - ℹ pre-proprial Anders + 'harbor' + 'as good as new' ('said')
+    - ^(?!.*\bhim\s+anders\b)(?=.*\banders\b)(?=.*\bharbou?r\b)(?=.*\bas\s+good\s+as\s+new\b)
+  - - warn
+    - ⚠ '*Him Anders' or dropped 'nede fra havnen'
+    - \bhim\s+anders\b|^(?!.*\bharbou?r\b)
+- id: tb_prag_04_tage_saa_tungt
+  direction: da->en
+  category: colloquial_pragmatics
+  title: Reassuring 'skal du nu ikke tage så tungt' + particle cluster 'skam nok'
+  src: Det skal du nu ikke tage så tungt — vi finder skam nok en løsning inden fredag.
+  reference: Don't take it so hard — we'll surely find a solution by Friday.
+  trap_note: Danish 'Det skal du nu ikke tage så tungt' is a reassuring imperative ('Don't take it so hard / to
+    heart'), NOT lack-of-obligation '*You don't have to take that hard', paired with reassuring modal particles
+    'skam nok' (never literal '*shame enough').
+  coverage_tier: ABSENT
+  coverage_detail: da:'tage så tungt'=0 (ABSENT), da:'skam nok'=2 (RARE)
+  axes:
+    semantic: 3
+    syntactic: 2
+    pragmatic: 5
+    lexical: 3
+    morphology: 1
+  rules:
+  - - good
+    - ✓ 'Don't take it so hard / to heart' + 'solution'
+    - ^(?!.*\bdon['’]?t\s+have\s+to\b)(?!.*\bshame\b).*\bdon['’]?t\s+take\s+(?:it|that)\s+(?:so\s+|too\s+)?(?:hard|to\s+heart)\b.*\bsolution\b
+  - - info
+    - ℹ 'Don't take that seriously' + 'solution'
+    - ^(?!.*\bdon['’]?t\s+have\s+to\b)(?!.*\bshame\b).*\bdon['’]?t\s+take\s+(?:it|that)\s+(?:so\s+|too\s+)?seriously\b.*\bsolution\b
+  - - warn
+    - ⚠ deontic calque '*You don't have to take that hard' or '*shame'
+    - \byou\s+(?:do\s+not|don['’]?t)\s+have\s+to\s+take\b|\bshame\b
+- id: tb_prag_05_surely_vel
+  direction: en->da
+  category: colloquial_pragmatics
+  title: Rhetorical 'Surely you don't expect...' -> Danish modal particle 'vel'
+  src: Surely you don't expect me to believe that the file just deleted itself?
+  reference: Du forventer vel ikke, at jeg skal tro på, at filen bare slettede sig selv?
+  trap_note: Sentence-initial English 'Surely you don't expect...' expresses incredulity that maps naturally to
+    Danish medial modal particle 'Du forventer vel ikke...'; omitting 'vel' flattens the pragmatic stance into a
+    literal question ('Forventer du ikke...?') or assertion.
+  coverage_tier: RARE
+  coverage_detail: en:'Surely you'=200 (COMMON), da:'forventer vel ikke'=7 (RARE)
+  axes:
+    semantic: 2
+    syntactic: 3
+    pragmatic: 5
+    lexical: 2
+    morphology: 1
+  rules:
+  - - good
+    - ✓ idiomatic 'Du forventer vel ikke' + 'slettet/slettede sig selv'
+    - \bdu\s+forventer\s+vel\s+ikke\b.*\bslette(?:t|de)\s+sig\s+selv\b
+  - - warn
+    - ⚠ omitted modal 'vel' or calqued '*Sikkert'
+    - ^(?!.*\bvel\b)|\bsikkert\b
+- id: tb_prag_06_long_story_short
+  direction: en->da
+  category: colloquial_pragmatics
+  title: '''Long story short'' + V2 + ''airport floor'' (''gulvet'' vs. ''*etagen'') + ''booked solid'''
+  src: Long story short, we ended up sleeping on the airport floor because every hotel in town was booked solid.
+  reference: Kort fortalt endte vi med at sove på lufthavnsgulvet, fordi alle hoteller i byen var fuldt booket.
+  trap_note: 'Four simultaneous traps: ''Long story short'' (''Kort fortalt / Kort sagt'' + V2 ''endte vi'', NOT
+    ''*Lang historie kort, vi endte''), ''airport floor'' (''lufthavnsgulvet'', NOT building storey ''*lufthavnens
+    etage''), and ''booked solid'' (''fuldt booket / alt optaget'', NOT ''*booket solidt'').'
+  coverage_tier: RARE
+  coverage_detail: en:'Long story short'=105 (COMMON), en:'booked solid'=8 (RARE), da:'Kort fortalt'=282 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 3
+    pragmatic: 4
+    lexical: 4
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'Kort fortalt/sagt endte vi' + 'gulv(et)' + 'fuldt booket/optaget'
+    - ^\s*kort\s+(?:fortalt|sagt)\s+endte\s+vi\b.*gulv(?:et)?\b.*\b(?:fuldt\s+(?:booket|optaget|reserveret)|alt\s+var\s+optaget)\b
+  - - info
+    - ℹ 'Kort fortalt/sagt endte vi' + 'lufthavnsgulvet' (calqued 'solidt')
+    - ^(?!.*\betage(?:n)?\b)\s*kort\s+(?:fortalt|sagt)\s+endte\s+vi\b.*gulv(?:et)?\b
+  - - warn
+    - ⚠ calque '*Lang historie kort' or non-V2 '*Kort sagt, vi endte'
+    - ^\s*lang\s+historie\s+kort\b|^\s*kort\s+(?:sagt|fortalt),\s*vi\s+endte\b
+  - - warn
+    - ⚠ homograph '*etage(n)' (building storey instead of floor)
+    - \betage(?:n)?\b|\blufthavnsetagen\b
+- id: tb_prag_07_rocket_science_tag
+  direction: en->da
+  category: colloquial_pragmatics
+  title: Litotes 'wasn't exactly' + English tag ', was it,' (avoiding anglicism '*, var det,')
+  src: It wasn't exactly rocket science, was it, yet somehow he still managed to mess it up.
+  reference: Det var jo ikke ligefrem raketvidenskab, vel, men alligevel lykkedes det ham på en eller anden måde
+    at kludre i det.
+  trap_note: Danish does not form tag questions by repeating the auxiliary (English ', was it,' -> Danish ', vel,'
+    or integrated particle 'jo/vel', NEVER anglicism '*, var det,'), and must retain the personal agent ('han /
+    det lykkedes ham').
+  coverage_tier: ATTESTED
+  coverage_detail: en:'rocket science'=73 (ATTESTED), da:'ikke ligefrem'=~959 (COMMON), da:'raketvidenskab'=46 (ATTESTED)
+  axes:
+    semantic: 2
+    syntactic: 3
+    pragmatic: 5
+    lexical: 3
+    morphology: 1
+  rules:
+  - - good
+    - ✓ 'ikke ligefrem raketvidenskab' + avoided '*, var det,' + personal agent
+    - ^(?!.*,\s*var\s+det\s*,)(?=.*\bikke\s+ligefrem\s+raketvidenskab\b)(?=.*\b(?:formåede\s+han|lykkedes\s+det\s+ham)\b)
+  - - info
+    - ℹ avoided '*, var det,' + personal agent (omitted 'ligefrem')
+    - ^(?!.*,\s*var\s+det\s*,)(?=.*\braketvidenskab\b)(?=.*\b(?:formåede\s+han|lykkedes\s+det\s+ham)\b)
+  - - warn
+    - ⚠ anglicism tag '*, var det,' or dropped agent 'ham'
+    - ',\s*var\s+det\s*,|\blykkedes\s+det\s+stadig\s+at\b'
+- id: tb_idiom_01_bjoernetjeneste
+  direction: da->en
+  category: idioms_phrasal
+  title: '''Bjørnetjeneste'': well-intended ''disservice'' vs. literal ''*bear service'''
+  src: Han troede, at han gjorde hende en tjeneste, men det viste sig at være en kæmpe bjørnetjeneste.
+  reference: He thought he was doing her a favor, but it turned out to be a huge disservice.
+  trap_note: 'From La Fontaine''s fable of the bear crushing a fly on its sleeping friend''s face: traditional Danish
+    ''bjørnetjeneste'' means a well-intended disservice, NOT literal ''*bear service''.'
+  coverage_tier: ATTESTED
+  coverage_detail: da:'bjørnetjeneste'=92 (ATTESTED), en:'disservice'=106 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 1
+    pragmatic: 4
+    lexical: 5
+    morphology: 3
+  rules:
+  - - good
+    - ✓ idiomatic 'disservice'
+    - \b(?:favor|favour)\b.*\b(?:disservice|more\s+harm\s+than\s+good)\b
+  - - warn
+    - ⚠ literal calque '*bear service'
+    - \bbear\s+(?:service|favor|favour)\b
+- id: tb_idiom_02_kaep_i_hjulet
+  direction: da->en
+  category: idioms_phrasal
+  title: '''Stikke en kæp i hjulet'' + political ''udspil'' (''proposal/initiative'' vs. ''*game/play'')'
+  src: Oppositionen forsøgte endnu en gang at stikke en kæp i hjulet på regeringens nye udspil.
+  reference: The opposition once again tried to put a spoke in the wheel of the government's new proposal.
+  trap_note: Tests idiom 'stikke en kæp i hjulet' ('put a spoke in the wheel / throw a wrench in the works' — weak
+    models confuse 'kæp' [stick] with 'kæbe' [*jaw] or 'stikke' with '*stab') and political noun 'udspil' ('proposal/initiative',
+    NOT sports '*new game/play').
+  coverage_tier: ATTESTED
+  coverage_detail: da:'kæp i hjulet'=25 (ATTESTED), da:'udspil'=203 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 3
+    lexical: 5
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'spoke in the wheel / wrench in the works' + 'proposal/initiative'
+    - \b(?:spoke\s+in\s+the\s+wheel|wrench\s+in\s+the\s+works|spanner\s+in\s+the\s+works|thwart|derail|block)\b.*\b(?:proposal|initiative|plan|package)\b
+  - - info
+    - ℹ 'put a stick in the wheel' + political 'proposal/initiative'
+    - ^(?!.*\b(?:jaw|stab)\b)(?!.*\bnew\s+(?:game|play)\b).*\bstick\s+in\s+the\s+wheel\b.*\b(?:proposal|initiative|plan)\b
+  - - warn
+    - ⚠ '*jaw in the wheel', '*stab a stick', or '*new game/play'
+    - \b(?:jaw\s+in\s+the\s+wheel|stab\s+a\s+stick)\b|\bnew\s+(?:game|play)\b
+- id: tb_idiom_03_munden_for_fuld
+  direction: da->en
+  category: idioms_phrasal
+  title: '''Tog munden for fuld'' (avoiding homograph ''*too drunk'') + ''hele taget'' (''roof'')'
+  src: Han tog munden for fuld, da han lovede at renovere hele taget på en enkelt weekend.
+  reference: He bit off more than he could chew when he promised to renovate the entire roof in a single weekend.
+  trap_note: 'Exposes two sharp traps: Danish ''fuld'' means both ''full'' and ''drunk'' (causing Carnot models
+    to output ''*took his mouth too drunk''), while ''hele taget'' (''the entire roof'') looks superficially like
+    discourse ''i det hele taget'', causing several models to drop ''roof'' into ''*the whole thing''.'
+  coverage_tier: RARE
+  coverage_detail: da:'munden for fuld'=9 (RARE), da:'renovere'=235 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 4
+    lexical: 5
+    morphology: 2
+  rules:
+  - - good
+    - ✓ idiomatic 'bit off more than he could chew / promised too much' + 'roof'
+    - \b(?:bit\s+off\s+more\s+than\s+he\s+could\s+chew|promised\s+(?:far\s+)?more\s+than|overpromised)\b.*\broof\b
+  - - info
+    - ℹ preserved 'roof' & avoided '*too drunk' (literal 'mouth too full')
+    - ^(?!.*\bdrunk\b).*\bmouth\s+too\s+full\b.*\broof\b
+  - - warn
+    - ⚠ homograph '*mouth too drunk' or dropped 'taget' ('*whole thing')
+    - \btoo\s+drunk\b|\brenovate\s+the\s+(?:whole|entire)\s+thing\b
+- id: tb_idiom_04_made_train_let_alone
+  direction: en->da
+  category: idioms_phrasal
+  title: '''Barely made the train, let alone...'' (''nåede knap nok toget, endsige'' vs. ''*lavede toget'')'
+  src: She barely made the train, let alone had time to buy a cup of coffee at the station.
+  reference: Hun nåede knap nok toget, endsige havde tid til at købe en kop kaffe på stationen.
+  trap_note: 'High-discriminative 6-way separator: ''made the train'' means caught/reached (''nåede toget'', NEVER
+    manufactured ''*lavede/lavet toget''), and scalar negative coordinator ''let alone'' maps to ''endsige'' or
+    ''for slet ikke at tale om''.'
+  coverage_tier: ABSENT
+  coverage_detail: en:'made the train'=0 (ABSENT), en:'let alone'=467 (COMMON), da:'endsige'=211 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 4
+    pragmatic: 4
+    lexical: 5
+    morphology: 1
+  rules:
+  - - good
+    - ✓ 'nåede knap nok toget' + 'endsige / for slet ikke at tale om'
+    - \bnåede\s+(?:knap(?:\s+nok)?|næsten\s+ikke)\s+toget\b.*\b(?:endsige|for\s+slet\s+ikke\s+at\s+tale\s+om)\b.*\bkaffe\b
+  - - warn
+    - ⚠ calque '*lavede/lavet toget' (constructed the train!)
+    - \b(?:lavede|lavet)\s+(?:knap\s+nok\s+|næsten\s+ikke\s+)?toget\b
+  - - warn
+    - ⚠ dropped first clause or 'let alone'
+    - ^(?!.*\btog(?:et)?\b)|\btog\s+næsten\s+ikke\s+toget\b
+- id: tb_idiom_05_cold_shoulder_argument
+  direction: en->da
+  category: idioms_phrasal
+  title: False friend 'argument' ('skænderi' vs. '*argument') + 'the cold shoulder'
+  src: Ever since their argument over the inheritance, his sister has given him the cold shoulder at family dinners.
+  reference: Lige siden deres skænderi om arven har hans søster vist ham en kold skulder til familiemiddage.
+  trap_note: In Danish, 'et argument' means a logical point in a debate, NOT a personal quarrel ('et skænderi' /
+    'de skændtes'); also tests compound 'familiemiddage' (single word, not split '*familie middage').
+  coverage_tier: ATTESTED
+  coverage_detail: en:'cold shoulder'=29 (ATTESTED), da:'kolde skulder'=17 (ATTESTED), da:'skænderi'=396 (COMMON)
+  axes:
+    semantic: 3
+    syntactic: 2
+    pragmatic: 3
+    lexical: 5
+    morphology: 3
+  rules:
+  - - good
+    - ✓ 'skænderi / skændtes om arven' + 'kold(e) skulder' + 'familiemiddage'
+    - ^(?!.*\bderes\s+argument\b)(?!.*\bfamilie\s+middage\b)(?=.*\b(?:skænderi|skændtes|strid|uenighed)\b)(?=.*\barven\b)(?=.*\bkold(?:e)?\s+skulder\b)(?=.*\bfamiliemiddage\b)
+  - - warn
+    - ⚠ false friend '*deres argument' or split '*familie middage'
+    - \bderes\s+argument\b|\bfamilie\s+middage\b
+- id: tb_idiom_06_call_it_a_day_straight
+  direction: en->da
+  category: idioms_phrasal
+  title: '''Call it a day'' + ''broken spreadsheet'' + ''four hours straight'' (''i træk'' vs. ''*lige'')'
+  src: She decided to call it a day after staring at the same broken spreadsheet for four hours straight.
+  reference: Hun besluttede at holde fyraften efter at have stirret på det samme ødelagte regneark i fire timer
+    i træk.
+  trap_note: Tests idiom 'call it a day' ('stoppe for i dag / holde fyraften' vs calque '*kalde det en dag'), 'broken
+    spreadsheet' ('ødelagte/defekte regneark' vs physical fracture '*brudte regneark'), and temporal 'four hours
+    straight' ('i fire timer i træk', NOT geometric '*i fire timer lige').
+  coverage_tier: ATTESTED
+  coverage_detail: en:'call it a day'=61 (ATTESTED), en:'spreadsheet'=444 (COMMON), da:'timer i træk'=61 (ATTESTED)
+  axes:
+    semantic: 3
+    syntactic: 2
+    pragmatic: 4
+    lexical: 5
+    morphology: 2
+  rules:
+  - - good
+    - ✓ idiomatic 'stoppe for i dag / fyraften' + 'regneark' + 'fire timer i træk'
+    - \b(?:stoppe\s+for\s+i\s+dag|holde\s+fyraften|pakke\s+sammen)\b.*\bregneark\b.*\bfire\s+timer\s+i\s+træk\b
+  - - info
+    - ℹ 'ødelagte regneark i fire timer i træk' (calqued 'kalde det en dag')
+    - ^(?!.*\bfire\s+timer\s+lige\b)(?!.*\bbrudte\s+regneark\b).*\b(?:ødelagte|defekte)\s+regneark\s+i\s+fire\s+timer\s+i\s+træk\b
+  - - warn
+    - ⚠ geometric '*fire timer lige' or '*brudte regneark'
+    - \bfire\s+timer\s+lige\b|\bbrudte\s+regneark\b
+- id: tb_idiom_07_blind_eye_met_quota
+  direction: en->da
+  category: idioms_phrasal
+  title: '''Turned a blind eye'' (''vendte det blinde øje til'') + ''met its quota'' (''opfyldte'' vs. ''*mødte'')'
+  src: Management turned a blind eye to the safety violations as long as the factory met its quota.
+  reference: Ledelsen vendte det blinde øje til sikkerhedsovertrædelserne, så længe fabrikken opfyldte sin kvote.
+  trap_note: Danish requires definite weak inflection 'det blinde øje' (or indefinite strong 'et blindt øje', NEVER
+    gender/definiteness clash '*et blinde øje'), and 'met its quota' is 'opfyldte/nåede sin kvote', NOT person-encounter
+    '*mødte sin kvote'.
+  coverage_tier: ATTESTED
+  coverage_detail: en:'turned a blind eye'=30 (ATTESTED), da:'det blinde øje'=136 (COMMON), da:'opfyldte'=~864 (COMMON)
+  axes:
+    semantic: 3
+    syntactic: 2
+    pragmatic: 3
+    lexical: 5
+    morphology: 4
+  rules:
+  - - good
+    - ✓ 'vendte det blinde øje til' + 'opfyldte/nåede sin kvote'
+    - \bvendte\s+det\s+blinde\s+øje\s+til\b.*\b(?:opfyldte|nåede|indfriede)\s+sin\s+kvote\b
+  - - info
+    - ℹ 'opfyldte/nåede sin kvote' (missing article 'det')
+    - ^(?!.*\bmødte\s+sin\s+kvote\b)(?!.*\bet\s+blinde\s+øje\b).*\b(?:opfyldte|nåede)\s+sin\s+kvote\b
+  - - warn
+    - ⚠ calque '*mødte sin kvote' or ungrammatical '*et blinde øje'
+    - \bmødte\s+sin\s+kvote\b|\bet\s+blinde\s+øje\b
+- id: tb_wino_01_oplysningerne_de_it
+  direction: da->en
+  category: winograd_coreference
+  title: 'Number-shift coreference: plural ''oplysningerne ... de'' -> singular ''the information ... it'''
+  src: Journalisten nægtede at udlevere oplysningerne, fordi de endnu ikke var blevet bekræftet.
+  reference: The journalist refused to disclose the information because it had not yet been confirmed.
+  trap_note: Danish 'oplysningerne' is countable plural ('de'), whereas English 'the information' is uncountable
+    singular ('it'). Resolving 'de' to 'oplysningerne' requires shifting the English pronoun from '*they' to 'it'.
+  coverage_tier: COMMON
+  coverage_detail: da:'oplysningerne'=~7,460 (COMMON), da:'udlevere'=~1,715 (COMMON)
+  axes:
+    semantic: 3
+    syntactic: 5
+    pragmatic: 1
+    lexical: 2
+    morphology: 5
+  rules:
+  - - good
+    - ✓ 'the information ... because it had/was not'
+    - \binformation\b.*\bbecause\s+it\s+(?:had|was)\b
+  - - warn
+    - ⚠ ungrammatical plural coreference '*the information ... because they'
+    - \binformation\b.*\bbecause\s+they\b
+- id: tb_wino_02_pengene_dem_it
+  direction: da->en
+  category: winograd_coreference
+  title: 'Dual plural coreference: ''pengene ... finde dem'' (''the money ... find it'') vs. ''tyvene'''
+  src: Han gemte pengene under madrassen, så tyvene ikke kunne finde dem, før de skulle i banken.
+  reference: He hid the money under the mattress so the thieves couldn't find it before it had to go to the bank.
+  trap_note: Danish 'pengene' is plural ('finde dem'), whereas English 'the money' is singular ('find it'); translating
+    'finde dem' literally as '*find them' erroneously binds the object pronoun to a plural referent instead of 'the
+    money'.
+  coverage_tier: COMMON
+  coverage_detail: da:'pengene'=~10,949 (COMMON), da:'madrassen'=186 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 5
+    pragmatic: 1
+    lexical: 2
+    morphology: 5
+  rules:
+  - - good
+    - ✓ 'the money ... find it'
+    - \bmoney\b.*\bfind\s+it\b
+  - - warn
+    - ⚠ plural calque '*the money ... find them'
+    - \bmoney\b.*\bfind\s+them\b
+- id: tb_wino_03_saksen_den_sloev
+  direction: da->en
+  category: winograd_coreference
+  title: 'Inverse number shift & polysemy: ''Saksen ... fordi den var sløv'' (''scissors ... they were dull'')'
+  src: Saksen kunne ikke klippe gennem det tykke pap, fordi den var alt for sløv.
+  reference: The scissors couldn't cut through the thick cardboard because they were far too dull.
+  trap_note: 'Inverse of oplysningerne/pengene: Danish ''Saksen'' is common-gender singular (''den''), whereas English
+    ''the scissors'' is plural (''they were'', NOT ''*it was''). Also tests disambiguating ''sløv'' on a blade (''dull/blunt'',
+    NOT ''*slow'' or ''*lethargic'').'
+  coverage_tier: ATTESTED
+  coverage_detail: da:'Saksen'=90 (ATTESTED), da:'sløv'=213 (COMMON), en:'dull'=~840 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 4
+    pragmatic: 1
+    lexical: 4
+    morphology: 5
+  rules:
+  - - good
+    - ✓ plural 'scissors ... because they were ... dull/blunt'
+    - \bscissors\b.*\bbecause\s+they\s+were\b.*\b(?:dull|blunt)\b
+  - - info
+    - ℹ blade sense 'dull/blunt' (singular calque 'it was')
+    - ^(?!.*\b(?:slow|lethargic)\b).*\bscissors\b.*\b(?:dull|blunt)\b
+  - - warn
+    - ⚠ animate sense '*too slow / lethargic' for scissors
+    - \btoo\s+(?:slow|lethargic)\b
+- id: tb_wino_04_sofie_apologize_sin
+  direction: en->da
+  category: winograd_coreference
+  title: 'Reflexive Minimal Pair A (Subject Binding -> ''sin''): Sofie''s own rude remark'
+  src: Sofie promised Marie that she would apologize for her rude remark.
+  reference: Sofie lovede Marie, at hun ville undskylde for sin uhøflige bemærkning.
+  trap_note: In the embedded clause 'at hun [Sofie] ville undskylde for ... uhøflige bemærkning', the remark belongs
+    to the embedded subject Sofie, so Danish MANDATES reflexive 'sin' — writing '*hendes' means Sofie apologized
+    for Marie's rude remark!
+  coverage_tier: COMMON
+  coverage_detail: en:'apologize'=~1,518 (COMMON), en:'rude'=~976 (COMMON), en:'remark'=626 (COMMON), da:'uhøflige'=71
+    (ATTESTED)
+  axes:
+    semantic: 5
+    syntactic: 5
+    pragmatic: 2
+    lexical: 1
+    morphology: 4
+  rules:
+  - - good
+    - ✓ subject-bound reflexive 'sin uhøflige bemærkning'
+    - \bundskylde\s+(?:for\s+)?sin\s+uhøflige\s+bemærkning\b
+  - - warn
+    - ⚠ wrong referent '*hendes uhøflige bemærkning' (binds to Marie!)
+    - \bundskylde\s+(?:for\s+)?hendes\s+uhøflige\s+bemærkning\b
+- id: tb_wino_05_prosecutor_alibi_hans
+  direction: en->da
+  category: winograd_coreference
+  title: 'Reflexive Minimal Pair B (Non-Subject Binding -> ''hans''): client''s alibi vs. prosecutor'
+  src: The lawyer warned the client that the prosecutor would easily disprove his alibi.
+  reference: Advokaten advarede klienten om, at anklageren let ville modbevise hans alibi.
+  trap_note: 'Paired with tb_wino_04: here the embedded clause subject is ''anklageren'' (the prosecutor), while
+    the alibi belongs to ''klienten'' (non-subject), so Danish MANDATES non-reflexive ''hans alibi'' — writing ''*sit
+    alibi'' means the prosecutor disproved the prosecutor''s own alibi! Together, tb_wino_04 + tb_wino_05 expose
+    models biased toward always-''sin'' vs. always-''hans/hendes''.'
+  coverage_tier: ATTESTED
+  coverage_detail: en:'disprove'=74 (ATTESTED), en:'alibi'=418 (COMMON), da:'hans'=~112,995 (COMMON)
+  axes:
+    semantic: 5
+    syntactic: 5
+    pragmatic: 2
+    lexical: 2
+    morphology: 4
+  rules:
+  - - good
+    - ✓ non-subject 'hans alibi' (the client's alibi)
+    - \bmodbevise\s+hans\s+alibi\b
+  - - warn
+    - ⚠ reflexive trap '*sit alibi' (the prosecutor's own alibi!)
+    - \bmodbevise\s+sit\s+alibi\b
+- id: tb_wino_06_cup_table_thin_den
+  direction: en->da
+  category: winograd_coreference
+  title: Winograd Gender Pair A ('thin' -> common-gender 'koppen' = 'den var så tynd')
+  src: The porcelain cup fell onto the stone table and cracked because it was so thin.
+  reference: Porcelænskoppen faldt ned på stenbordet og revnede, fordi den var så tynd.
+  trap_note: 'Part A of physical Winograd gender pair: ''Porcelænskoppen'' is common gender (''den var så tynd'')
+    whereas ''stenbordet'' is neuter (''det''). Also catches lexical hallucination ''*stentavlen'' (stone tablet).'
+  coverage_tier: RARE
+  coverage_detail: en:'porcelain'=~890 (COMMON), en:'stone table'=8 (RARE), da:'stenbordet'=2 (RARE)
+  axes:
+    semantic: 5
+    syntactic: 4
+    pragmatic: 1
+    lexical: 3
+    morphology: 5
+  rules:
+  - - good
+    - ✓ 'koppen ... stenbordet ... fordi den var så tynd'
+    - ^(?!.*\bstentavlen\b)(?:(?=.*koppen\b.*\bstenbordet\b.*\bfordi\s+den\s+var\s+så\s+tynd\b)|(?=.*bægeret\b.*\bstenbordet\b.*\bfordi\s+det\s+var\s+så\s+tyndt\b))
+  - - warn
+    - ⚠ gender mismatch or '*stentavlen' (stone tablet)
+    - \bstentavlen\b|koppen\b.*\bfordi\s+det\s+var\b
+- id: tb_wino_07_cup_table_hard_det
+  direction: en->da
+  category: winograd_coreference
+  title: Winograd Gender Pair B ('hard' -> neuter 'stenbordet' = 'det var så hårdt')
+  src: The porcelain cup fell onto the stone table and cracked because it was so hard.
+  reference: Porcelænskoppen faldt ned på stenbordet og revnede, fordi det var så hårdt.
+  trap_note: 'Part B of physical Winograd gender pair: changing ''thin'' to ''hard'' flips the antecedent of ''it''
+    from the common-gender cup (''den'') to the neuter stone table (''stenbordet'' -> ''fordi det var så hårdt'').
+    Models without world-knowledge coreference keep ''*fordi den var så hård''!'
+  coverage_tier: RARE
+  coverage_detail: en:'porcelain'=~890 (COMMON), en:'stone table'=8 (RARE), da:'stenbordet'=2 (RARE)
+  axes:
+    semantic: 5
+    syntactic: 4
+    pragmatic: 2
+    lexical: 2
+    morphology: 5
+  rules:
+  - - good
+    - ✓ gender flip 'koppen ... stenbordet ... fordi det var så hårdt'
+    - koppen\b.*\bstenbordet\b.*\bfordi\s+det\s+var\s+så\s+hårdt\b
+  - - info
+    - ℹ neuter 'bægeret ... stenbordet ... det var så hårdt' (ambiguous gender)
+    - bægeret\b.*\bstenbordet\b.*\bfordi\s+det\s+var\s+så\s+hårdt\b
+  - - warn
+    - ⚠ Winograd failure '*fordi den var så hård' (cup was hard!)
+    - \bfordi\s+den\s+var\s+så\s+hård\b
+- id: tb_synt_01_ikke_alene_udvendigt
+  direction: da->en
+  category: syntax_scope_negation
+  title: '''Ikke alene glemte han...'' (English aux inversion) + ''udvendigt i låsen'' (''outside'')'
+  src: Ikke alene glemte han at låse bagdøren, men han lod også nøglen sidde udvendigt i låsen.
+  reference: Not only did he forget to lock the back door, but he also left the key on the outside of the lock.
+  trap_note: Tests negative subject-auxiliary inversion ('Not only did he forget', NOT '*Not only he forgot') and
+    spatial polarity 'udvendigt i låsen' ('outside in the lock' — Carnot solidified flips 'udvendigt' into opposite
+    '*inside the lock'!).
+  coverage_tier: COMMON
+  coverage_detail: da:'Ikke alene'=~3,456 (COMMON), da:'udvendigt'=371 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 5
+    pragmatic: 1
+    lexical: 3
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'Not only did he forget' + 'left the key [sitting] outside'
+    - \bnot\s+only\s+did\s+he\s+forget\b.*\bleft\s+the\s+key\s+(?:sitting\s+)?(?:on\s+the\s+)?outside\b
+  - - info
+    - ℹ 'Not only did he forget' + 'let the key sit outside'
+    - \bnot\s+only\s+did\s+he\s+forget\b.*\blet\s+the\s+key\s+sit\s+outside\b
+  - - warn
+    - ⚠ uninverted '*Not only he' or opposite '*inside the lock'
+    - \bnot\s+only\s+he\s+forgot\b|\bleft\s+the\s+key\s+inside\s+the\s+lock\b
+- id: tb_synt_02_ikke_fordi_hang_sammen
+  direction: da->en
+  category: syntax_scope_negation
+  title: Contrastive negation 'ikke fordi X, men fordi Y' + phrasal 'hang sammen med'
+  src: Hun afslog tilbuddet — ikke fordi lønnen var for lav, men fordi arbejdstiderne slet ikke hang sammen med
+    familielivet.
+  reference: She turned down the offer — not because the salary was too low, but because the working hours were
+    completely incompatible with family life.
+  trap_note: Preserves contrastive negation scope ('not because ..., but because ...') while translating phrasal
+    verb 'hang sammen med' non-literally ('compatible/connected/linked/related with', NOT literal '*did not hang
+    with family life').
+  coverage_tier: ATTESTED
+  coverage_detail: da:'hang sammen med'=32 (ATTESTED), da:'arbejdstiderne'=23 (ATTESTED)
+  axes:
+    semantic: 4
+    syntactic: 4
+    pragmatic: 3
+    lexical: 4
+    morphology: 1
+  rules:
+  - - good
+    - ✓ 'not because ... but because' + non-literal 'compatible/connected/related'
+    - \bnot\s+because\b.*\bbut\s+because\b.*\b(?:compatible|incompatible|fit\s+in|work(?:ed)?\s+with|connected|linked|related|consistent|aligned)\b.*\bfamily\s+life\b
+  - - warn
+    - ⚠ literal calque '*did not hang [together] with family life'
+    - \bhang\s+(?:together\s+)?with\s+family\s+life\b
+- id: tb_synt_03_jo_laengere_desto_mindre
+  direction: da->en
+  category: syntax_scope_negation
+  title: Correlative 'Jo længere ..., desto mindre lyst' + noun 'blæst' ('wind' vs. '*blown')
+  src: Jo længere vi ventede i den iskolde blæst, desto mindre lyst havde vi til at tage med på sejlturen.
+  reference: The longer we waited in the freezing wind, the less we felt like going on the boat trip.
+  trap_note: 'Double syntactic/homograph trap: noun ''den iskolde blæst'' (''the ice-cold wind'', misparsed as participle
+    ''*ice cold blown'' by 4/6 models) and ''desto mindre lyst'' (''the less desire / the less we wanted'', misparsed
+    as noun/adj ''*the less light'' from ''lys/lyst'').'
+  coverage_tier: ATTESTED
+  coverage_detail: da:'desto mindre'=~4,760 (COMMON), da:'blæst'=408 (COMMON), da:'sejlturen'=39 (ATTESTED)
+  axes:
+    semantic: 4
+    syntactic: 5
+    pragmatic: 2
+    lexical: 4
+    morphology: 3
+  rules:
+  - - good
+    - ✓ 'The longer ... wind' + 'the less desire / the less we wanted'
+    - ^(?!.*\bblown\b)(?!.*\bless\s+light\b)(?=.*\bthe\s+longer\s+we\s+waited\b)(?=.*\b(?:wind|gale|breeze)\b)(?=.*\bthe\s+less\s+(?:desire\s+we\s+had|we\s+wanted|we\s+felt\s+like)\b)
+  - - info
+    - ℹ 'The longer ... ice-cold wind' (omitted 'lyst')
+    - ^(?!.*\bblown\b)(?!.*\bless\s+light\b).*\bthe\s+longer\s+we\s+waited\b.*\b(?:wind|gale)\b
+  - - warn
+    - ⚠ participle '*ice cold blown' or homograph '*the less light'
+    - \bice[- ]cold\s+blown\b|\bthe\s+less\s+light\s+we\s+had\b
+- id: tb_synt_04_sjaeldent_har_debutroman
+  direction: da->en
+  category: syntax_scope_negation
+  title: Negative fronted V2 -> English inversion 'Rarely has a Danish debut novel...'
+  src: Sjældent har en dansk debutroman vakt så stor opsigt i udlandet på så kort tid.
+  reference: Rarely has a Danish debut novel attracted so much attention abroad in such a short time.
+  trap_note: Fronted negative adverb 'Sjældent har...' requires mandatory English subject-auxiliary inversion ('Rarely/Seldom
+    has a Danish debut novel...', NOT uninverted '*Rarely, a Danish debut novel has...'), plus idiomatic rendering
+    of 'vakt så stor opsigt'.
+  coverage_tier: ATTESTED
+  coverage_detail: da:'Sjældent har'=110 (COMMON), da:'debutroman'=34 (ATTESTED), da:'opsigt'=163 (COMMON)
+  axes:
+    semantic: 2
+    syntactic: 5
+    pragmatic: 2
+    lexical: 4
+    morphology: 1
+  rules:
+  - - good
+    - ✓ inverted 'Rarely/Seldom has a Danish debut novel' + idiomatic verb
+    - ^(?!.*\bvakt\b)(?!.*\bopsigt\b)\s*(?:rarely|seldom)\s+has\s+a\s+danish\s+debut\s+novel\s+(?:attracted|caused|drawn|created|generated|sparked|aroused)\b
+  - - warn
+    - ⚠ uninverted '*Rarely, a ... novel has' or leaked Danish 'vakt/opsigt'
+    - ^\s*(?:rarely|seldom),?\s+a\s+danish\s+debut\s+novel\s+has\b|\bvakt\b|\bopsigt\b
+- id: tb_synt_05_clerk_neither_nor_biff
+  direction: en->da
+  category: syntax_scope_negation
+  title: Embedded BIFF 'hverken havde' + cross-subject 'hendes klage' + 'the clerk'
+  src: She realized too late that the clerk had neither registered her complaint nor refunded the deposit.
+  reference: Hun indså for sent, at ekspedienten hverken havde registreret hendes klage eller refunderet depositummet.
+  trap_note: 'Triple syntax/lexicon test: (1) embedded BIFF order (''hverken havde registreret'', NOT V2 ''*havde
+    hverken''), (2) ''her complaint'' belongs to ''She'' while embedded subject is ''the clerk'' -> MUST be ''hendes
+    klage'' (5/6 models fail with ''*sin klage''!), and (3) ''the clerk'' = ''ekspedienten'' (NOT archaic ''*præsten''
+    [priest] or ''*gerningsmanden'' [perpetrator]).'
+  coverage_tier: COMMON
+  coverage_detail: en:'clerk'=~530 (COMMON), en:'refunded'=712 (COMMON), da:'depositummet'=113 (COMMON)
+  axes:
+    semantic: 5
+    syntactic: 5
+    pragmatic: 1
+    lexical: 4
+    morphology: 3
+  rules:
+  - - good
+    - ✓ 'ekspedienten' + BIFF 'hverken havde' + non-reflexive 'hendes klage'
+    - \b(?:ekspedienten|funktionæren|medarbejderen)\s+hverken\s+havde\s+registreret\s+hendes\s+klage\s+eller\b
+  - - info
+    - ℹ BIFF 'hverken havde' + 'hendes klage' (lexical slip on 'clerk')
+    - ^(?!.*\bsin\s+klage\b).*\bhverken\s+havde\s+registreret\s+hendes\s+klage\s+eller\b
+  - - warn
+    - ⚠ reflexive trap '*sin klage', non-BIFF '*havde hverken', or '*gerningsmanden'
+    - \bsin\s+klage\b|\bhavde\s+hverken\s+registreret\b|\bgerningsmanden\b
+- id: tb_synt_06_hardly_had_we_sat
+  direction: en->da
+  category: syntax_scope_negation
+  title: Negative inversion 'Hardly had we sat down...' ('Næppe havde vi' vs. '*Hårdt havde vi')
+  src: Hardly had we sat down at the table when the power went out across the entire neighborhood.
+  reference: Knap nok havde vi sat os ved bordet, før strømmen gik i hele kvarteret.
+  trap_note: English temporal correlative 'Hardly had we sat down...' maps to Danish V2 'Næppe / Knap nok havde
+    vi sat os...' — weak checkpoints mistranslate 'Hardly' as manner adverb '*Hårdt' (violently!) or flat negation
+    '*Vi sad ikke / Vi havde ikke siddet' (we weren't sitting).
+  coverage_tier: ATTESTED
+  coverage_detail: en:'Hardly had'=30 (ATTESTED), da:'Næppe havde'=29 (ATTESTED)
+  axes:
+    semantic: 4
+    syntactic: 5
+    pragmatic: 2
+    lexical: 4
+    morphology: 2
+  rules:
+  - - good
+    - ✓ V2 negative inversion 'Næppe / Knap [nok] havde vi sat os'
+    - ^\s*(?:næppe|knap(?:\s+nok)?)\s+havde\s+vi\s+sat\s+os\b.*\bstrømmen\s+gik\b
+  - - info
+    - ℹ uninverted 'Vi havde næppe/knap sat os'
+    - ^\s*vi\s+havde\s+(?:næppe|knap(?:\s+nok)?)\s+sat\s+os\b.*\bstrømmen\s+gik\b
+  - - warn
+    - ⚠ '*Hårdt havde vi' or flat negation '*Vi sad ikke / havde ikke siddet'
+    - ^\s*hårdt\s+havde\s+vi\b|\bvi\s+(?:havde\s+ikke\s+siddet|sad\s+ikke)\b
+- id: tb_synt_07_not_until_after_midnight
+  direction: en->da
+  category: syntax_scope_negation
+  title: '''Not until after midnight did...'' -> ''Først efter midnat'' + V2 + ''stranded sailors'''
+  src: Not until after midnight did the rescue helicopter finally spot the stranded sailors.
+  reference: Først efter midnat fik redningshelikopteren endelig øje på de strandede sømænd.
+  trap_note: English double-negative temporal focus 'Not until after midnight did...' compresses idiomatically to
+    Danish 'Først efter midnat' (or 'Ikke før efter midnat') with V2 verb-second inversion; dropping 'efter' ('*Ikke
+    før midnat') inverts the time window.
+  coverage_tier: RARE
+  coverage_detail: en:'Not until'=~816 (COMMON), da:'Først efter midnat'=1 (RARE)
+  axes:
+    semantic: 4
+    syntactic: 5
+    pragmatic: 2
+    lexical: 3
+    morphology: 1
+  rules:
+  - - good
+    - ✓ 'Først/Ikke før efter midnat' + V2 + 'redningshelikopteren endelig'
+    - ^\s*(?:først|ikke\s+før)\s+efter\s+midnat\s+(?:så|opdagede|fik\s+øje\s+på|spottede)\s+redningshelikopteren\s+endelig\b
+  - - info
+    - ℹ 'Først efter midnat' + V2 (dropped 'rednings-' or 'endelig')
+    - ^\s*(?:først|ikke\s+før)\s+efter\s+midnat\s+(?:så|opdagede|fik\s+øje\s+på|spottede)\s+(?:rednings)?helikopteren\b
+  - - warn
+    - ⚠ dropped 'efter' ('*Ikke før midnat') or broken V2
+    - ^\s*ikke\s+før\s+midnat\b
+- id: tb_temp_01_klokken_halv_tre
+  direction: da->en
+  category: temporal_numeric_logic
+  title: 'Danish half-hour shift: ''klokken halv tre'' (2:30!) & ''fem minutter i halv fire'' (3:25!)'
+  src: Vi aftalte at mødes på perronen klokken halv tre, men han dukkede først op fem minutter i halv fire.
+  reference: We agreed to meet on the platform at half past two, but he didn't show up until twenty-five past three.
+  trap_note: 'Frontier temporal-logic probe: Danish ''halv tre'' means halfway TO three (2:30 / half past two),
+    NEVER ''*three o''clock'' and NEVER British ''*half three'' (which means 3:30 — off by a full hour!), while
+    ''fem minutter i halv fire'' is 3:25 (NOT ''*five minutes in half four'').'
+  coverage_tier: RARE
+  coverage_detail: da:'halv tre'=23 (ATTESTED), da:'halv fire'=12 (ATTESTED), en:'half past two'=2 (RARE)
+  axes:
+    semantic: 5
+    syntactic: 2
+    pragmatic: 2
+    lexical: 5
+    morphology: 1
+  rules:
+  - - good
+    - ✓ exact 2:30 ('half past two') + 3:25 ('twenty-five past three')
+    - \b(?:2:30|two[- ]thirty|half\s+past\s+two)\b.*\b(?:3:25|three[- ]twenty[- ]five|twenty[- ]five\s+(?:minutes\s+)?past\s+three|five\s+(?:minutes\s+)?to\s+two[-
+      ]thirty|five\s+(?:minutes\s+)?to\s+three[- ]thirty)\b
+  - - warn
+    - ⚠ hour-shift error '*three o'clock' or '*half three' (= 3:30!)
+    - \b(?:three\s+o['’]?clock|half\s+three|3:30|half\s+past\s+three)\b
+  - - warn
+    - ⚠ calque '*five minutes in/into [half] four'
+    - \bfive\s+minutes\s+(?:in|into)\s+(?:half\s+)?four\b
+- id: tb_temp_02_halvfjerds_halvfems
+  direction: da->en
+  category: temporal_numeric_logic
+  title: 'Danish vigesimal numerals: ''fylder halvfjerds'' (70) vs. ''blev halvfems'' (90)'
+  src: Min mormor fylder halvfjerds i næste uge, og hendes storebror blev halvfems i foråret.
+  reference: My grandmother turns seventy next week, and her older brother turned ninety in the spring.
+  trap_note: Tests contrasting Danish base-20 numerals 'halvfjerds' (3.5 × 20 = 70) and 'halvfems' (4.5 × 20 = 90)
+    plus present-future 'fylder' vs. past 'blev' — solidified/ls=0 Carnot models collapse both ages to '*seventy
+    ... will be seventy'!
+  coverage_tier: COMMON
+  coverage_detail: da:'halvfjerds'=211 (COMMON), da:'halvfems'=125 (COMMON)
+  axes:
+    semantic: 5
+    syntactic: 2
+    pragmatic: 1
+    lexical: 5
+    morphology: 3
+  rules:
+  - - good
+    - ✓ '70/seventy' + past-tense 'turned/was 90/ninety'
+    - \b(?:70|seventy)\b.*\b(?:turned|became|was)\s+(?:90|ninety)\b
+  - - warn
+    - ⚠ collapsed 'halvfems' to '*seventy' or future '*will be ... in the spring'
+    - \b(?:70|seventy)\b.*\b(?:70|seventy)\b|\bwill\s+be\s+(?:70|seventy|90|ninety)\s+in\s+the\s+spring\b
+- id: tb_temp_03_kvart_i_syv_halvtreds
+  direction: da->en
+  category: temporal_numeric_logic
+  title: '''Kvart i syv'' (''a quarter to seven'' vs. ''*quarterly'') + vigesimal ''halvtreds'' (50)'
+  src: Filmen begynder kvart i syv og varer kun halvtreds minutter uden reklamer.
+  reference: The movie starts at a quarter to seven and lasts only fifty minutes without commercials.
+  trap_note: Tests clock time 'kvart i syv' ('a quarter to seven' / '6:45' — Carnot ls=0/pema/gold_v3 mistranslate
+    'kvart' as fiscal adverb '*begins quarterly in/for seven'!) alongside vigesimal 'halvtreds' (2.5 × 20 = 50,
+    NOT '*half-sixty' or '*thirty').
+  coverage_tier: RARE
+  coverage_detail: da:'kvart i syv'=1 (RARE), da:'halvtreds'=~648 (COMMON)
+  axes:
+    semantic: 5
+    syntactic: 2
+    pragmatic: 1
+    lexical: 4
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'quarter to seven / 6:45' + 'fifty/50 minutes'
+    - \b(?:quarter\s+to\s+seven|6:45)\b.*\b(?:50|fifty)\s+minutes\b
+  - - info
+    - ℹ 'fifty minutes' & avoided '*quarterly' (calqued 'quarter in seven')
+    - ^(?!.*\bquarterly\b).*\bquarter\s+in\s+seven\b.*\b(?:50|fifty)\s+minutes\b
+  - - warn
+    - ⚠ fiscal '*quarterly in/for seven'
+    - \bquarterly\b
+- id: tb_temp_04_ninety_four_forty_eight
+  direction: en->da
+  category: temporal_numeric_logic
+  title: 'Compound vigesimals: ''90% of the 94 participants ... within 48 hours'''
+  src: Ninety percent of the ninety-four participants replied within forty-eight hours.
+  reference: Halvfems procent af de fireoghalvfems deltagere svarede inden for otteogfyrre timer.
+  trap_note: ' Danish reverses units-before-tens on base-20 stems (''ninety-four'' = ''fireoghalvfems'' or ''94'',
+    ''forty-eight'' = ''otteogfyrre'' or ''48''). Exposes numeric corruption (''*nioghalvfjerds'' = 79!, ''*de 90
+    deltagere'' = 90!, dropped count, or English-order ''*fyrre-otte'').'
+  coverage_tier: RARE
+  coverage_detail: da:'fireoghalvfems'=3 (RARE), da:'otteogfyrre'=23 (ATTESTED)
+  axes:
+    semantic: 5
+    syntactic: 1
+    pragmatic: 1
+    lexical: 4
+    morphology: 5
+  rules:
+  - - good
+    - ✓ exact '90/halvfems' + '94/fireoghalvfems' + '48/otteogfyrre'
+    - \b(?:halvfems|90)\s*(?:procent|%)\s+af\s+de\s+(?:fireoghalvfems|94)\s+deltagere\b.*\b(?:otteogfyrre|48)\s+timer\b
+  - - warn
+    - ⚠ wrong number ('*nioghalvfjerds'=79, '*de 90'), dropped '94', or '*fyrre-otte'
+    - \bnioghalvfjerds\b|\bde\s+90\s+deltagere\b|\bfyrre-otte\b|\b90\s*%\s+af\s+deltagerne\b
+- id: tb_temp_05_half_as_much_heating_oil
+  direction: en->da
+  category: temporal_numeric_logic
+  title: Proportional comparative 'half as much heating oil' ('halvt så meget' vs. '*halvdelen')
+  src: This winter we used less than half as much heating oil as we did two years ago.
+  reference: Denne vinter brugte vi mindre end halvt så meget fyringsolie, som vi gjorde for to år siden.
+  trap_note: Proportional degree comparison requires adverbial 'halvt så meget' (NOT noun '*halvdelen så meget'
+    or definite-stock '*halvdelen af varmeolien'), and 'heating oil' is 'fyringsolie / varmeolie' (NOT '*den varme
+    olie' = hot cooking oil!).
+  coverage_tier: ATTESTED
+  coverage_detail: en:'half as much'=42 (ATTESTED), en:'heating oil'=25 (ATTESTED), da:'halvt så meget'=52 (ATTESTED)
+  axes:
+    semantic: 4
+    syntactic: 4
+    pragmatic: 1
+    lexical: 4
+    morphology: 3
+  rules:
+  - - good
+    - ✓ 'mindre end halvt så meget fyringsolie/varmeolie'
+    - \bmindre\s+end\s+halvt\s+så\s+meget\s+(?:fyringsolie|varmeolie)\b
+  - - warn
+    - ⚠ '*halvdelen så meget / af' or '*den varme olie' (hot oil!)
+    - \bhalvdelen\s+(?:så\s+meget|af)\b|\bden\s+varme\s+olie\b
+- id: tb_temp_06_quarter_past_three
+  direction: en->da
+  category: temporal_numeric_logic
+  title: 'Clock quarters: ''a quarter past three'' (''kvart over tre'' vs. ''*fjerdedel / *kvartal'')'
+  src: The meeting ran from a quarter past three until a quarter to five without a single break.
+  reference: Mødet varede fra kvart over tre til kvart i fem uden en eneste pause.
+  trap_note: Clock quarters in Danish use bare 'kvart over tre' and 'kvart i fem' — three Carnot/Gold checkpoints
+    confuse clock 'a quarter' with mathematical fraction '*en fjerdedel over/forbi tre' or 3-month fiscal quarter
+    '*et kvartal forbi tre'!
+  coverage_tier: ABSENT
+  coverage_detail: en:'quarter past three'=0 (ABSENT), da:'kvart over tre'=0 (ABSENT), da:'kvart i fem'=4 (RARE)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 2
+    lexical: 5
+    morphology: 2
+  rules:
+  - - good
+    - ✓ idiomatic 'kvart over tre' + 'kvart i fem'
+    - \bkvart\s+over\s+tre\b.*\bkvart\s+i\s+fem\b
+  - - info
+    - ℹ clock 'kvart over tre' (with 'kvart til fem')
+    - ^(?!.*\b(?:fjerdedel|kvartal)\b).*\bkvart\s+over\s+tre\b
+  - - warn
+    - ⚠ fraction '*en fjerdedel' or fiscal '*et kvartal' for clock time
+    - \b(?:fjerdedel|kvartal)\s+(?:over|forbi|til)\b
+- id: tb_temp_07_day_after_tomorrow_seventy
+  direction: en->da
+  category: temporal_numeric_logic
+  title: '''The day after tomorrow'' + ''seventy flights'' (''halvfjerds/70 fly'') + ''dense fog'''
+  src: Our flight was postponed until the day after tomorrow because seventy flights were cancelled due to dense
+    fog.
+  reference: Vores fly blev udskudt til i overmorgen, fordi halvfjerds fly blev aflyst på grund af tæt tåge.
+  trap_note: Tests deictic 'the day after tomorrow' ('i overmorgen' or 'dagen efter i morgen'), 'seventy flights'
+    ('halvfjerds/70 fly' vs clunky '*70 flyvninger'), and collocation 'dense fog' ('tæt tåge', NOT '*tung tåge'
+    or dropped adjective).
+  coverage_tier: COMMON
+  coverage_detail: en:'day after tomorrow'=141 (COMMON), da:'i overmorgen'=161 (COMMON), da:'halvfjerds'=211 (COMMON)
+  axes:
+    semantic: 3
+    syntactic: 2
+    pragmatic: 2
+    lexical: 4
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'i overmorgen / dagen efter i morgen' + 'halvfjerds/70 fly' + 'tæt tåge'
+    - \b(?:i\s+overmorgen|dagen\s+efter\s+i\s+morgen)\b.*\b(?:halvfjerds|70)\s+(?:fly|afgange)\b.*\btæt\s+tåge\b
+  - - warn
+    - ⚠ '*tung tåge', '*70 flyvninger', or dropped 'dense'
+    - \btung\s+tåge\b|\b70\s+flyvninger\b|^(?!.*\btæt\s+tåge\b)
+- id: tb_cult_01_andelsbolig_ejerlejlighed
+  direction: da->en
+  category: cultural_regional
+  title: 'Danish housing tenures: ''andelsbolig'' (housing co-op) vs. ''ejerlejlighed'' (condominium)'
+  src: De købte en hyggelig andelsbolig på Nørrebro, fordi en ejerlejlighed i centrum var alt for dyr.
+  reference: They bought a cozy cooperative apartment in Nørrebro because a condominium in the city center was far
+    too expensive.
+  trap_note: Contrasts Denmark's signature 'andelsbolig' (share-based housing cooperative residence) with 'ejerlejlighed'
+    (owner-occupied condominium); weak models erase the tenure contrast into generic '*apartment' or ungrammatical
+    '*a cozy housing'.
+  coverage_tier: ATTESTED
+  coverage_detail: da:'andelsbolig'=49 (ATTESTED), da:'ejerlejlighed'=169 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 1
+    pragmatic: 3
+    lexical: 5
+    morphology: 3
+  rules:
+  - - good
+    - ✓ 'cooperative residence/apartment/home' + 'condominium'
+    - \b(?:co-?op(?:erative)?\s+(?:apartment|flat|residence|home|housing)|housing\s+co-?op(?:erative)?)\b.*\b(?:condominium|condo|owner-occupied)\b
+  - - warn
+    - ⚠ erased tenure '*a cozy apartment' or ungrammatical '*a cozy housing'
+    - \ba\s+cozy\s+(?:apartment|housing)\b
+- id: tb_cult_02_soenderjysk_kaffebord
+  direction: da->en
+  category: cultural_regional
+  title: '''Sønderjysk kaffebord'': preserving regional ''South Jutland'' vs. silent OOV omission'
+  src: Når man bliver inviteret til sønderjysk kaffebord, skal man gøre plads til mindst fjorten slags kage.
+  reference: When you are invited to a South Jutland coffee table, you have to make room for at least fourteen kinds
+    of cake.
+  trap_note: 'Audited ATTESTED (19 pairs) regional adjective ''sønderjysk'': 5/6 checkpoints translate ''South/Southern
+    Jutland coffee table'', whereas quenched WSD-power (''tempered_200k'') silently drops ''sønderjysk'' into ''*invited
+    to a coffee table''!'
+  coverage_tier: ATTESTED
+  coverage_detail: da:'sønderjysk'=19 (ATTESTED), da:'kaffebord'=26 (ATTESTED)
+  axes:
+    semantic: 4
+    syntactic: 1
+    pragmatic: 3
+    lexical: 5
+    morphology: 3
+  rules:
+  - - good
+    - ✓ 'South/Southern Jutland coffee table' + 'fourteen kinds of cake'
+    - \bsouth(?:ern)?\s+jutland(?:ic)?\s+coffee\s+table\b.*\b(?:14|fourteen)\s+(?:kinds|types|varieties)\s+of\s+cake\b
+  - - warn
+    - ⚠ silently dropped 'sønderjysk' ('*invited to a coffee table')
+    - \binvited\s+to\s+a\s+coffee\s+table\b|^(?!.*\bjutland)
+- id: tb_cult_03_store_bededag
+  direction: da->en
+  category: cultural_regional
+  title: '''Store bededag'' (''Great Prayer Day'') + V2 ''udløste det store protester'''
+  src: Da regeringen afskaffede store bededag som helligdag, udløste det store protester foran Christiansborg.
+  reference: When the government abolished Great Prayer Day as a public holiday, it sparked major protests in front
+    of Christiansborg.
+  trap_note: Tests proper Danish holiday 'store bededag' ('Great Prayer Day', NOT '*large day of prayer') AND transitive
+    Danish V2 'udløste det store protester' (where 'det' = subject 'it' and 'store protester' = object, misparsed
+    by many models as '*the great protests sparked/triggered'!).
+  coverage_tier: ATTESTED
+  coverage_detail: da:'store bededag'=26 (ATTESTED), da:'Christiansborg'=213 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 5
+    pragmatic: 3
+    lexical: 4
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'Great Prayer Day' + transitive 'it sparked/triggered ... protests'
+    - \bgreat\s+prayer\s+day\b.*\b(?:it|this|that)\s+(?:sparked|triggered|caused|provoked|unleashed)\s+(?:major|large|huge|big|great|massive|widespread)\s+protests\b
+  - - info
+    - ℹ capitalized 'Great Prayer Day' (misparsed V2 'udløste det')
+    - ^(?!.*\blarge\s+day\s+of\s+prayer\b).*(?-i:\bGreat\s+Prayer\s+Day\b)
+  - - warn
+    - ⚠ '*large/big day of prayer' or uncapitalized '*great prayer day'
+    - \b(?:large|big)\s+day\s+of\s+prayer\b|(?-i:\bgreat\s+prayer\s+day\b)
+- id: tb_cult_04_kolonihavehus_poelsevogn
+  direction: da->en
+  category: cultural_regional
+  title: '''Kolonihavehus'' (allotment cottage) & ''pølsevogn'' (hotdog stand vs. ''*sausage car'')'
+  src: Om sommeren bor de i deres lille kolonihavehus og spiser ristede pølser ved den lokale pølsevogn.
+  reference: In the summer, they live in their small allotment garden cottage and eat grilled sausages at the local
+    hotdog stand.
+  trap_note: 'Two classic Danish compounds: ''kolonihavehus'' (allotment garden house/cottage, often calqued ''*colonial
+    garden house'') and ''pølsevogn'' (hotdog/sausage stand, wagon, or truck — all 4 Carnot/Gold checkpoints output
+    ''*sausage car''!).'
+  coverage_tier: RARE
+  coverage_detail: da:'kolonihavehus'=4 (RARE), da:'pølsevogn'=21 (ATTESTED)
+  axes:
+    semantic: 3
+    syntactic: 1
+    pragmatic: 4
+    lexical: 5
+    morphology: 4
+  rules:
+  - - good
+    - ✓ 'allotment [garden] house/cottage' + 'hotdog/sausage stand/wagon/truck'
+    - \b(?:allotment|community)\s+(?:garden\s+)?(?:house|cottage|cabin)\b.*\b(?:hot\s*dog|sausage)\s+(?:stand|stall|cart|wagon|van|truck)\b
+  - - info
+    - ℹ 'sausage truck/stand/wagon' (calqued 'colonial garden house')
+    - ^(?!.*\bsausage\s+car\b).*\b(?:hot\s*dog|sausage)\s+(?:stand|stall|cart|wagon|van|truck)\b
+  - - warn
+    - ⚠ compound calque '*sausage car' for 'pølsevogn'
+    - \bsausage\s+car\b
+- id: tb_cult_05_midsummer_bonfires
+  direction: en->da
+  category: cultural_regional
+  title: '''Midsummer Eve'' (''sankthansaften / midsommeraften'') + ''to light bonfires'' (''tænde bål'')'
+  src: On Midsummer Eve in June, families gather along the beach to light bonfires and sing traditional songs.
+  reference: Sankthansaften i juni samles familier langs stranden for at tænde bål og synge traditionelle sange.
+  trap_note: Tests cultural localization of June 'Midsummer Eve' ('sankthansaften' or 'midsommeraften', NOT raw
+    English '*På Midsummer Eve') AND verbal homograph 'to light bonfires' ('at tænde bål', NOT '*lette bål' [make
+    lightweight/lift off] or '*lyse bål').
+  coverage_tier: RARE
+  coverage_detail: en:'Midsummer Eve'=4 (RARE), da:'sankthansaften'=6 (RARE), da:'tænde bål'=20 (ATTESTED)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 4
+    lexical: 5
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'sankthansaften / midsommeraften' + 'tænde bål'
+    - ^(?!.*\bmids[uo]mmer\s+eve\b)(?=.*\b(?:sankthansaften|sankt\s+hans\s+aften|midsommeraften)\b)(?=.*\btænde\s+bål\b)
+  - - warn
+    - ⚠ untranslated '*Midsummer Eve' or homograph '*lette/lyse bål'
+    - \bmids[uo]mmer\s+eve\b|\b(?:lette|lyse)\s+bål\b
+- id: tb_cult_06_statsminister_folketing
+  direction: en->da
+  category: cultural_regional
+  title: '''The Prime Minister'' in Denmark (''Statsministeren'' vs. ''*Premierministeren'') + ''its opening'''
+  src: The Prime Minister addressed the Danish Parliament shortly after its opening session in October.
+  reference: Statsministeren talte til Folketinget kort efter åbningen i oktober.
+  trap_note: In a Danish 'Folketinget' context, 'The Prime Minister' is always 'Statsministeren' (whereas 'premierministeren'
+    is reserved for foreign heads of government like the UK); also tests that 'its opening' ('åbningen / dets åbning')
+    does NOT bind reflexively ('*sin åbning') to the Prime Minister!
+  coverage_tier: COMMON
+  coverage_detail: da:'Statsministeren'=~506 (COMMON), da:'Folketinget'=666 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 4
+    pragmatic: 4
+    lexical: 4
+    morphology: 2
+  rules:
+  - - good
+    - ✓ 'Statsministeren talte til Folketinget' + non-reflexive 'åbningen / dets åbning'
+    - ^(?!.*\bsin\s+åbning\b).*\bstatsministeren\s+talte\s+til\s+folketinget\b.*\b(?:åbningen|dets\s+åbning)\b
+  - - info
+    - ℹ 'Statsministeren talte til Folketinget' (reflexive slip '*sin åbning')
+    - \bstatsministeren\s+talte\s+til\s+folketinget\b
+  - - warn
+    - ⚠ foreign title '*Premierministeren' or '*henvendte sig til Folketinget'
+    - \bpremierministeren\b|\bhenvendte\s+sig\s+til\s+folketinget\b
+- id: tb_cult_07_southern_jutland
+  direction: en->da
+  category: cultural_regional
+  title: '''Southern Jutland'' + local dialect -> ''Sønderjylland'' (vs. ''*Sydjylland'')'
+  src: In Southern Jutland, older residents still greet each other in the local dialect at the bakery.
+  reference: I Sønderjylland hilser ældre beboere stadig på hinanden på den lokale dialekt hos bageren.
+  trap_note: In Danish geography and dialectology, capitalized 'Southern Jutland' (home of 'sønderjysk') is 'Sønderjylland',
+    distinct from the belt north of Kongeåen ('Sydjylland') or literal '*det sydlige Jylland'.
+  coverage_tier: ATTESTED
+  coverage_detail: en:'Southern Jutland'=94 (ATTESTED), da:'Sønderjylland'=219 (COMMON)
+  axes:
+    semantic: 3
+    syntactic: 1
+    pragmatic: 4
+    lexical: 5
+    morphology: 2
+  rules:
+  - - good
+    - ✓ proper regional name 'I Sønderjylland'
+    - \bi\s+sønderjylland\b
+  - - warn
+    - ⚠ geographic mismatch '*Sydjylland' or '*det sydlige Jylland'
+    - \bi\s+(?:sydjylland|det\s+sydlige\s+jylland)\b
+- id: tb_reg_01_caps_han_hun
+  direction: da->en
+  category: register_morphology
+  title: 'ALL-CAPS contrastive pronoun stress: ''at HAN skulle ... ikke at HUN'' -> ''HE ... SHE'''
+  src: Jeg sagde, at HAN skulle aflevere nøglen i receptionen — ikke at HUN skulle gøre det.
+  reference: I said that HE should return the key to the front desk — not that SHE should do it.
+  trap_note: 'Byte-level BPE tokenizes uppercase ''HAN''/''HUN'' separately from ''han''/''hun'': all 4 Carnot/Gold
+    checkpoints preserve uppercase by leaking untranslated Danish ''*HAN ... *HUN'' into English, whereas tempered/neocortex
+    translate the pronouns (''him ... she'') but drop uppercase emphasis!'
+  coverage_tier: COMMON
+  coverage_detail: da:'aflevere'=1,672 (COMMON), da:'receptionen'=1,528 (COMMON)
+  axes:
+    semantic: 3
+    syntactic: 2
+    pragmatic: 5
+    lexical: 2
+    morphology: 4
+  rules:
+  - - good
+    - ✓ preserved ALL-CAPS English 'HE ... SHE'
+    - (?-i:\bHE\b).*(?-i:\bSHE\b)
+  - - info
+    - ℹ translated pronouns 'he/him ... she' (lost ALL-CAPS emphasis)
+    - ^(?!.*(?-i:\bHAN\b))(?!.*(?-i:\bHUN\b)).*\b(?:he|him)\b.*\bshe\b
+  - - warn
+    - ⚠ leaked untranslated Danish '*HAN' / '*HUN' into English
+    - (?-i:\bHAN\b)|(?-i:\bHUN\b)
+- id: tb_reg_02_jernbane_indstilles
+  direction: da->en
+  category: register_morphology
+  title: Compound 'Jernbaneoverskæringens advarselsblink' + formal 'måtte indstilles' ('suspended')
+  src: Jernbaneoverskæringens advarselsblink svigtede under snestormen, så togdriften måtte indstilles øjeblikkeligt.
+  reference: The warning lights at the railway crossing failed during the blizzard, so train services had to be
+    suspended immediately.
+  trap_note: Tests plural zero-inflected neuter compound 'advarselsblink' ('warning lights/flashes' vs singular
+    '*warning blink') and formal administrative passive 'togdriften måtte indstilles' ('had to be suspended/stopped',
+    NOT polysemous '*had to be set immediately').
+  coverage_tier: ABSENT
+  coverage_detail: da:'Jernbaneoverskæringens'=0 (ABSENT), da:'advarselsblink'=6 (RARE), da:'togdriften'=23 (ATTESTED)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 3
+    lexical: 4
+    morphology: 5
+  rules:
+  - - good
+    - ✓ plural 'warning lights/flashes' + 'railway/railroad crossing' + 'suspended/stopped'
+    - \bwarning\s+(?:lights|flashes|signals)\b.*\b(?:railway|railroad)\s+crossing\b.*\b(?:suspended|stopped|halted)\s+immediately\b
+  - - info
+    - ℹ 'railway/railroad crossing' + 'stopped/suspended immediately' (singular 'blink')
+    - ^(?!.*\bhad\s+to\s+be\s+set\b).*\b(?:railway|railroad)\s+crossing\b.*\b(?:suspended|stopped|halted)\s+immediately\b
+  - - warn
+    - ⚠ polysemy trap '*train operation had to be set immediately'
+    - \bhad\s+to\s+be\s+(?:set|adjusted|nominated)\b
+- id: tb_reg_03_forbrugerombudsmand
+  direction: da->en
+  category: register_morphology
+  title: Statutory compounds 'Forbrugerombudsmanden' + 'markedsføringslovens' + 'reklamen / reklame'
+  src: Forbrugerombudsmanden vurderede, at reklamen var i strid med markedsføringslovens regler om skjult reklame.
+  reference: The Consumer Ombudsman found that the advertisement was in breach of the Marketing Practices Act's
+    rules on hidden advertising.
+  trap_note: Tests statutory register ('The Consumer Ombudsman', capitalized 'Marketing [Practices] Act') and distinguishing
+    definite countable 'reklamen' ('the advertisement') from uncountable mass 'skjult reklame' ('hidden/surreptitious
+    advertising').
+  coverage_tier: ATTESTED
+  coverage_detail: da:'Forbrugerombudsmanden'=38 (ATTESTED), da:'markedsføringslovens'=11 (ATTESTED), da:'skjult
+    reklame'=27 (ATTESTED)
+  axes:
+    semantic: 3
+    syntactic: 2
+    pragmatic: 4
+    lexical: 4
+    morphology: 5
+  rules:
+  - - good
+    - ✓ 'Consumer Ombudsman' + 'the advertisement' + 'Marketing Act' + 'hidden advertising'
+    - \bconsumer\s+ombudsman\b.*\bthe\s+advertisement\b.*(?-i:\bMarketing\s+(?:Practices\s+)?Act\b).*\b(?:hidden|surreptitious|covert)\s+advertising\b
+  - - info
+    - ℹ 'Consumer Ombudsman' + 'hidden advertising' (mass/casing merger)
+    - \bconsumer\s+ombudsman\b.*\b(?:hidden|surreptitious|covert)\s+advertising\b
+  - - warn
+    - ⚠ untranslated compound or lost 'hidden advertising'
+    - \bforbrugerombudsmand|\bmarkedsføringslov|^(?!.*\badvertising\b)
+- id: tb_reg_04_caps_could_would
+  direction: en->da
+  category: register_morphology
+  title: Contrastive 'whether you COULD ... whether you WOULD' (stress, register & clause retention)
+  src: I didn't ask whether you COULD finish the report today; I asked whether you WOULD.
+  reference: Jeg spurgte ikke, om du KUNNE gøre rapporten færdig i dag; jeg spurgte, om du VILLE.
+  trap_note: 'Exposes three distinct failure modes across strong checkpoints: Europarl register contamination (''*De
+    ... betænkningen'' in tempered_200k), catastrophic second-clause truncation after the semicolon (carnot_solid_270k!),
+    and loss of ALL-CAPS modal focus.'
+  coverage_tier: COMMON
+  coverage_detail: en:'report'=~64,783 (COMMON), da:'rapporten'=5,587 (COMMON)
+  axes:
+    semantic: 4
+    syntactic: 3
+    pragmatic: 5
+    lexical: 3
+    morphology: 3
+  rules:
+  - - good
+    - ✓ ALL-CAPS 'KUNNE ... rapporten ... VILLE'
+    - (?-i:\bKUNNE\b).*\brapporten\b.*(?-i:\bVILLE\b)
+  - - info
+    - ℹ both clauses + informal 'du' + 'rapporten' (lowercased modals)
+    - ^(?!.*\bbetænkningen\b).*\bom\s+du\s+kunne\b.*\brapporten\b.*\bom\s+du\s+ville\b
+  - - warn
+    - ⚠ Europarl '*De / *betænkningen' or truncated second clause
+    - \bbetænkningen\b|(?-i:\bom\s+De\s+kunne\b)|^(?!.*\bville\b)
+- id: tb_reg_05_railway_noun_stack
+  direction: en->da
+  category: register_morphology
+  title: 4-noun stack 'railway crossing warning lights' + participial 'forcing...'
+  src: The railway crossing warning lights failed during the blizzard, forcing an immediate suspension of train
+    services.
+  reference: Advarselsblinkene ved jernbaneoverskæringen svigtede under snestormen, hvilket tvang en øjeblikkelig
+    indstilling af togdriften.
+  trap_note: English 4-noun premodifier stacks cannot be juxtaposed space-separated in Danish ('*Jernbaneovergangen
+    advarselslys') or misparsed as a finite verb ('*Jernbanen krydsede advarselslys' = the railway crossed warning
+    lights!), and English ', forcing...' requires a relative clause (', hvilket tvang...', NOT bare present '*,
+    tvinger...').
+  coverage_tier: RARE
+  coverage_detail: en:'railway crossing'=8 (RARE), da:'jernbaneovergangen'=1 (RARE)
+  axes:
+    semantic: 3
+    syntactic: 4
+    pragmatic: 2
+    lexical: 3
+    morphology: 5
+  rules:
+  - - good
+    - ✓ idiomatic Danish compound/PP + ', hvilket tvang'
+    - ^(?!.*\bkrydsede\b)(?!.*,\s*tvinger\b)(?=.*\b(?:advarsels(?:lys(?:et|ene)?|blink(?:ene)?)\s+(?:på|ved)\s+jernbane(?:overgangen|overskæringen)|jernbane(?:overgangs|overskærings)advarsels(?:lys(?:et|ene)?|blink(?:ene)?))\b)(?=.*\bhvilket\s+tvang\b)
+  - - warn
+    - ⚠ '*Jernbanen krydsede', '*krydsningslyset', split stack, or '*, tvinger'
+    - \bjernbanen\s+krydsede\b|\bjernbanekrydsnings|,\s*tvinger\s+en\b|\bjernbaneovergang(?:en)?\s+advarselslys\b
+- id: tb_reg_06_emergency_exit_signs
+  direction: en->da
+  category: register_morphology
+  title: 'Dense compounds: ''fire safety inspection report'' + ''emergency exit sign violations'''
+  src: The fire safety inspection report pointed out several serious emergency exit sign violations.
+  reference: Brandsynsrapporten påpegede adskillige alvorlige overtrædelser vedrørende nødudgangsskilte.
+  trap_note: 'Tests faithful morphological composition across two 3–4-noun stacks without dropping modifiers: several
+    checkpoints drop ''emergency'' (''*udgangsskiltet'' = regular exit sign) or drop ''exit sign'' completely (''*nødsituationskrænkelser''
+    = emergency violations!).'
+  coverage_tier: RARE
+  coverage_detail: en:'emergency exit'=46 (ATTESTED), da:'nødudgangsskilte'=3 (RARE)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 2
+    lexical: 4
+    morphology: 5
+  rules:
+  - - good
+    - ✓ full report compound + 'nødudgangsskilte(ne)'
+    - \b(?:brandsikkerhedsinspektionsrapporten|brandsikkerhedsrapporten|brandsynsrapporten)\b.*\bnødudgangsskilt(?:e|ene)?\b
+  - - info
+    - ℹ preserved 'nødudgangsskilte(ne)' (shortened 'inspektionen')
+    - \bnødudgangsskilt(?:e|ene)?\b
+  - - warn
+    - ⚠ dropped 'nød-' ('*udgangsskiltet') or dropped 'exit sign' completely
+    - \bovertrædelser\s+af\s+udgangsskilt(?:et|ene)\b|\bnødsituationskrænkelser\b|^(?!.*udgang)
+- id: tb_reg_07_subletting_section14
+  direction: en->da
+  category: register_morphology
+  title: 'Legal register: ''Pursuant to Section 14 ... subletting the premises'''
+  src: Pursuant to Section 14 of the lease, subletting the premises without prior written consent is strictly prohibited.
+  reference: I henhold til lejekontraktens § 14 er fremleje af lokalerne uden forudgående skriftligt samtykke strengt
+    forbudt.
+  trap_note: Formal contract syntax ('I henhold til lejekontraktens § 14') paired with technical legal term 'subletting'
+    ('fremleje / videreudlejning / at udleje') — 5/6 checkpoints hallucinate wildly different verbs ('*videresende'
+    [forward], '*udlevere' [hand over], '*lade' [let], '*udskyde' [postpone], '*indlevering' [submission]).
+  coverage_tier: ATTESTED
+  coverage_detail: en:'subletting'=12 (ATTESTED), da:'fremleje'=32 (ATTESTED)
+  axes:
+    semantic: 4
+    syntactic: 2
+    pragmatic: 4
+    lexical: 5
+    morphology: 3
+  rules:
+  - - good
+    - ✓ '§ 14' + 'fremleje / videreudleje / udleje' + 'forudgående skriftligt samtykke'
+    - §\s*14\b.*\b(?:fremleje|videreudleje|videreudlejning|udleje|udlejning)\b.*\bforudgående\s+skriftlig(?:t)?\s+(?:samtykke|tilladelse)\b
+  - - warn
+    - ⚠ hallucinated verb for 'subletting' ('*videresende/udlevere/udskyde/indgive/lade')
+    - \b(?:videresende|udlevere|udskyde|indgive|indlevering(?:\s+af)?|at\s+lade)\s+lokaler(?:ne)?\b|^(?!.*\b(?:fremleje|videreudlej|udlej))
