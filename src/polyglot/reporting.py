@@ -1179,6 +1179,13 @@ def _extract_run_feature_tags(
             "violet",
             f"Frozen crystal teacher KL memory blend (weight={t.self_distill_kl_weight:g})",
         )
+    if getattr(t, "antiskip_lambda", 0.0) > 0.0:
+        s_k = f"{t.antiskip_steps // 1000}k" if t.antiskip_steps >= 1000 else str(t.antiskip_steps)
+        _add(
+            f"Anti-Skip λ={t.antiskip_lambda:g}→0@{s_k}",
+            "good",
+            f"Epoch-1 lookahead-skip & premature-termination unlikelihood (λ={t.antiskip_lambda:g} annealed linearly to 0 over {t.antiskip_steps:,} steps)",
+        )
 
     # 4. Shadow crystal, homeostatic & weight-space programming features
     if t.ema_shadow_decay > 0.0:

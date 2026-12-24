@@ -1,0 +1,69 @@
+# Pre-Computed Post-Review-02 Verification Digest: PR-19 (250k Unclamped Carnot v4.2), PR-21 (60k Looped 10E_eff-6D), & PR-24 (60k Zero-Dropout)
+# Generated on 2026-12-24 by audit_pr19_pr24.py, polyglot evaluate --compare, and scripts/tiebreak.py
+
+==============================================================================================================
+1. FULL-SPLIT VAL (1,963p), TEST (1,951p), ZERO-VAL CALIBRATION (Law 8b), SVD SPECTRUM, & SKIP AUDIT
+==============================================================================================================
+PR-11 (60M drop=0.1 @60k) | step=60000 | S_Muon=145.86 | S_AdamW=51.98
+  VAL : NLL(1)=1.3885 | T*_VAL=1.0592 | NLL(T*)=1.3826 | dNLL=0.0059
+  TEST: NLL(1)=1.3738 | T*_TST=1.0576 | NLL(T*)=1.3682 | dNLL=0.0056 | T*_mon=1.0584 -> TEST(cal)=1.3682 (100.0% cap, T*_after=0.9992)
+  SVD : ||W||=303.95 | ||E||=317.30 | gamma_dec=1.2909 | SRank=51.68 | GD_spikes=49.24 | E[257+]=12.92% | E[385..480]=3.02% | E[481+]=0.53%
+  SKIP: VAL_tok=73792 | top1_err=21654 | skip1=1464 | skip_any=2410 (11.13%)
+
+PR-21 (Looped 10E-6D @60k) | step=60000 | S_Muon=139.01 | S_AdamW=51.73
+  VAL : NLL(1)=1.3711 | T*_VAL=1.0559 | NLL(T*)=1.3659 | dNLL=0.0053
+  TEST: NLL(1)=1.3551 | T*_TST=1.0550 | NLL(T*)=1.3500 | dNLL=0.0051 | T*_mon=1.0535 -> TEST(cal)=1.3500 (99.9% cap, T*_after=1.0014)
+  SVD : ||W||=303.95 | ||E||=315.79 | gamma_dec=1.2939 | SRank=51.89 | GD_spikes=43.84 | E[257+]=13.40% | E[385..480]=3.17% | E[481+]=0.56%
+  SKIP: VAL_tok=73792 | top1_err=21467 | skip1=1438 | skip_any=2438 (11.36%)
+
+PR-24 (Zero-Drop 60M @60k) | step=60000 | S_Muon=73.25 | S_AdamW=37.51
+  VAL : NLL(1)=1.3613 | T*_VAL=1.0137 | NLL(T*)=1.3610 | dNLL=0.0003
+  TEST: NLL(1)=1.3479 | T*_TST=1.0122 | NLL(T*)=1.3476 | dNLL=0.0003 | T*_mon=1.0102 -> TEST(cal)=1.3476 (97.8% cap, T*_after=1.0020)
+  SVD : ||W||=302.92 | ||E||=307.86 | gamma_dec=1.4481 | SRank=65.32 | GD_spikes=31.31 | E[257+]=15.35% | E[385..480]=3.82% | E[481+]=0.70%
+  SKIP: VAL_tok=73792 | top1_err=21405 | skip1=1426 | skip_any=2417 (11.29%)
+
+PR-11 (60M Carnot-v3 @249k) | step=249000 | S_Muon=188.07 | S_AdamW=88.75
+  VAL : NLL(1)=1.3155 | T*_VAL=1.0654 | NLL(T*)=1.3087 | dNLL=0.0068
+  TEST: NLL(1)=1.3029 | T*_TST=1.0645 | NLL(T*)=1.2962 | dNLL=0.0066 | T*_mon=1.0645 -> TEST(cal)=1.2962 (100.0% cap, T*_after=1.0000)
+  SVD : ||W||=301.52 | ||E||=309.73 | gamma_dec=2.1045 | SRank=51.35 | GD_spikes=36.19 | E[257+]=14.21% | E[385..480]=3.38% | E[481+]=0.59%
+  SKIP: VAL_tok=73792 | top1_err=20800 | skip1=1419 | skip_any=2372 (11.40%)
+
+PR-19 (Carnot-v4.2 @150k) | step=150000 | S_Muon=227.52 | S_AdamW=45.48
+  VAL : NLL(1)=1.3151 | T*_VAL=1.0601 | NLL(T*)=1.3093 | dNLL=0.0057
+  TEST: NLL(1)=1.3036 | T*_TST=1.0602 | NLL(T*)=1.2979 | dNLL=0.0057 | T*_mon=1.0582 -> TEST(cal)=1.2979 (99.9% cap, T*_after=1.0018)
+  SVD : ||W||=304.11 | ||E||=304.46 | gamma_dec=1.5322 | SRank=52.83 | GD_spikes=31.83 | E[257+]=14.72% | E[385..480]=3.53% | E[481+]=0.61%
+  SKIP: VAL_tok=73792 | top1_err=20883 | skip1=1421 | skip_any=2353 (11.27%)
+
+PR-19 (Carnot-v4.2 @246k) | step=246000 | S_Muon=275.21 | S_AdamW=49.15
+  VAL : NLL(1)=1.2909 | T*_VAL=1.0625 | NLL(T*)=1.2848 | dNLL=0.0061
+  TEST: NLL(1)=1.2803 | T*_TST=1.0626 | NLL(T*)=1.2742 | dNLL=0.0061 | T*_mon=1.0594 -> TEST(cal)=1.2742 (99.8% cap, T*_after=1.0030)
+  SVD : ||W||=303.55 | ||E||=303.01 | gamma_dec=1.6866 | SRank=53.23 | GD_spikes=25.44 | E[257+]=15.45% | E[385..480]=3.74% | E[481+]=0.65%
+  SKIP: VAL_tok=73792 | top1_err=20527 | skip1=1393 | skip_any=2309 (11.25%)
+
+==============================================================================================================
+2. HELD-OUT TEST (1,951 PAIRS, BEAMS=4) KOEHN PAIRED BOOTSTRAP (1,000) & APPROX. RANDOMIZATION (10,000)
+==============================================================================================================
+A) PR-19 (flagship_carnot_v42_unclamped_250k @ 246k) vs. PR-11 (flagship_evergreen_gold_v3 @ 249k):
+  da->en SacreBLEU : 37.97 vs 37.73 | Delta = +0.24 | 95% CI = [-0.28, +0.74] | p_bs = 0.1429 | p_ar = 0.3470
+  da->en chrF2++   : 57.66 vs 57.53 | Delta = +0.13 | 95% CI = [-0.21, +0.46] | p_bs = 0.1678 | p_ar = 0.4809
+  en->da SacreBLEU : 38.31 vs 37.94 | Delta = +0.37 | 95% CI = [-0.24, +0.86] | p_bs = 0.0639 | p_ar = 0.1795
+  en->da chrF2++   : 58.62 vs 58.24 | Delta = +0.38 | 95% CI = [+0.03, +0.71] | p_bs = 0.0140* | p_ar = 0.0383*
+  (PR-19 @ 150k TEST Beam-4: da->en = 37.33 / chrF2++ = 57.11, en->da = 37.70 / chrF2++ = 58.15, mean = 37.52)
+
+B) PR-24 (probe_nodrop_60m_carnot_v3 @ 60k) vs. PR-11 (flagship_evergreen_gold_v3 @ 60k):
+  da->en SacreBLEU : 37.78 vs 36.81 | Delta = +0.97 | 95% CI = [+0.49, +1.49] | p_bs = 0.0030* | p_ar = 0.0005*
+  da->en chrF2++   : 57.32 vs 56.76 | Delta = +0.56 | 95% CI = [+0.25, +0.97] | p_bs = 0.0040* | p_ar = 0.0018*
+  en->da SacreBLEU : 37.04 vs 36.95 | Delta = +0.09 | 95% CI = [-0.56, +0.86] | p_bs = 0.3037 | p_ar = 0.7961
+  en->da chrF2++   : 57.71 vs 57.59 | Delta = +0.12 | 95% CI = [-0.27, +0.54] | p_bs = 0.1978 | p_ar = 0.5879
+
+==============================================================================================================
+3. 56-PROBE DEEP TIEBREAKER (EXACT TWO-SIDED MCNEMAR & 5,000-SAMPLE PAIRED BOOTSTRAP)
+==============================================================================================================
+A) 250k Flagship Comparison vs. PR-11 @ 249k (38.4% overall, 39.2% Reasoning):
+  - flagship_neocortex_350k @ 350k         : 68.8% (74.3% Reas.) | Delta = +30.4% [+13.4, +46.4] | McNemar +20/-6 p = 0.0094* | Graded +29/-10 p = 0.0034*
+  - flagship_carnot_v42_unclamped @ 246k   : 40.2% (40.5% Reas., 39.5% Rare) | Delta = +1.8% [-12.5, +16.1] | McNemar +8/-8 p = 1.0000
+  - evergreen_carnot_v4_unvitrified @ 149k : 37.5% (44.6% Reas., 23.7% Rare) | Delta = -0.9% [-14.3, +12.5] | McNemar +6/-7 p = 1.0000
+
+B) 60k Controlled Single-Variable Comparison vs. PR-11 @ 60k (22.3% overall, 21.6% Reasoning):
+  - arch_looped_10e6d_60m_carnot_v3 (PR-21): 34.8% (37.8% Reas.) | Delta = +12.5% [+1.8, +23.2] | McNemar +9/-2 p = 0.0654 | Graded +12/-3 p = 0.0352*
+  - probe_nodrop_60m_carnot_v3 (PR-24)     : 28.6% (33.8% Reas.) | Delta = +6.2% [-7.1, +19.6] | McNemar +8/-6 p = 0.7905 | Graded +13/-8 p = 0.3833

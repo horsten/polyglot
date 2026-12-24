@@ -633,6 +633,8 @@ class TrainingConfig:
     ema_elastic_pull: float = 0.0  # Bidirectional elastic pull `-lr * pull * (W_fast - W_shadow)`
     ema_action_sync_power: float = 0.0  # If > 0, scale `(1 - beta_t) = (1 - beta_0) * (lr_m / lr_m0)**p` (ODE-time EMA)
     ema_max_decay: float = 0.9997  # Upper bound on dynamic `beta_t` when `ema_action_sync_power > 0`
+    antiskip_lambda: float = 0.0  # Epoch-1 lookahead-skip & premature-close unlikelihood weight (annealed linearly to 0)
+    antiskip_steps: int = 40_000  # Step horizon over which `antiskip_lambda` linearly anneals to 0.0 (restoring proper MLE)
 
     # Optional Law-12 Homeostatic Sphere-Cap Weight Decay & Real-Time Carnot Thermal-Gap Control:
     homeostatic_muon_norm: float = 0.0  # Target 108-matrix Frobenius radius (0 = off; zero WD inside)
@@ -671,6 +673,18 @@ class TrainingConfig:
         if not (0.0 <= self.ema_max_decay < 1.0):
             raise ValueError(
                 f"ema_max_decay must be in [0, 1), got {self.ema_max_decay}"
+            )
+        if not (0.0 <= self.antiskip_lambda <= 2.0):
+            raise ValueError(
+                f"antiskip_lambda must be in [0, 2], got {self.antiskip_lambda}"
+            )
+        if (
+            isinstance(self.antiskip_steps, bool)
+            or not isinstance(self.antiskip_steps, int)
+            or self.antiskip_steps <= 0
+        ):
+            raise ValueError(
+                f"antiskip_steps must be a positive int, got {self.antiskip_steps!r}"
             )
         if self.homeostatic_muon_norm < 0.0:
             raise ValueError(

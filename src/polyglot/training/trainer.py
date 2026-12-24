@@ -995,8 +995,67 @@ class Trainer:
         )
         self.console.print(table)
 
-    def _compute_microbatch_loss(self, mb: Seq2SeqBatch) -> torch.Tensor:
-        """Compute training loss (standard CE, or ZPD surprise-weighted CE + frozen-crystal KL)."""
+    def _antiskip_weight(self, step: int) -> float:
+        """Linearly annealed Epoch-1 anti-skip unlikelihood weight `lambda_0 * max(0, 1 - step / s_off)`."""
+        lam0 = float(self.cfg.training.antiskip_lambda)
+        s_off = int(self.cfg.training.antiskip_steps)
+        if lam0 <= 0.0 or step >= s_off:
+            return 0.0
+        return lam0 * max(0.0, 1.0 - float(step) / float(max(1, s_off)))
+
+    def _compute_antiskip_unlikelihood(
+        self,
+        logits: torch.Tensor,
+        labels: torch.Tensor,
+        lam: float,
+    ) -> torch.Tensor:
+        """Damped lookahead-skip & premature-termination unlikelihood (`<0.15%` FLOPs, zero `[B,T,V]` prob alloc).
+
+        Penalizes assigning early probability mass at position `(b, t)` to the deduplicated skip set
+        `{y_{b,t+1}, y_{b,t+2}, y_{b,t+3}, y_{b,term}, EOS} \\ {y_{b,t}, PAD}` via smooth Tikhonov-damped
+        unlikelihood `-lam * sum_{u} log(1 - 0.85 * p(u | y_{<t}, x))`, bounding max repulsive logit
+        gradient to `5.67 * lam` even on noisy web-scraped sentence alignments while forcing Epoch-1
+        cross-attention to allocate slots for modifiers/containers before exact lexical convergence.
+        """
+        pad_id = self.tokenizer.pad_id
+        eos_id = self.tokenizer.eos_id
+        bsz, seq_len = labels.shape
+
+        y_n1 = torch.full_like(labels, pad_id)
+        y_n2 = torch.full_like(labels, pad_id)
+        y_n3 = torch.full_like(labels, pad_id)
+        if seq_len > 1:
+            y_n1[:, :-1] = labels[:, 1:]
+        if seq_len > 2:
+            y_n2[:, :-2] = labels[:, 2:]
+        if seq_len > 3:
+            y_n3[:, :-3] = labels[:, 3:]
+
+        valid_b = labels != pad_id
+        lengths = valid_b.sum(dim=1)
+        penult_idx = (lengths - 2).clamp(min=0, max=max(0, seq_len - 1)).unsqueeze(1)
+        y_term = labels.gather(1, penult_idx).expand(bsz, seq_len)
+        y_eos = torch.full_like(labels, eos_id)
+
+        cands = torch.stack([y_n1, y_n2, y_n3, y_term, y_eos], dim=-1)  # [B, T, 5]
+        dup = (cands.unsqueeze(-1) == cands.unsqueeze(-2)).tril(diagonal=-1).any(dim=-1)
+        c_mask = (
+            valid_b.unsqueeze(-1)
+            & (cands != pad_id)
+            & (cands != labels.unsqueeze(-1))
+            & (~dup)
+        )
+
+        lg_f = logits.float()
+        lse = torch.logsumexp(lg_f, dim=-1, keepdim=True)  # [B, T, 1]
+        cand_lg = lg_f.gather(-1, cands.clamp_min(0))  # [B, T, 5]
+        p_damped = 0.85 * (cand_lg - lse).exp()
+        ul_tok = -torch.log1p(-p_damped.clamp(max=0.9999)) * c_mask.to(torch.float32)
+        valid_count = valid_b.to(torch.float32).sum().clamp_min(1.0)
+        return lam * (ul_tok.sum() / valid_count)
+
+    def _compute_microbatch_loss(self, mb: Seq2SeqBatch, step: int = 0) -> torch.Tensor:
+        """Compute training loss (standard CE, optional Epoch-1 anti-skip unlikelihood, or ZPD/KL)."""
         out = self.model(
             mb.src_ids,
             mb.tgt_ids,
@@ -1005,8 +1064,14 @@ class Trainer:
             label_smoothing=self.cfg.training.label_smoothing,
         )
         assert out.loss is not None
+        lam_skip = self._antiskip_weight(step)
+        ul_term = (
+            self._compute_antiskip_unlikelihood(out.logits, mb.labels, lam_skip)
+            if lam_skip > 0.0
+            else None
+        )
         if self.teacher_model is None:
-            return out.loss
+            return out.loss + ul_term if ul_term is not None else out.loss
 
         with torch.no_grad():
             t_out = self.teacher_model(
@@ -1060,7 +1125,7 @@ class Trainer:
 
         alpha_kl = float(self.cfg.training.self_distill_kl_weight)
         if alpha_kl <= 0.0:
-            return ce_loss
+            return ce_loss + ul_term if ul_term is not None else ce_loss
 
         kl_sum = torch.zeros((), device=self.device, dtype=torch.float32)
         chunk = 8192
@@ -1074,7 +1139,8 @@ class Trainer:
             kl_tok = (pt * (log_pt - log_ps)).sum(dim=-1)
             kl_sum = kl_sum + (kl_tok * vm).sum()
         kl_loss = kl_sum / valid_count
-        return (1.0 - alpha_kl) * ce_loss + alpha_kl * kl_loss
+        base_tot = (1.0 - alpha_kl) * ce_loss + alpha_kl * kl_loss
+        return base_tot + ul_term if ul_term is not None else base_tot
 
     def _project_svd_locked_grads(self) -> None:
         """Project Muon gradients out of the locked top-k singular circuit `U_k (U_k^T G V_k) V_k^T`."""
@@ -1242,7 +1308,7 @@ class Trainer:
                 if accum_steps == 1:
                     mb = prefetcher.next()
                     with get_autocast_context(self.device, self.precision):
-                        mb_loss = self._compute_microbatch_loss(mb)
+                        mb_loss = self._compute_microbatch_loss(mb, step)
                     self.grad_scaler.scale(mb_loss).backward()
                     window_loss_gpu += mb_loss.detach().float()
                     window_tokens += mb.src_ntokens + mb.ntokens
@@ -1252,7 +1318,7 @@ class Trainer:
                     for mb in microbatches:
                         weight = mb.ntokens / float(step_target_tokens)
                         with get_autocast_context(self.device, self.precision):
-                            mb_loss = self._compute_microbatch_loss(mb)
+                            mb_loss = self._compute_microbatch_loss(mb, step)
                             scaled_loss = mb_loss * weight
                         self.grad_scaler.scale(scaled_loss).backward()
                         window_loss_gpu += scaled_loss.detach().float()
@@ -1325,6 +1391,8 @@ class Trainer:
                             train_rec["homeo_adamw_wd"] = round(self._homeo_adamw_wd_eff, 6)
                         if self.cfg.training.ema_action_sync_power > 0.0:
                             train_rec["ema_beta_eff"] = round(getattr(self, "_last_ema_beta_eff", 0.0), 6)
+                        if self.cfg.training.antiskip_lambda > 0.0:
+                            train_rec["antiskip_lam"] = round(self._antiskip_weight(step), 5)
                         self._log_metrics(train_rec)
                     finally:
                         self._in_critical_io = False

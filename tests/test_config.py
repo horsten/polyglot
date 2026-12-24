@@ -1068,3 +1068,34 @@ def test_non_melting_revival_mechanisms_r1_to_r4_end_to_end(tmp_path: Path) -> N
     assert "EMA 0.9985→0.9997@p=1 (pull=0.06)" in tags_ode
     with pytest.raises(ValueError, match="ema_action_sync_power"):
         loop_cfg.apply_overrides(["training.ema_action_sync_power=3.0"])
+
+    # 12. Verify Epoch-1 Anti-Skip Lookahead Unlikelihood (`antiskip_lambda`, `antiskip_steps`) math, schedule & badge
+    askip_cfg = v4_cfg.apply_overrides(
+        [
+            "training.antiskip_lambda=0.4",
+            "training.antiskip_steps=40000",
+            f"training.output_dir={tmp_path / 'antiskip_v4'}",
+        ]
+    )
+    t_askip = Trainer(askip_cfg)
+    assert t_askip._antiskip_weight(0) == pytest.approx(0.4)
+    assert t_askip._antiskip_weight(20000) == pytest.approx(0.2)
+    assert t_askip._antiskip_weight(40000) == pytest.approx(0.0)
+    # Construct logits [1, 5, 320] with labels [10, 20, 20, 30, eos_id] so repeated token 20 is NOT penalized at t=1!
+    eos_id = t_askip.tokenizer.eos_id
+    lbl = torch.tensor([[10, 20, 20, 30, eos_id]], dtype=torch.long)
+    lg = torch.zeros((1, 5, 320), dtype=torch.float32, requires_grad=True)
+    ul_loss = t_askip._compute_antiskip_unlikelihood(lg, lbl, lam=0.4)
+    assert ul_loss.item() > 0.0
+    ul_loss.backward()
+    assert lg.grad is not None
+    # At t=1, true target is 20 and y_{t+1}=20: repeated true token 20 must NOT receive positive skip repulsion!
+    assert lg.grad[0, 1, 20].item() < 0.0
+    # At t=0 (true=10), skip tokens 20, 30, and eos_id MUST receive positive repulsive gradient!
+    assert lg.grad[0, 0, 20].item() > 0.0
+    assert lg.grad[0, 0, 30].item() > 0.0
+    assert lg.grad[0, 0, eos_id].item() > 0.0
+    tags_askip = {t["label"] for t in _extract_run_feature_tags(askip_cfg)}
+    assert "Anti-Skip λ=0.4→0@40k" in tags_askip
+    with pytest.raises(ValueError, match="antiskip_lambda"):
+        loop_cfg.apply_overrides(["training.antiskip_lambda=-0.1"])
