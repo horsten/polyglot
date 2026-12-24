@@ -26,14 +26,10 @@ Per [`AGENTS.md`](../../AGENTS.md) §6.5 (*Credit-Frugal Cross-Model Peer Review
    - **In-Situ SVD Core-Lock & Homeostatic Sphere-Cap Hooks**: [`src/polyglot/training/trainer.py#L336-L358`](../../src/polyglot/training/trainer.py#L336-L358) and [`trainer.py#L1054-L1109`](../../src/polyglot/training/trainer.py#L1054-L1109) (called at [`trainer.py#L1229-L1246`](../../src/polyglot/training/trainer.py#L1229-L1246))
    - **Monograph, Scaling & Prior-Art Docs**: [`docs/OPTIMIZER_LAWS_AND_DYNAMICS.md`](../../docs/OPTIMIZER_LAWS_AND_DYNAMICS.md) (§3.3, §5.4–5.6, §6.5–6.6), [`ARCHITECTURE.md`](../../ARCHITECTURE.md) (§1.2, §3.2, §7.2–7.3), [`docs/RESEARCH_LOG.md`](../../docs/RESEARCH_LOG.md) (`PR-01`, `PR-07..14`), and [`paper/NOVELTY_AND_PRIOR_ART.md`](../../paper/NOVELTY_AND_PRIOR_ART.md) (Area 6).
 
-2. **Live Dual-GPU Safety Check & Inverted PCI-vs-PyTorch Enumeration**:
-   - **ALWAYS run `nvidia-smi` and `ps aux | grep polyglot` BEFORE invoking any CUDA command!**
-   - On `hal9001`, `nvidia-smi` PCI bus order and PyTorch `FASTEST_FIRST` CUDA order are **inverted**:
-     | Physical GPU | `nvidia-smi` Index | PyTorch Device | Polyglot CLI `--device` |
-     | :--- | :---: | :---: | :---: |
-     | **NVIDIA GeForce RTX 5090** (`32 GB` Blackwell) | `Device 0` | `cuda:1` | `--device 5090` |
-     | **NVIDIA GeForce RTX 4090** (`24 GB` Ada) | `Device 1` | `cuda:0` | `--device 4090` |
-   - **Never disturb an active training GPU**, never touch `tmux`, and **never pass `--device auto`**. While both GPUs are actively training (e.g., `PR-15` on 5090 and `PR-16` on 4090), run all checks strictly on CPU (`CUDA_VISIBLE_DEVICES=""`) and avoid full-dataset forward passes on CPU. Only run [`scripts/03_zero_step_svd_graft_eval.py`](scripts/03_zero_step_svd_graft_eval.py) `--device 4090` if `nvidia-smi` shows **Device 1 (RTX 4090)** has `0 MiB` compute processes.
+2. **Strict CPU-Only Execution & Orchestrator GPU Broker Protocol (`AGENTS.md` §6.5.3)**:
+   - The Orchestrator (`9de72506-78f8-4195-a46a-28c60dfaf744`) actively rotates autonomous training jobs across **both** GPUs (`RTX 5090` and `RTX 4090`). To prevent race conditions during job turnovers, **do NOT execute any GPU/CUDA commands directly** (even if `nvidia-smi` briefly appears idle) and **never touch `tmux`**.
+   - Prefix **every** Python invocation you run directly with **`CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1`** (and `--device cpu`), and avoid full-dataset forward passes on CPU.
+   - **If you require GPU execution** (e.g., [`scripts/03_zero_step_svd_graft_eval.py`](scripts/03_zero_step_svd_graft_eval.py) or a custom ablation probe): write any custom script to `<Your Artifact Directory Path>/scratch/`, **bundle** all requested GPU runs into a single message, and `send_message` Orchestrator `9de72506-78f8-4195-a46a-28c60dfaf744` to execute them on your behalf when a GPU slot opens. Then **end your turn immediately** to await their reply (reactive wakeup, zero polling).
 
 3. **Git & Filesystem Ownership (Strictly Read-Only Repo Except `REVIEW_NOTES.md`)**:
    - Run **NO state-changing Git commands** (`git add`, `git commit`, `git checkout`, `git reset`, `git restore`, `git stash`, `git clean` are forbidden; read-only `git status`, `git log`, `git show`, `git diff` are welcome).

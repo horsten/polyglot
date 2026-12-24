@@ -23,15 +23,10 @@ To ensure **`> 85%` of your turn/token budget goes to deep mathematical, physica
 
 If running live on `hal9001` (`/home/th/src/polyglot`), obey these rules **without exception**:
 
-1. **LIVE GPU SAFETY CHECK — ASSUME BOTH GPUs ARE BUSY UNLESS VERIFIED IDLE**:
-   - Before touching **any** GPU, inspect `nvidia-smi` and `ps aux | grep "polyglot train"`.
-   - On `hal9001`, **PCI bus order (`nvidia-smi`)** and **PyTorch `FASTEST_FIRST` order (`torch.cuda`)** are **INVERTED**:
-     | Physical GPU | `nvidia-smi` Index | PyTorch Device | `polyglot` `--device` | Safety Rule |
-     | :--- | :---: | :---: | :---: | :--- |
-     | **RTX 5090** (`32 GB` Blackwell) | `GPU 0` | `cuda:1` | `--device 5090` | **OFF-LIMITS whenever training is active on GPU 0!** |
-     | **RTX 4090** (`24 GB` Ada) | `GPU 1` | `cuda:0` | `--device 4090` | **OFF-LIMITS whenever training is active on GPU 1!** |
-   - **Whenever both GPUs are actively training** (e.g., `PR-15` on RTX 5090 and `PR-16` on RTX 4090): prefix **every** Python invocation with **`CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1`** (and `--device cpu`). Never allocate even `1 MB` of VRAM on an active training GPU, never run full-split `TEST` forward passes on CPU, and never touch `tmux`.
-   - Only if `nvidia-smi` shows a GPU 100% idle (`0` compute processes) may you run optional GPU probes explicitly targeting that idle device (`--device 4090`); never pass `--device auto`.
+1. **STRICT CPU-ONLY EXECUTION & ORCHESTRATOR GPU BROKER PROTOCOL (`AGENTS.md` §6.5.3)**:
+   - The Orchestrator (`9de72506-78f8-4195-a46a-28c60dfaf744`) actively rotates autonomous training jobs across **both** GPUs (`RTX 5090` and `RTX 4090`). To prevent race conditions during job turnovers, **do NOT execute any GPU/CUDA commands directly** (even if `nvidia-smi` briefly appears idle) and **never touch `tmux`**.
+   - Prefix **every** Python invocation you run directly with **`CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1`** (and `--device cpu`), and do not run slow full-split `VAL`/`TEST` forward passes on CPU.
+   - **If you require GPU execution for any custom verification or ablation probe**: write your script to `<Your Artifact Directory Path>/scratch/`, **bundle** all requested GPU runs into a single message, and use `send_message` (`Recipient: "9de72506-78f8-4195-a46a-28c60dfaf744"`) asking the Orchestrator to execute them on your behalf when a GPU slot opens. Then **end your turn immediately** (call no more tools — reactive wakeup will resume you automatically as soon as the Orchestrator replies with the results; never poll).
 
 2. **STRICT GIT READ-ONLY RULE & SINGLE WRITE TARGET**:
    - Run **NO state-changing git commands** (`git add`, `git commit`, `git checkout`, `git stash`, `git reset`, `git restore`, `git clean` are forbidden; read-only `git status`, `git log`, `git show <sha>`, `git diff` are welcome).

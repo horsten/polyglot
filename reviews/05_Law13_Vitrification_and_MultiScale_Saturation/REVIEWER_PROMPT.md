@@ -19,14 +19,10 @@ To ensure **`> 85%` of your turn and token budget goes directly to deep mathemat
 
 If running live on `hal9001` (`/home/th/src/polyglot`), obey these rules **without exception**:
 
-1. **LIVE GPU SAFETY CHECK — ASSUME BOTH GPUs ARE ACTIVELY TRAINING (`PR-17` & `PR-18`)**:
-   - Before considering **any** CUDA command, inspect `nvidia-smi` and `ps aux | grep "polyglot train"`.
-   - On `hal9001`, **PCI bus order (`nvidia-smi`)** and **PyTorch `FASTEST_FIRST` order (`torch.cuda`)** are **INVERTED**:
-     | Physical GPU | `nvidia-smi` Index | PyTorch Device | `polyglot` `--device` | Active Status & Rule |
-     | :--- | :---: | :---: | :---: | :--- |
-     | **RTX 5090** (`32 GB` Blackwell) | `GPU 0` | `cuda:1` | `--device 5090` | **OFF-LIMITS whenever `GPU 0` has an active training job (e.g. `PR-17`)!** |
-     | **RTX 4090** (`24 GB` Ada) | `GPU 1` | `cuda:0` | `--device 4090` | **OFF-LIMITS whenever `GPU 1` has an active training job (e.g. `PR-18`)!** |
-   - **While both GPUs are training**: prefix **every** Python command with **`CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1`** (and `--device cpu`). Never allocate even `1 MB` of VRAM on an active training GPU, never pass `--device auto`, never run full-dataset (`VAL`/`TEST`) forward passes on CPU, and never touch `tmux`. *(Note: if you wish to spot-check individual 56-probe translations on CPU, [`scripts/tiebreak.py`](../../scripts/tiebreak.py) enforces `CUDA_VISIBLE_DEVICES=""` automatically on `--device cpu` and decodes 1 checkpoint in `~5–8s` on CPU.)*
+1. **STRICT CPU-ONLY EXECUTION & ORCHESTRATOR GPU BROKER PROTOCOL (`AGENTS.md` §6.5.3)**:
+   - The Orchestrator (`9de72506-78f8-4195-a46a-28c60dfaf744`) actively rotates autonomous training jobs across **both** GPUs (`RTX 5090` and `RTX 4090`). To prevent race conditions during job turnovers, **do NOT execute any GPU/CUDA commands directly** (even if `nvidia-smi` briefly appears idle) and **never touch `tmux`**.
+   - Prefix **every** Python command you run directly with **`CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1`** (and `--device cpu`). Never run full-dataset (`VAL`/`TEST`) forward passes on CPU. *(Note: if you wish to spot-check individual 56-probe translations on CPU, [`scripts/tiebreak.py`](../../scripts/tiebreak.py) enforces `CUDA_VISIBLE_DEVICES=""` automatically on `--device cpu` and decodes 1 checkpoint in `~5–8s` on CPU.)*
+   - **If you require GPU execution for any custom verification or ablation probe**: write your script to `<Your Artifact Directory Path>/scratch/`, **bundle** all requested GPU runs into a single message, and `send_message` Orchestrator `9de72506-78f8-4195-a46a-28c60dfaf744` to execute them on your behalf when a GPU slot opens. Then **end your turn immediately** to await their reply (reactive wakeup, zero polling).
 
 2. **STRICT GIT READ-ONLY RULE & SINGLE WRITE TARGET**:
    - Run **NO state-changing Git commands** (`git add`, `git commit`, `git checkout`, `git stash`, `git reset`, `git restore`, `git clean` are forbidden; read-only `git status`, `git log`, `git show <sha>`, `git diff` are welcome).
