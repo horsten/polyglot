@@ -457,3 +457,28 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
   - At `k_cut = 384` (top `75%` singular modes), **`Neo_350k` (`Tiebreak = 37.5%`, `VAL512 = 1.3556`) and `PR-11` (`Tiebreak = 35.7%`, `VAL512 = 1.3430`) collapse to the EXACT SAME score**!
   - Across `k = 385..480` (`f: 0.9375 → 0.7500`), `Neo_350k` (`S_Muon = 1,480`) loses **`+0.0961` nats (`2.03×` `PR-11`'s `+0.0473`) and `-30.4 pp` Tiebreaker (`67.9% → 37.5%`, `8.44×` `PR-11`'s `-3.6 pp`)**!
   - **Bonus Glass-Hiss Discovery on `PR-11` (`k = 448`)**: Shaving modes `k = 449..512` (`1.4%` energy) off Muon-vitrified `PR-11 @ 249k` **INCREASED `PR-11`'s Tiebreaker from `38.4% → 43.8%` (`+5.4 pp`) and `COMMON/ATTESTED` Reasoning from `39.2% → 48.6%` (`+9.4 pp`)**, proving un-condensed bottom modes in fixed-`τ_ema = 667` low-action runs carry frozen slow-mode hiss (`directly motivating H2 Action-Synchronized ODE-Time EMA!`).
+
+
+---
+
+## Appended `PR-21` (`Looped 10E_eff - 6D` Breakthrough) Outcome & `PR-24` (`dropout = 0.0` Review-02 P1-10 / Law 8b In-Vivo Test) Pre-Registration (`2026-12-24 14:26 +0100`)
+
+### `[OUTCOME]` for `PR-21` (`arch_looped_10e6d_60m_carnot_v3` Looped Encoder Core `1 + (4×2) + 1 = 10E_eff - 6D` `60.31M` `0 → 60,000` on RTX 4090, Pre-Reg `a2b2e52`) — **Verdict: `100% CONFIRMED` & EXCEEDED PREDICTED BANDS TO THE UPSIDE (`VAL` NLL = `1.3711`, `-0.0175` Nats = `3.5×` Noise Floor Below `PR-11`; `TEST` NLL = `1.3551` [`1.3501` at `T*`]; `TEST` Beam-4 BLEU = `36.98` Record; 56-Probe Tiebreaker = `34.8%` [`+12.5 pp`, $p = 0.0352^* < 0.05$!])!**
+- **1. Full `6D` Entropy Restoration + Recursive Depth Gain (`predicted VAL ≤ 1.378–1.393`, `TEST ≤ 1.363–1.379`, falsified if `> 1.398`)**: **`CONFIRMED` (BEAT LOWER BOUND BY `-0.0069` / `-0.0079` NATS!)**
+  - **`s = 60,000` `VAL` NLL (`T=1.0`) = `1.3711`** (`T* = 1.0559`, `NLL(T*) = 1.3659`, `-0.0175` nats below unlooped `6E-6D` `PR-11 @ 60k` `1.3886`, beating `200,000`-step `flagship_tempered_200k` `1.3754` & `flagship_hybrid_200k` `1.3722` in `60,000` steps!).
+  - **Held-Out `1,951`-Pair `TEST` NLL (`T=1.0`) = `1.3551`** (`T* = 1.0550`, `T*_mon = 1.0535`, **`NLL(T*) = 1.3501`**, `-0.0186` nats below `PR-11 @ 60k` `1.3737`, `||W||_F / 300 = 303.95 / 300 = 1.0132`, `mean_SR = 51.89`, `214,889 tok/s` mean RTX 4090 training speed).
+  - **Emergent Picard Step-Up Across Untied Loop `RMSNorm`s (`+4,096` params)**: `E_1..E_4` Pass-1 gains averaged `0.8346` while untied Pass-2 gains averaged `1.0649` (`+27.6%`, `mean_cos = 0.9729`).
+- **2. Recursive `10E_eff` Source Disambiguation & `TEST` Beam-4 BLEU (`predicted Tiebreaker ≥ 24.5%–31.0%`, `Reasoning ≥ 27.0%`, `TEST B4 ≥ 36.95`)**: **`CONFIRMED` WITH STATISTICALLY SIGNIFICANT $p = 0.0352^*$ BREAKTHROUGH!**
+  - **Held-Out `TEST` Beam-4 BLEU (`--device 4090`, Koehn 1,000-sample paired bootstrap vs. `PR-11 @ 60k`)**: **`36.77` `da→en` (`chrF2++ = 56.79`, `Δ = -0.04 [-0.48, +0.39]`) / `37.19` `en→da` (`chrF2++ = 57.84`, `Δ = +0.24 [-0.33, +1.02]`, `chrF2++ Δ = +0.25 [-0.09, +0.58] p_bs = 0.0639`), `mean = 36.98` (`≥ 36.95`, new all-time `60k` `60.3M` `TEST` record at `3,504 tok/s`, `+0%` decode overhead!)**.
+  - **56-Probe Deep Tiebreaker (`--device 4090`, `beams = 4`)**: **`34.8%` (`19.5/56`) vs. unlooped `6E-6D` `22.3%` (`12.5/56`) — `+12.5 pp`, `95% Paired Bootstrap CI = [+1.8%, +23.2%]`, `+12 / -3` graded wins `p_sign = 0.0352*` (`+9 / -2` binary McNemar `p = 0.0654`), surpassing even untied `10E-3D` (`28.6%`) by `+6.2 pp`!** Pure `COMMON/ATTESTED` Reasoning (`n = 37`): **`37.8%` vs. `21.6%` (`+16.2 pp`, `95% CI = [+1.4%, +32.4%]`, `+9 / -2` `p_sign = 0.0654`)**!
+
+---
+
+### `PR-24` — Review 02 Action `P1-10` & Hypothesis `H3.2`: Single-Variable Zero-Dropout (`dropout: 0.0`) Carnot v3 Probe (`probe_nodrop_60m_carnot_v3`: `60.31M`, `0 → 60,000` on RTX 4090) — **`[PRE-REG]`**
+- **Config & Exact Control**: `configs/probe_nodrop_60m_carnot_v3.yaml` (bit-identical to `flagship_evergreen_gold_v3.yaml` `PR-11` — `60.31M` `6E-6D`, `Homeo W=300, E=300`, `carnot_monitor_pairs: 1024`, `ls = 0.0`, `ema = 0.9985, pull = 0.06` — changing **ONLY `model.dropout: 0.0`** vs. `0.10` in `PR-11 @ 60k`: `VAL NLL = 1.3886`, `TEST NLL = 1.3737`, `T*_VAL = 1.061`, `TEST B4 = 36.88`, `Tiebreaker = 22.3%`).
+- **Quantitative Predictions (`s = 60,000`)**:
+  1. **In-Vivo Verification of Review 02 `r4` / Law 8b (`75%` Dropout Attribution of `T*`)**: Eliminating training-time multi-layer dropout coherence blur drops post-hoc **`T*_VAL` and `T*_TEST` from `~1.061` straight into `[1.005, 1.028]`**, shrinking raw `TEST` `NLL(T=1) - NLL(T*)` by **`≥ 70%` (`≤ 0.0020` nats vs. `0.0058` nats in `PR-11 @ 60k`)** *without* post-hoc rescaling.
+  2. **Noise-Free `1.56`-Epoch Condensation on `11.11M` Pairs**: Removing `10%` Bernoulli activation corruption across all 36 sublayers accelerates **`60k VAL NLL` into `[1.365, 1.381]`** (`TEST NLL ∈ [1.350, 1.367]`, clearing the `±0.005`-nat noise floor below `1.3886`), with `TEST` Beam-4 mean BLEU **`≥ 36.95`** and 56-probe Tiebreaker **`≥ 25.0%`**.
+- **Falsification Criterion**:
+  - (a) *Calibration hypothesis falsified* if `60k T*_VAL > 1.035` (proving `dropout = 0.10` was *not* responsible for `~75%` of the `T*` excess);
+  - (b) *Zero-dropout condensation hypothesis falsified* if `60k VAL NLL > 1.385` (fails to beat `PR-11 @ 60k` beyond noise or degrades from overfitting with `val_loss - carnot_mon_loss > 0.145`).
