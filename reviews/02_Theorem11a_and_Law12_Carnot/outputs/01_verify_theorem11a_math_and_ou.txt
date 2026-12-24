@@ -2,20 +2,20 @@
 ================================================================================================
   PART 1: Theorem 11a.1 — Moving-Trajectory Hessian Bounce & Gradient-SNR Obstruction
 ================================================================================================
-[1A] Finite-t Zero-Bias Identity on Fixed Weights (h = 0, E[G] = 0, mu = 0.98, N = 40,000):
-  step t=  1 | E[b_t^2]=  1.0054 | E[v_t]=  1.0054 | analytic=  1.0000 | ratio E[b^2]/E[v]=1.00000
-  step t=  5 | E[b_t^2]=  4.6670 | E[v_t]=  4.6356 | analytic=  4.6194 | ratio E[b^2]/E[v]=1.00676
-  step t= 25 | E[b_t^2]= 15.9577 | E[v_t]= 16.0689 | analytic= 16.0563 | ratio E[b^2]/E[v]=0.99308
-  step t=100 | E[b_t^2]= 24.8547 | E[v_t]= 24.8263 | analytic= 24.8084 | ratio E[b^2]/E[v]=1.00115
+[1A] Finite-t Zero-Bias Identity on Fixed Weights (h = 0, E[G] = 0, mu = 0.98, N = 20,000):
+  step t=  1 | E[b_t^2]=  1.0074 | E[v_t]=  1.0074 | analytic=  1.0000 | ratio E[b^2]/E[v]=1.00000
+  step t=  5 | E[b_t^2]=  4.6604 | E[v_t]=  4.6322 | analytic=  4.6194 | ratio E[b^2]/E[v]=1.00607
+  step t= 25 | E[b_t^2]= 16.2115 | E[v_t]= 16.0826 | analytic= 16.0563 | ratio E[b^2]/E[v]=1.00802
+  step t=100 | E[b_t^2]= 24.4315 | E[v_t]= 24.8263 | analytic= 24.8084 | ratio E[b^2]/E[v]=0.98410
 
 [1B] Moving-Trajectory Quadratic Oscillator (mu = 0.98): Exact Heavy-Ball Theorem vs. Nesterov Monte-Carlo:
     alpha*h | HB Exact Ratio | HB Sim E[b^2]/E[v] | HB E[b_{t-1}g_t] | Nest Sim E[b^2]/E[v]
   ----------------------------------------------------------------------------------------
-     0.0020 |        0.95284 |            0.93481 |         -0.06123 |              0.85547
-     0.0040 |        0.90993 |            0.91838 |         -0.01534 |              0.78000
-     0.0080 |        0.83474 |            0.82458 |         -0.12160 |              0.62424
-     0.0180 |        0.69182 |            0.70467 |         -0.05783 |              0.43945
-     0.0400 |        0.50254 |            0.50071 |         -0.53936 |              0.24987
+     0.0020 |        0.95284 |            0.93688 |         -0.02457 |              0.85714
+     0.0040 |        0.90993 |            0.92194 |         -0.04952 |              0.78372
+     0.0080 |        0.83474 |            0.83470 |         -0.09981 |              0.63071
+     0.0180 |        0.69182 |            0.68608 |         -0.22975 |              0.42621
+     0.0400 |        0.50254 |            0.50392 |         -0.50911 |              0.25358
 
 [1C] 32x32 Orthogonalized Matrix Muon (mu=0.98):
   Fixed-weight 80-batch accumulation : ||B_t||_F^2 / v_t = 12.0946 > 1.0 (SNR = +11.0946)

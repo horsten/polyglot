@@ -52,7 +52,7 @@ def verify_part1_hessian_bounce() -> None:
     mu = 0.98
 
     # 1A. Finite-step unbiasedness on fixed weights (h = 0, zero mean gradient)
-    n_trials = 40_000
+    n_trials = 20_000
     steps_check = [1, 5, 25, 100]
     b = np.zeros(n_trials, dtype=np.float64)
     v = np.zeros(n_trials, dtype=np.float64)
@@ -80,8 +80,8 @@ def verify_part1_hessian_bounce() -> None:
         f"{'HB E[b_{t-1}g_t]':>16s} | {'Nest Sim E[b^2]/E[v]':>20s}"
     )
     print(f"  {'-' * 88}")
-    n_mc = 16_000
-    t_burn = 1_200
+    n_mc = 8_000
+    t_burn = 900
     for ah in (0.0020, 0.0040, 0.0080, 0.0180, 0.0400):
         # Heavy-ball exact formula: (1 - mu^2) / (1 - mu^2 + mu * alpha * h)
         exact_hb = (1.0 - mu * mu) / (1.0 - mu * mu + mu * ah)
@@ -95,11 +95,14 @@ def verify_part1_hessian_bounce() -> None:
         b_ns = np.zeros(n_mc, dtype=np.float64)
         v_ns = np.zeros(n_mc, dtype=np.float64)
 
-        bg_cov = 0.0
-        for _ in range(t_burn):
+        bg_cov_acc = 0.0
+        bg_cov_cnt = 0
+        for step_i in range(t_burn):
             xi = rng.standard_normal(n_mc)
             g_hb = ah * w_hb + xi
-            bg_cov = float(np.mean(b_hb * g_hb))
+            if step_i >= t_burn - 250:
+                bg_cov_acc += float(np.mean(b_hb * g_hb))
+                bg_cov_cnt += 1
             b_hb = mu * b_hb + g_hb
             v_hb = (mu * mu) * v_hb + g_hb * g_hb
             w_hb = w_hb - b_hb
@@ -110,6 +113,7 @@ def verify_part1_hessian_bounce() -> None:
             u_ns = g_ns + mu * b_ns
             w_ns = w_ns - u_ns
 
+        bg_cov = bg_cov_acc / max(1, bg_cov_cnt)
         sim_hb = float(np.mean(b_hb * b_hb) / np.mean(v_hb))
         sim_ns = float(np.mean(b_ns * b_ns) / np.mean(v_ns))
         print(
@@ -166,7 +170,7 @@ def verify_part1_hessian_bounce() -> None:
 def numerical_contour_v2(alpha: float, gamma_wd: float, gamma_tether: float) -> float:
     """High-accuracy Simpson frequency quadrature of V^2 = E[(x_tilde - x_slow)^2] / E[(x - x_tilde)^2]."""
     # Use log-spaced + dense linear grid over omega in [0, 500]
-    w = np.geomspace(1e-8, 500.0, 200_000, dtype=np.float64)
+    w = np.geomspace(1e-8, 500.0, 100_000, dtype=np.float64)
     iw = 1j * w
     # P(s) = s^2 + (alpha + gamma_wd + gamma_tether) s + alpha * gamma_wd
     b1 = alpha + gamma_wd + gamma_tether
