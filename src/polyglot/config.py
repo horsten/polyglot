@@ -631,6 +631,8 @@ class TrainingConfig:
     secant_extrapolation: float = 0.0
     ema_shadow_decay: float = 0.0  # FP32 Neocortical EMA shadow crystal decay `beta in (0, 1)`
     ema_elastic_pull: float = 0.0  # Bidirectional elastic pull `-lr * pull * (W_fast - W_shadow)`
+    ema_action_sync_power: float = 0.0  # If > 0, scale `(1 - beta_t) = (1 - beta_0) * (lr_m / lr_m0)**p` (ODE-time EMA)
+    ema_max_decay: float = 0.9997  # Upper bound on dynamic `beta_t` when `ema_action_sync_power > 0`
 
     # Optional Law-12 Homeostatic Sphere-Cap Weight Decay & Real-Time Carnot Thermal-Gap Control:
     homeostatic_muon_norm: float = 0.0  # Target 108-matrix Frobenius radius (0 = off; zero WD inside)
@@ -661,6 +663,14 @@ class TrainingConfig:
         if self.ema_elastic_pull < 0.0:
             raise ValueError(
                 f"ema_elastic_pull must be >= 0, got {self.ema_elastic_pull}"
+            )
+        if not (0.0 <= self.ema_action_sync_power <= 2.0):
+            raise ValueError(
+                f"ema_action_sync_power must be in [0, 2], got {self.ema_action_sync_power}"
+            )
+        if not (0.0 <= self.ema_max_decay < 1.0):
+            raise ValueError(
+                f"ema_max_decay must be in [0, 1), got {self.ema_max_decay}"
             )
         if self.homeostatic_muon_norm < 0.0:
             raise ValueError(

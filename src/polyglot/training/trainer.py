@@ -1147,9 +1147,20 @@ class Trainer:
                             p = self._ema_live_params[i]
                             p.lerp_(self._ema_shadow_fp32[i].to(p.dtype), w_a)
                 raw_beta = float(self.cfg.training.ema_shadow_decay)
+                sync_pow = float(self.cfg.training.ema_action_sync_power)
+                if (
+                    sync_pow > 0.0
+                    and step >= self.cfg.optim.warmup_steps
+                    and self.cfg.optim.muon_lr > 0.0
+                    and lr_m > 0.0
+                ):
+                    m_ratio = min(1.0, max(1e-6, lr_m / float(self.cfg.optim.muon_lr)))
+                    alpha_eff = (1.0 - raw_beta) * (m_ratio**sync_pow)
+                    raw_beta = min(float(self.cfg.training.ema_max_decay), max(raw_beta, 1.0 - alpha_eff))
                 # Standard EMA warmup ramp `(1 + step) / (10 + step)` sheds random Gaussian W_0 on
                 # from-scratch runs while leaving resumed crystal runs (`step >> 10k`) untouched.
                 beta = min(raw_beta, (1.0 + step) / (10.0 + step))
+                self._last_ema_beta_eff = beta
                 live_fp32 = [p.detach().float() for p in self._ema_live_params]
                 torch._foreach_lerp_(self._ema_shadow_fp32, live_fp32, 1.0 - beta)
 
@@ -1312,6 +1323,8 @@ class Trainer:
                         if self.cfg.training.homeostatic_adamw_norm > 0.0:
                             train_rec["emb_frob"] = round(self._last_emb_frob, 2)
                             train_rec["homeo_adamw_wd"] = round(self._homeo_adamw_wd_eff, 6)
+                        if self.cfg.training.ema_action_sync_power > 0.0:
+                            train_rec["ema_beta_eff"] = round(getattr(self, "_last_ema_beta_eff", 0.0), 6)
                         self._log_metrics(train_rec)
                     finally:
                         self._in_critical_io = False

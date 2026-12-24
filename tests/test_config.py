@@ -1054,3 +1054,17 @@ def test_non_melting_revival_mechanisms_r1_to_r4_end_to_end(tmp_path: Path) -> N
     assert out_loop.logits.shape == (2, 4, 320)
     tags_loop = {t["label"] for t in _extract_run_feature_tags(loop_cfg)}
     assert "Looped Enc 2× (10E_eff)" in tags_loop
+
+    # 11. Verify Action-Synchronized ODE-Time EMA (`ema_action_sync_power`, `ema_max_decay`) config & badge
+    ode_ema_cfg = loop_cfg.apply_overrides(
+        [
+            "training.ema_shadow_decay=0.9985",
+            "training.ema_elastic_pull=0.06",
+            "training.ema_action_sync_power=1.0",
+            "training.ema_max_decay=0.9997",
+        ]
+    )
+    tags_ode = {t["label"] for t in _extract_run_feature_tags(ode_ema_cfg)}
+    assert "EMA 0.9985→0.9997@p=1 (pull=0.06)" in tags_ode
+    with pytest.raises(ValueError, match="ema_action_sync_power"):
+        loop_cfg.apply_overrides(["training.ema_action_sync_power=3.0"])

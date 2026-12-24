@@ -1182,10 +1182,15 @@ def _extract_run_feature_tags(
 
     # 4. Shadow crystal, homeostatic & weight-space programming features
     if t.ema_shadow_decay > 0.0:
+        sync_lbl = (
+            f"→{t.ema_max_decay:g}@p={t.ema_action_sync_power:g}"
+            if getattr(t, "ema_action_sync_power", 0.0) > 0.0
+            else ""
+        )
         _add(
-            f"EMA {t.ema_shadow_decay:g} (pull={t.ema_elastic_pull:g})",
+            f"EMA {t.ema_shadow_decay:g}{sync_lbl} (pull={t.ema_elastic_pull:g})",
             "violet",
-            "FP32 Neocortical EMA Shadow Crystal with Moving-Belay elastic restoring pull",
+            "FP32 Neocortical EMA Shadow Crystal with Moving-Belay elastic restoring pull (and optional ODE-time action sync)",
         )
     if t.homeostatic_muon_norm > 0.0 or t.homeostatic_adamw_norm > 0.0:
         _add(
