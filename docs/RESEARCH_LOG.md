@@ -334,3 +334,37 @@
 - **Config & Exact Control**: `configs/arch_relu_sq_60m_carnot_v3.yaml` (`ffn_type: relu_sq`, `d_ff = 2688`, `60,309,504` total / `51,920,896` circuit params, `Homeo W = 1.125 × ||W_0||_F = 276.9`, `Homeo E = 300.0`) vs. bit-identical parameter-count `60.31M` `SwiGLU` `PR-11` (`60k VAL NLL = 1.3886`, `TEST NLL = 1.3737`, `TEST B4 = 36.81 / 36.95`, `mean = 36.88`).
 - **Quantitative Predictions (`s = 60,000`)**: Extrapolating `PR-16`'s `+0.0058`-nat iso-parameter density offset from `40.91M → 51.92M` circuit params predicts **`60k VAL NLL ∈ [1.386, 1.399]`** (`TEST NLL ∈ [1.371, 1.385]`, `TEST B4 mean BLEU ∈ [36.60, 37.05]`), proving 2-matrix `ReLU²` (`2,688` slots/layer) matches 3-matrix `SwiGLU` (`1,792` gated slots/layer) to `< 0.010` nats at `60.31M`.
 - **Falsification Criterion**: `60k` `VAL` NLL `> 1.402` (`> +0.013` nats behind `SwiGLU` at exact `60.31M` parity) or `< 1.382` (`ReLU²` strictly superior at `60.31M`).
+
+---
+
+## Appended `PR-18` (`60.31M ReLU²`) & `PR-17` (`c_min = 0.10` Clamp-Wall) Outcomes + `PR-19` (`Unclamped 8.6:1 Carnot v4.2`) & `PR-20` (`10E-3D + GQA` Priority A2) Pre-Registrations (`2026-12-24 09:46 +0100`)
+
+### `[OUTCOME]` for `PR-18` (`arch_relu_sq_60m_carnot_v3` `60.31M` `ReLU²` `d_ff = 2688` `0 → 60,000` on RTX 4090, Pre-Reg `45cbdcd`) — **Verdict: `VAL` & `TEST` NLL Parity (`1.3974` / `1.3792`, `NLL(T*) = 1.3737`) & Exact `20.5%` 56-Probe Tiebreaker Match (`+4.0 pp` Higher Reasoning!) `CONFIRMED`; `TEST` Beam-4 BLEU (`36.46` vs. `[36.60, 37.05]`) `PARTIAL` (`-0.14` BLEU)**
+- **`VAL` & Held-Out `TEST` NLL (`predicted VAL ∈ [1.386, 1.399]`, `TEST ∈ [1.371, 1.385]`)**: **`CONFIRMED`**!
+  - **`s = 60,000` `VAL` NLL = `1.3974`** (`T* = 1.0586`, `NLL(T*) = 1.3915`; `+0.0088` nats vs. `60.31M` `SwiGLU` `1.3886`) and **Held-Out `1,951`-Pair `TEST` NLL = `1.3792`** (`T* = 1.0566`, **`NLL(T*) = 1.3737`**, `||W||_F / 276.9 = 1.0127`, sustained `257,039 tok/s` on RTX 4090).
+- **Held-Out `TEST` Beam-4 BLEU & 56-Probe Deep Tiebreaker**:
+  - `TEST` Beam-4 BLEU: `36.53` `da→en` (`chrF2++ = 56.45`) / `36.38` `en→da` (`chrF2++ = 57.49`, `-0.10` from `SwiGLU`!), `mean = 36.46` (`PARTIAL` by `-0.14` vs. `36.60`, confirming a small `-0.0088` nat / `+0.42` BLEU bilinear routing edge for `SwiGLU` at `60.31M` parity).
+  - **56-Probe Deep Tiebreaker (`beams = 4`)**: **`20.5%` (`11.5/56`)** — exact tie with `60.31M` `SwiGLU` (`20.5%`), with `60.31M` `ReLU²` (`2,688` slots/layer) leading on `COMMON/ATTESTED` Reasoning (**`27.0%` vs. `23.0%`, `+4.0 pp`**)!
+
+---
+
+### `[OUTCOME]` for `PR-17` (`flagship_carnot_v41_golden_250k`, Stopped Cleanly at `s = 79,000` on RTX 5090, Pre-Reg `45cbdcd`) — **Verdict: Bulk NLL Condensation `FALSIFIED` by `c_min = 0.10` Hard-Clamp Wall (`Theorem 12c`: `mon_gap → +0.0282`, Stalling `VAL` NLL at `1.3787 → 1.3795`); Rare/Colloquial Surface Recovery via `lr_adamw ≥ 1e-4` `CONFIRMED` at `76k` (`50%` Colloquial, `23.7%` Subword/Rare!)**
+- **Forensic Audit at `s = 75,000 → 79,000`**: Hitting `c = c_min = 0.10` (`lr_muon = 1.474e-3`, `lr_adamw = 1.448e-4`) at `s = 48k` disabled closed-loop Carnot cooling, causing `carnot_mon_gap` to climb to `+0.0221 → +0.0246 → +0.0282` (`2.3×` above `target_gap = 0.0121`) and imposing an anharmonic curvature floor (`VAL` NLL flat at `1.3787 → 1.3795`), while `76k` 56-probe Tiebreaker (`25.9%` overall, `50%` Colloquial vs. `21%` in `PR-15 @ 80k`, `23.7%` Subword/Rare) confirmed un-freezing AdamW rescues lexical/colloquial quality! Terminated cleanly at `s = 79,000` to replace with unclamped `PR-19`.
+
+---
+
+### `PR-19` — Unclamped `8.6:1` Golden-Corridor Carnot v4.2 Flagship (`flagship_carnot_v42_unclamped_250k`: `60.31M`, `0 → 250,000` on RTX 5090) — **`[PRE-REG]`**
+- **Config & 3-Arm Factorial Controls**: `configs/flagship_carnot_v42_unclamped_250k.yaml` (`knee = 0.50`, `p_m = 0.38`, `p_a = 0.72`, **`c_min = 0.005` unclamped!**) vs. `PR-11` (`1.15 : 1` Muon-vitrified) and `PR-15` (`88.2 : 1` AdamW-vitrified). At natural closed-loop equilibrium `c ≈ 0.030` (`mon_gap ≈ 0.008`), `lr_muon ≈ 7.91e-4` (matching `PR-15`'s `7.63e-4` NLL/Reasoning sweet spot!) while `lr_adamw ≈ 9.21e-5` (`10.6×` warmer than `PR-15`'s `8.65e-6`, **`8.59 : 1` Golden Ratio**).
+- **Quantitative Milestone Predictions**:
+  1. **`s = 150,000`**: `VAL` NLL **`≤ 1.323 – 1.333`** (matching `PR-15`'s `1.3265` & beating `PR-11`'s `1.3343`), while recovering `TEST` Beam-4 mean BLEU **`≥ 37.45`** (beating `PR-15`'s `37.25`) and 56-probe Tiebreaker **`≥ 37.5%`** (`Reasoning ≥ 42.0%`).
+  2. **`s = 250,000`**: `VAL` NLL **`≤ 1.305 – 1.314`** (beating `PR-11`'s `1.3154`), Held-Out `TEST` NLL **`≤ 1.292 – 1.302`**, `TEST` Beam-4 mean BLEU **`≥ 37.85`**, and 56-probe Tiebreaker **`≥ 44.0% – 53.0%`** (beating `PR-11 @ 250k`'s `38.4%` by `≥ +5.6 pp`).
+- **Falsification Criterion**: `carnot_mon_gap > 0.015` after `80k`, `250k` `VAL` NLL `> 1.318`, `250k` `TEST` Beam-4 mean BLEU `< 37.65`, or `250k` Tiebreaker `< 42.5%`.
+
+---
+
+### `PR-20` — Roadmap Priority A2: Asymmetric `10E-3D + GQA(8/4)` (`arch_10e3d_gqa_57m_carnot_v3`: `56.77M` Total / `48.38M` Circuit Params, `0 → 60,000` on RTX 4090) — **`[PRE-REG]`**
+- **Config & Dual Control**: `configs/arch_10e3d_gqa_57m_carnot_v3.yaml` (`n_encoder_layers = 10, n_decoder_layers = 3, n_kv_heads = 4`, `SwiGLU`, `Homeo W = 1.125 × ||W_0||_F = 283.5`, `Homeo E = 300.0`) vs. (A) `60.31M` symmetric `6E-6D` `PR-11` (`60k = 1.3886`) and (B) the exact symmetric `6E-6D` Chinchilla iso-parameter locus at $N_{\text{circ}} = 48.38\text{M}$ (**`1.3985 ± 0.0040` at `s = 60,000`**).
+- **Quantitative Predictions (`s = 60,000`)**:
+  1. **Beam-4 Autoregressive Decode Speedup (`TEST` split on RTX 4090)**: **`≥ 1.40× – 1.75×` higher `tok/s`** than symmetric `6E-6D` (`-40%` Decoder weight bandwidth, `4×` smaller KV cache).
+  2. **Quality & Deep Source Reasoning**: `60k` `VAL` NLL **`∈ [1.388, 1.404]`** (matching or beating the `1.3985` symmetric `6E-6D` iso-parameter locus), `TEST` Beam-4 mean BLEU **`≥ 36.65`**, and 56-probe Reasoning **`≥ 23.0%`** (matching or beating `60.31M` `6E-6D` via `10`-layer bidirectional source disambiguation).
+- **Falsification Criterion**: `60k` `VAL` NLL `> 1.410` (`3`-layer `GQA(8/4)` Decoder bottleneck costs `> +0.011` nats vs. symmetric `48.38M` locus) or `TEST` Beam-4 mean BLEU `< 36.40`.
