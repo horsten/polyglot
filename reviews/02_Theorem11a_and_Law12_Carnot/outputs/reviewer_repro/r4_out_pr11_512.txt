@@ -1,0 +1,8 @@
+ckpt=/home/th/src/polyglot/checkpoints/flagship_evergreen_gold_v3/best.pt step=249000 dropout=0.1 ls=0.0
+n_pairs per split = 512 (x2 directions); monitor pairs reconstructed = 1024
+  VAL (OPUS-100, eval mode)                      tokens=  18441  NLL(T=1)=1.2703  T*=1.0579  NLL(T*)=1.2651  gap=0.0052
+  carnot_monitor (unseen train-dist, eval mode)  tokens=  24054  NLL(T=1)=1.2658  T*=1.0664  NLL(T*)=1.2591  gap=0.0067
+  train-seen pairs (eval mode)                   tokens=  26179  NLL(T=1)=1.1544  T*=1.0459  NLL(T*)=1.1514  gap=0.0030
+  train-seen pairs (TRAIN mode, dropout on, MC=2) tokens=  52358  NLL(T=1)=1.2417  T*=0.9948  NLL(T*)=1.2416  gap=0.0000
+  carnot_monitor (TRAIN mode, dropout on, MC=2)  tokens=  48108  NLL(T=1)=1.3485  T*=1.0134  NLL(T*)=1.3482  gap=0.0003
+[done in 876.7s]

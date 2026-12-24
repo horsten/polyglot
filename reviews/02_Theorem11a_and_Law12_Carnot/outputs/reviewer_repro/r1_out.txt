@@ -1,0 +1,103 @@
+====================================================================================================
+A. Hardware/nondeterminism noise floor: PR-10 (4090) vs PR-11 (5090) are config-identical until
+   the E<=300 wall engages (PR-11 first homeo_adamw_wd at ~9.55k; PR-10 E<=320 at ~11.2k).
+====================================================================================================
+  step |  PR10 val  PR11 val     diff |   PR10 c   PR11 c |  PR10 mon  PR11 mon
+  1000 |    3.7223    3.7299  -0.0076 |   4.5454   4.5454 |    3.8630    3.8624
+  2000 |    2.4031    2.4030  +0.0001 |   4.5454   4.5454 |    2.3046    2.2938
+  3000 |    2.1505    2.1455  +0.0050 |   4.5454   4.5454 |    2.0267    2.0200
+  4000 |    2.0202    2.0190  +0.0012 |   4.5031   4.4681 |    1.8958    1.8903
+  5000 |    1.9371    1.9334  +0.0037 |   4.5454   4.5419 |    1.8165    1.8110
+  6000 |    1.8786    1.8759  +0.0027 |   4.5454   4.5237 |    1.7554    1.7564
+  7000 |    1.8389    1.8356  +0.0033 |   4.4796   4.4456 |    1.7150    1.7151
+  8000 |    1.8047    1.7999  +0.0048 |   4.4653   4.5278 |    1.6822    1.6832
+  9000 |    1.7735    1.7712  +0.0023 |   4.2289   4.3424 |    1.6521    1.6537
+ 10000 |    1.7490    1.7486  +0.0004 |   4.0775   4.1987 |    1.6254    1.6277
+
+Pairwise |val diff| distribution for nominally-similar runs over s in [20k, 60k] (every 1k):
+   PR10_tmon - PR11_gold : n=41 mean=+0.0049 sd=0.0021 min=+0.0009 max=+0.0088 @60k=+0.0076
+   PR11_gold - PR12_pema : n=41 mean=+0.0033 sd=0.0028 min=-0.0062 max=+0.0059 @60k=+0.0044
+    PR08_ls0 - PR10_tmon : n=41 mean=-0.0065 sd=0.0023 min=-0.0139 max=-0.0019 @60k=-0.0083
+    PR08_ls0 - PR11_gold : n=41 mean=-0.0016 sd=0.0024 min=-0.0071 max=+0.0022 @60k=-0.0007
+
+====================================================================================================
+B. Carnot controller in-vivo dynamics (s > warmup): slew-clamp hit rate, oscillation, target saturation
+====================================================================================================
+   PR05_E1 [thermal_gap] n=249 | clamp@0.80= 0.0% clamp@1.15= 2.8% gap<=1e-4= 0.0% | target@max= 4.4% target@min=13.3% | sign-flip(dlogc)=42.9% | AC1(err) all=+0.10 late(>=30k)=+0.03 | median |log(gap/target)| late=0.117
+  PR08_ls0 [thermal_gap] n=99 | clamp@0.80= 0.0% clamp@1.15= 1.0% gap<=1e-4= 0.0% | target@max=11.1% target@min= 0.0% | sign-flip(dlogc)=31.6% | AC1(err) all=+0.29 late(>=30k)=+0.18 | median |log(gap/target)| late=0.123
+ PR10_tmon [carnot_mon_gap] n=59 | clamp@0.80= 1.7% clamp@1.15= 0.0% gap<=1e-4= 0.0% | target@max=18.6% target@min= 0.0% | sign-flip(dlogc)=27.3% | AC1(err) all=+0.27 late(>=30k)=+0.18 | median |log(gap/target)| late=0.187
+ PR11_gold [carnot_mon_gap] n=249 | clamp@0.80= 0.0% clamp@1.15= 1.2% gap<=1e-4= 0.0% | target@max= 4.4% target@min=12.4% | sign-flip(dlogc)=46.3% | AC1(err) all=+0.03 late(>=30k)=-0.04 | median |log(gap/target)| late=0.145
+ PR12_pema [carnot_mon_gap] n=59 | clamp@0.80= 1.7% clamp@1.15= 0.0% gap<=1e-4= 0.0% | target@max=18.6% target@min= 1.7% | sign-flip(dlogc)=27.3% | AC1(err) all=+0.29 late(>=30k)=+0.19 | median |log(gap/target)| late=0.147
+
+Early-phase detail PR-11 (first 15 evals after warmup): step, c, target, gap, raw factor
+    1000 c=4.5454 tgt=0.0800 gap=-0.13834 prog=1.0000 raw=10.377 val_gap=-0.10605
+    2000 c=4.5454 tgt=0.0800 gap=+0.05858 prog=1.5685 raw=1.115 val_gap=+0.07000
+    3000 c=4.5454 tgt=0.0800 gap=+0.07680 prog=0.9212 raw=1.014 val_gap=+0.08290
+    4000 c=4.4681 tgt=0.0800 gap=+0.08402 prog=0.6573 raw=0.983 val_gap=+0.07902
+    5000 c=4.5419 tgt=0.0800 gap=+0.07634 prog=0.1609 raw=1.017 val_gap=+0.07974
+    6000 c=4.5237 tgt=0.0800 gap=+0.08092 prog=0.0879 raw=0.996 val_gap=+0.08301
+    7000 c=4.4456 tgt=0.0800 gap=+0.08408 prog=0.0584 raw=0.983 val_gap=+0.08681
+    8000 c=4.5278 tgt=0.0800 gap=+0.07592 prog=0.0426 raw=1.018 val_gap=+0.08337
+    9000 c=4.3424 tgt=0.0800 gap=+0.09015 prog=0.0342 raw=0.959 val_gap=+0.10170
+   10000 c=4.1987 tgt=0.0800 gap=+0.08807 prog=0.0291 raw=0.967 val_gap=+0.09926
+   11000 c=4.1435 tgt=0.0800 gap=+0.08308 prog=0.0267 raw=0.987 val_gap=+0.08570
+   12000 c=4.1196 tgt=0.0800 gap=+0.08133 prog=0.0235 raw=0.994 val_gap=+0.08585
+   13000 c=4.0635 tgt=0.0798 gap=+0.08298 prog=0.0211 raw=0.986 val_gap=+0.08350
+   14000 c=3.9024 tgt=0.0687 gap=+0.07707 prog=0.0179 raw=0.960 val_gap=+0.07887
+   15000 c=3.5291 tgt=0.0645 gap=+0.08592 prog=0.0167 raw=0.904 val_gap=+0.08604
+   16000 c=3.2119 tgt=0.0619 gap=+0.08105 prog=0.0160 raw=0.910 val_gap=+0.07821
+
+====================================================================================================
+C. Monitor-vs-VAL: offset drift over epochs (near-duplicate leakage test) and progress-signal parity
+====================================================================================================
+   PR10_tmon mon-val offset s∈[  5k, 20k): mean=-0.1222 (n=15)
+   PR10_tmon mon-val offset s∈[ 20k, 40k): mean=-0.1214 (n=20)
+   PR10_tmon mon-val offset s∈[ 40k, 60k): mean=-0.1235 (n=20)
+   PR10_tmon mon-val offset s∈[ 60k,120k): mean=-0.1240 (n=1)
+   PR10_tmon prog_1k s∈[  5k, 20k): mon=0.03920 val=0.03868 ratio=1.013 | target(mon)=0.0724 target(val)=0.0723
+   PR10_tmon prog_1k s∈[ 20k, 40k): mon=0.00811 val=0.00816 ratio=0.995 | target(mon)=0.0344 target(val)=0.0345
+   PR10_tmon prog_1k s∈[ 40k, 60k): mon=0.00254 val=0.00241 ratio=1.053 | target(mon)=0.0149 target(val)=0.0144
+   PR10_tmon prog_1k s∈[ 60k,250k): mon=0.00087 val=0.00133 ratio=0.650 | target(mon)=0.0090 target(val)=0.0107
+   PR10_tmon gap parity s>=5k: corr=0.9940 median rel err=0.053 median val_gap=0.03760 mean(mon_gap-val_gap)=-0.00210
+   PR11_gold mon-val offset s∈[  5k, 20k): mean=-0.1199 (n=15)
+   PR11_gold mon-val offset s∈[ 20k, 40k): mean=-0.1219 (n=20)
+   PR11_gold mon-val offset s∈[ 40k, 60k): mean=-0.1197 (n=20)
+   PR11_gold mon-val offset s∈[ 60k,120k): mean=-0.1178 (n=60)
+   PR11_gold mon-val offset s∈[120k,200k): mean=-0.1158 (n=80)
+   PR11_gold mon-val offset s∈[200k,251k): mean=-0.1161 (n=51)
+   PR11_gold prog_1k s∈[  5k, 20k): mon=0.03879 val=0.03879 ratio=1.000 | target(mon)=0.0731 target(val)=0.0729
+   PR11_gold prog_1k s∈[ 20k, 40k): mon=0.00828 val=0.00820 ratio=1.009 | target(mon)=0.0350 target(val)=0.0347
+   PR11_gold prog_1k s∈[ 40k, 60k): mon=0.00234 val=0.00260 ratio=0.899 | target(mon)=0.0142 target(val)=0.0151
+   PR11_gold prog_1k s∈[ 60k,250k): mon=0.00042 val=0.00043 ratio=0.975 | target(mon)=0.0075 target(val)=0.0075
+   PR11_gold gap parity s>=5k: corr=0.9966 median rel err=0.078 median val_gap=0.00870 mean(mon_gap-val_gap)=-0.00089
+   PR12_pema mon-val offset s∈[  5k, 20k): mean=-0.1209 (n=15)
+   PR12_pema mon-val offset s∈[ 20k, 40k): mean=-0.1183 (n=20)
+   PR12_pema mon-val offset s∈[ 40k, 60k): mean=-0.1183 (n=20)
+   PR12_pema mon-val offset s∈[ 60k,120k): mean=-0.1167 (n=1)
+   PR12_pema prog_1k s∈[  5k, 20k): mon=0.03889 val=0.03850 ratio=1.010 | target(mon)=0.0731 target(val)=0.0723
+   PR12_pema prog_1k s∈[ 20k, 40k): mon=0.00850 val=0.00862 ratio=0.986 | target(mon)=0.0358 target(val)=0.0362
+   PR12_pema prog_1k s∈[ 40k, 60k): mon=0.00248 val=0.00261 ratio=0.954 | target(mon)=0.0147 target(val)=0.0151
+   PR12_pema prog_1k s∈[ 60k,250k): mon=0.00043 val=0.00113 ratio=0.382 | target(mon)=0.0075 target(val)=0.0100
+   PR12_pema gap parity s>=5k: corr=0.9938 median rel err=0.066 median val_gap=0.03896 mean(mon_gap-val_gap)=-0.00203
+
+====================================================================================================
+D. PR-10 vs PR-08: c-trajectory & target over 30k-60k (why PR-10 was warmer)
+====================================================================================================
+   30000 | PR08 c=1.0091 tgt=0.0362 gap=+0.03805 val=1.4827 | PR10 c=1.0451 tgt=0.0296 mongap=+0.04315 valgap=+0.04449 val=1.4923
+   35000 | PR08 c=0.7089 tgt=0.0259 gap=+0.02794 val=1.4554 | PR10 c=0.8370 tgt=0.0328 mongap=+0.03247 valgap=+0.03438 val=1.4573
+   40000 | PR08 c=0.5846 tgt=0.0208 gap=+0.02743 val=1.4340 | PR10 c=0.6068 tgt=0.0199 mongap=+0.02517 valgap=+0.02415 val=1.4401
+   45000 | PR08 c=0.4437 tgt=0.0165 gap=+0.01990 val=1.4191 | PR10 c=0.5170 tgt=0.0169 mongap=+0.02023 valgap=+0.02038 val=1.4236
+   50000 | PR08 c=0.3817 tgt=0.0157 gap=+0.01598 val=1.4057 | PR10 c=0.4389 tgt=0.0152 mongap=+0.01687 valgap=+0.01833 val=1.4134
+   55000 | PR08 c=0.3336 tgt=0.0130 gap=+0.01645 val=1.3964 | PR10 c=0.3643 tgt=0.0125 mongap=+0.01361 valgap=+0.01100 val=1.4026
+   60000 | PR08 c=0.3063 tgt=0.0128 gap=+0.01341 val=1.3879 | PR10 c=0.2927 tgt=0.0090 mongap=+0.00843 valgap=+0.01204 val=1.3962
+
+====================================================================================================
+E. PR-11 vs PR-12 (pull 0.06 vs 0.0): c, gap, val trajectories
+====================================================================================================
+    5000 | PR11 c=4.5419 mongap=+0.07634 val=1.9334 live=2.0132 | PR12 c=4.5454 mongap=+0.07368 val=1.9327 live=2.0124
+   10000 | PR11 c=4.1987 mongap=+0.08807 val=1.7486 live=1.8479 | PR12 c=4.1409 mongap=+0.08755 val=1.7492 live=1.8499
+   20000 | PR11 c=2.2894 mongap=+0.07327 val=1.5814 live=1.6614 | PR12 c=2.3375 mongap=+0.07146 val=1.5876 live=1.6655
+   30000 | PR11 c=1.0608 mongap=+0.04341 val=1.4898 live=1.5325 | PR12 c=1.0672 mongap=+0.04402 val=1.4850 live=1.5297
+   40000 | PR11 c=0.5279 mongap=+0.02618 val=1.4354 live=1.4588 | PR12 c=0.5900 mongap=+0.02674 val=1.4311 live=1.4578
+   50000 | PR11 c=0.4217 mongap=+0.01472 val=1.4070 live=1.4228 | PR12 c=0.4068 mongap=+0.01642 val=1.4037 live=1.4196
+   60000 | PR11 c=0.2807 mongap=+0.00786 val=1.3886 live=1.4009 | PR12 c=0.2839 mongap=+0.00601 val=1.3842 live=1.3948

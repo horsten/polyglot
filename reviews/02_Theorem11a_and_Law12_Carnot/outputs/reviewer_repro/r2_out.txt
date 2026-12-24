@@ -1,0 +1,7 @@
+R=64, trials=96, mu=0.97 Nesterov, lr=0.015, wd=0.022, pull=0.08 (-> sh250), tikhonov tau=0.1875
+Analytic lag-1 corr of Nesterov u_t for white xi: see 'linear' row. Van Vleck sign-law reference: (2/pi)asin(0.97)=0.844
+      map | T=800 V2(100) T=800 V2(250) | stat V2(100) stat V2(250) | lag1 corr(upd)
+   linear |        0.5542        0.4530 |       0.5609       0.4611 | 0.8686
+    polar |        0.5486        0.4491 |       0.5547       0.4578 | 0.7416
+ tikhonov |        0.5534        0.4512 |       0.5600       0.4604 | 0.8649
+live RTX 5090 (800-step calibration): V2(100)=0.5045..0.5094, V2(250)=0.3954..0.4058
