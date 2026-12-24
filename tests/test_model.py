@@ -28,6 +28,45 @@ def test_default_60m_parameter_count() -> None:
     assert matrix_params == 51_904_512
 
 
+def test_looped_encoder_untied_norms_forward_backward() -> None:
+    """Looped Encoder `1 + (4x2) + 1` should add +4,096 untied RMSNorm params with active gradients."""
+    base_model = Seq2SeqTransformer(ModelConfig())
+    loop_cfg = ModelConfig(encoder_loops=2)
+    loop_model = Seq2SeqTransformer(loop_cfg)
+    assert loop_cfg.effective_encoder_layers == 10
+    assert loop_model.count_parameters() == 60_313_600
+    assert (
+        loop_model.parameter_breakdown()["norms"] - base_model.parameter_breakdown()["norms"]
+        == 4_096
+    )
+
+    small_cfg = ModelConfig(
+        vocab_size=128,
+        d_model=64,
+        n_heads=4,
+        n_encoder_layers=4,
+        encoder_loops=2,
+        n_decoder_layers=2,
+        d_ff=128,
+        dropout=0.0,
+    )
+    assert small_cfg.effective_encoder_layers == 6
+    small_model = Seq2SeqTransformer(small_cfg, pad_id=0)
+    src = torch.tensor([[4, 12, 19, 3, 0], [5, 8, 3, 0, 0]])
+    tgt = torch.tensor([[2, 31, 44, 11], [2, 15, 3, 0]])
+    labels = torch.tensor([[31, 44, 11, 3], [15, 3, 0, 0]])
+    out = small_model(src, tgt, labels=labels)
+    assert out.loss is not None and torch.isfinite(out.loss)
+    out.loss.backward()
+    assert small_model.encoder_loop_norms is not None
+    loop_grads = [
+        p.grad.norm().item()
+        for p in small_model.encoder_loop_norms.parameters()
+        if p.grad is not None
+    ]
+    assert len(loop_grads) == 4 and all(g > 0.0 and math.isfinite(g) for g in loop_grads)
+
+
 @pytest.mark.parametrize("ffn_type", ["swiglu", "gelu", "relu"])
 @pytest.mark.parametrize("norm_type", ["rmsnorm", "layernorm"])
 @pytest.mark.parametrize("pos_encoding", ["rope", "sinusoidal", "learned"])

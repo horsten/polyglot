@@ -1031,3 +1031,26 @@ def test_non_melting_revival_mechanisms_r1_to_r4_end_to_end(tmp_path: Path) -> N
     assert out_rsq.logits.shape == (2, 4, rsq_cfg.model.vocab_size)
     tags_rsq = {t["label"] for t in _extract_run_feature_tags(rsq_cfg)}
     assert "FFN: relu_sq" in tags_rsq
+
+    # 10. Verify Looped Encoder Core (`encoder_loops=2` -> `1 + (4x2) + 1 = 10E_eff`) adds only untied 1D norms
+    loop_cfg = load_config(
+        overrides=[
+            "model.vocab_size=320",
+            "model.d_model=64",
+            "model.n_heads=4",
+            "model.n_encoder_layers=6",
+            "model.n_decoder_layers=6",
+            "model.d_ff=128",
+            "model.encoder_loops=2",
+        ]
+    )
+    unloop_cfg = loop_cfg.apply_overrides(["model.encoder_loops=1"])
+    assert loop_cfg.model.effective_encoder_layers == 10
+    m_unloop = Seq2SeqTransformer(unloop_cfg.model, pad_id=0)
+    m_loop = Seq2SeqTransformer(loop_cfg.model, pad_id=0)
+    # Only 4 inner layers * 2 norms/layer * 64 d_model = 512 extra 1D norm parameters!
+    assert sum(p.numel() for p in m_loop.parameters()) - sum(p.numel() for p in m_unloop.parameters()) == 4 * 2 * 64
+    out_loop = m_loop(torch.ones((2, 5), dtype=torch.long), torch.ones((2, 4), dtype=torch.long))
+    assert out_loop.logits.shape == (2, 4, 320)
+    tags_loop = {t["label"] for t in _extract_run_feature_tags(loop_cfg)}
+    assert "Looped Enc 2× (10E_eff)" in tags_loop

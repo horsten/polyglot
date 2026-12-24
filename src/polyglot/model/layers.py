@@ -29,15 +29,19 @@ class EncoderLayer(nn.Module):
         *,
         src_mask: torch.Tensor | None = None,
         rope: RotaryEmbedding | None = None,
+        attn_norm_override: nn.Module | None = None,
+        ffn_norm_override: nn.Module | None = None,
     ) -> torch.Tensor:
+        a_norm = self.self_attn_norm if attn_norm_override is None else attn_norm_override
+        f_norm = self.ffn_norm if ffn_norm_override is None else ffn_norm_override
         attn_out, _ = self.self_attn(
-            self.self_attn_norm(x),
+            a_norm(x),
             key_padding_mask=src_mask,
             rope=rope,
             use_cache=False,
         )
         x = x + self.resid_dropout(attn_out)
-        x = x + self.resid_dropout(self.ffn(self.ffn_norm(x)))
+        x = x + self.resid_dropout(self.ffn(f_norm(x)))
         return x
 
 

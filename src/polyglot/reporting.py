@@ -1041,8 +1041,11 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
     m = cfg.model
     if abs(m.dropout - 0.1) > 1e-6:
         parts.append(f"drop={m.dropout:g}")
-    if m.d_model != 512 or m.n_encoder_layers != 6 or m.n_decoder_layers != 6:
-        parts.append(f"arch={m.n_encoder_layers}+{m.n_decoder_layers}x{m.d_model}")
+    if m.d_model != 512 or m.n_encoder_layers != 6 or m.n_decoder_layers != 6 or m.n_kv_heads is not None:
+        gqa_sfx = f",kv={m.n_kv_heads}" if m.n_kv_heads is not None else ""
+        parts.append(f"arch={m.n_encoder_layers}+{m.n_decoder_layers}x{m.d_model}{gqa_sfx}")
+    if m.encoder_loops > 1:
+        parts.append(f"enc_loops={m.encoder_loops}({m.effective_encoder_layers}E_eff)")
     if m.ffn_type != "swiglu":
         parts.append(f"ffn={m.ffn_type}")
     if not cfg.data.extra_datasets and cfg.data.dataset_name == "Helsinki-NLP/opus-100":
@@ -1267,11 +1270,18 @@ def _extract_run_feature_tags(
         _add(f"Dir: {d.direction}", "warn", f"Single translation direction ({d.direction})")
     if abs(m.dropout - 0.1) > 1e-6:
         _add(f"Dropout {m.dropout:g}", "info", f"Non-standard dropout {m.dropout:g} (default is 0.10)")
-    if m.d_model != 512 or m.n_encoder_layers != 6 or m.n_decoder_layers != 6:
+    if m.d_model != 512 or m.n_encoder_layers != 6 or m.n_decoder_layers != 6 or m.n_kv_heads is not None:
+        gqa_lbl = f" GQA({m.n_heads}/{m.n_kv_heads})" if m.n_kv_heads is not None else ""
         _add(
-            f"Arch {m.n_encoder_layers}+{m.n_decoder_layers}×{m.d_model}",
+            f"Arch {m.n_encoder_layers}+{m.n_decoder_layers}×{m.d_model}{gqa_lbl}",
             "violet",
-            f"Non-default Transformer dimensions (enc={m.n_encoder_layers}, dec={m.n_decoder_layers}, d_model={m.d_model}, d_ff={m.d_ff})",
+            f"Non-default Transformer dimensions (enc={m.n_encoder_layers}, dec={m.n_decoder_layers}, d_model={m.d_model}, d_ff={m.d_ff}, kv_heads={m.effective_kv_heads})",
+        )
+    if m.encoder_loops > 1:
+        _add(
+            f"Looped Enc {m.encoder_loops}× ({m.effective_encoder_layers}E_eff)",
+            "violet",
+            f"Recursive inner-encoder core looped {m.encoder_loops}× with untied per-pass norms ({m.effective_encoder_layers} effective encoder layers, +0% decode cost)",
         )
     if m.ffn_type != "swiglu":
         _add(f"FFN: {m.ffn_type}", "violet", f"Non-default FFN activation ({m.ffn_type})")

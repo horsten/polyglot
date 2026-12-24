@@ -87,6 +87,26 @@ class Seq2SeqTransformer(nn.Module):
         self.encoder_layers = nn.ModuleList(
             [EncoderLayer(cfg) for _ in range(cfg.n_encoder_layers)]
         )
+        # Optional untied per-loop RMSNorm/LayerNorm gains for recursive passes k = 1 .. encoder_loops - 1
+        self.encoder_loop_norms: nn.ModuleList | None = None
+        if cfg.encoder_loops > 1 and cfg.n_encoder_layers > 0:
+            inner_count = cfg.n_encoder_layers - 2 if cfg.n_encoder_layers >= 3 else cfg.n_encoder_layers
+            self.encoder_loop_norms = nn.ModuleList(
+                [
+                    nn.ModuleList(
+                        [
+                            nn.ModuleList(
+                                [
+                                    build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps),
+                                    build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps),
+                                ]
+                            )
+                            for _ in range(inner_count)
+                        ]
+                    )
+                    for _ in range(cfg.encoder_loops - 1)
+                ]
+            )
         self.encoder_norm = build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps)
 
         self.decoder_layers = nn.ModuleList(
@@ -111,7 +131,7 @@ class Seq2SeqTransformer(nn.Module):
         keeps the residual stream variance bounded through deep stacks.
         """
         base_std = self.cfg.d_model ** -0.5
-        total_sublayers = 2 * self.cfg.n_encoder_layers + 3 * self.cfg.n_decoder_layers
+        total_sublayers = 2 * self.cfg.effective_encoder_layers + 3 * self.cfg.n_decoder_layers
         resid_std = base_std / math.sqrt(max(1, 2 * total_sublayers))
 
         for module in self.modules():
@@ -154,8 +174,43 @@ class Seq2SeqTransformer(nn.Module):
             x = self.encoder_pos(x, offset=0)
         x = self.embed_dropout(x)
 
-        for layer in self.encoder_layers:
-            x = layer(x, src_mask=src_mask, rope=self.rope)
+        if self.cfg.encoder_loops <= 1 or len(self.encoder_layers) == 0:
+            for layer in self.encoder_layers:
+                x = layer(x, src_mask=src_mask, rope=self.rope)
+        elif len(self.encoder_layers) >= 3:
+            # 1 + (inner * K) + 1 recursive core (`E_0 -> [E_1..E_{L-2}] * K -> E_{L-1}`)
+            # Use integer indexing rather than ModuleList slicing so torch.compile instantiates zero modules in forward().
+            x = self.encoder_layers[0](x, src_mask=src_mask, rope=self.rope)
+            n_inner = len(self.encoder_layers) - 2
+            for pass_idx in range(self.cfg.encoder_loops):
+                for inner_idx in range(n_inner):
+                    layer = self.encoder_layers[inner_idx + 1]
+                    if pass_idx == 0 or self.encoder_loop_norms is None:
+                        x = layer(x, src_mask=src_mask, rope=self.rope)
+                    else:
+                        pair = self.encoder_loop_norms[pass_idx - 1][inner_idx]
+                        x = layer(
+                            x,
+                            src_mask=src_mask,
+                            rope=self.rope,
+                            attn_norm_override=pair[0],
+                            ffn_norm_override=pair[1],
+                        )
+            x = self.encoder_layers[-1](x, src_mask=src_mask, rope=self.rope)
+        else:
+            for pass_idx in range(self.cfg.encoder_loops):
+                for inner_idx, layer in enumerate(self.encoder_layers):
+                    if pass_idx == 0 or self.encoder_loop_norms is None:
+                        x = layer(x, src_mask=src_mask, rope=self.rope)
+                    else:
+                        pair = self.encoder_loop_norms[pass_idx - 1][inner_idx]
+                        x = layer(
+                            x,
+                            src_mask=src_mask,
+                            rope=self.rope,
+                            attn_norm_override=pair[0],
+                            ffn_norm_override=pair[1],
+                        )
 
         return self.encoder_norm(x)
 
