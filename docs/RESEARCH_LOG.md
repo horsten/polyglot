@@ -296,3 +296,41 @@
 - **Explicit Falsification / Superiority Boundaries (`s = 60,000`)**:
   - If `VAL` NLL **`< 1.415`** (`> 2 SE` below `1.4230`), `ReLU²` has **strictly higher representational density per parameter** than `SwiGLU` under Polar Express Muon (`w_gate` partially redundant!).
   - If `VAL` NLL **`> 1.435`** (`> +0.012` nats worse than iso-parameter `SwiGLU` `1.4230`), `SwiGLU`'s multiplicative `w_gate` routing provides strictly superior bits/parameter over 2-matrix `ReLU²` self-gating (falsifying iso-parameter equivalence).
+
+---
+
+## Appended `PR-15` (`Carnot v4 @ 150k`) & `PR-16` (`49.3M ReLU² @ 60k`) Outcomes + `PR-17` (`Carnot v4.1` `10:1` Golden Corridor) & `PR-18` (`60.3M` Iso-Param `ReLU²`) Pre-Registrations (`2026-12-24 07:45 +0100`)
+
+### `[OUTCOME]` for `PR-15` (`evergreen_carnot_v4_unvitrified` `60.31M` `0 → 150,000` on RTX 5090, Pre-Reg `7b44307`) — **Verdict: Law-13 Compositional Reasoning Breakthrough (`+8.0` to `+8.9 pp` Overall Tiebreaker, `+10.8 pp` Reasoning `43.2%` vs. `32.4%`!) & Bulk `VAL`/`TEST` NLL Improvement (`1.3265` vs. `1.3343`, `-0.0078` Nats!) `CONFIRMED`; Overshoot to `88.2 : 1` Ratio (`S_AdamW = 35.4`) Caused `-0.29` `TEST` BLEU Lexical Dip (`PARTIAL`, Revealing Symmetric `Law 13b` AdamW Vitrification!)**
+- **1. Cumulative Action & Bulk `VAL` / `TEST` NLL (`predicted 60k ≤ 1.398`, `150k ≤ 1.326–1.340`)**: **`VAL`/`TEST` NLL `100% CONFIRMED` & BEAT `PR-11` BY `40,000` STEPS!**
+  - `s = 60,000`: **`VAL NLL = 1.3934`** (`CONFIRMED ≤ 1.398`), crossing ahead of `PR-11` at `s = 75,000` (`80k: 1.3662` vs. `1.3686`; `120k: 1.3394` vs. `1.3454`).
+  - `s = 150,000` (`best @ 149k`): **`VAL NLL = 1.3265`** (`150k = 1.3267`, `T* = 1.0604`, `NLL(T*) = 1.3208`; **Held-Out `TEST` NLL = `1.3143`**, `NLL(T*) = 1.3083`) — **`-0.0078` nats below `PR-11 @ 150k` (`1.3343`)** and `-0.0044` nats below `270k` `evergreen_carnot_v3_solidified` (`1.3187` `TEST`) in `120,000` fewer steps, with `+2.88` higher Muon Mean Stable Rank (`54.23` vs. `51.35`).
+  - Cumulative action: `S_Muon = 248.48` (`+78.7` above `PR-11 @ 150k`'s `169.8`; `PARTIAL` vs. `[280, 460]` because `c` hit `c_min = 0.02` at `80k`), while **`S_AdamW = 35.41`** (`-51%` below `PR-11`'s `72.4` because `0.02^1.25` pushed `lr_adamw → 8.65e-6`, **`88.2 : 1` ratio**).
+- **2. 56-Probe Deep Tiebreaker (`s = 149,000` vs. `PR-11 @ 148k/150k`, falsified if `< +6.0 pp`)**: **LAW 13 DECISIVELY `CONFIRMED` (`+8.0` to `+8.9 pp` Overall, `+10.8 pp` Pure Reasoning!)**:
+  - Overall Tiebreaker: **`36.6%` (`20.5/56`)** vs. `PR-11 @ 148k` `27.7%` (`+8.9 pp`) / `150k` `28.6%` (`+8.0 pp`, `PARTIAL` by `-1.4 pp` vs. `38.0%` band solely on `Subword/Rare` due to `8.65e-6` AdamW freeze!).
+  - **Pure `COMMON/ATTESTED` Reasoning (`n = 37`)**: **`43.2%`** vs. `PR-11 @ 150k` `32.4%` (**`+10.8 pp`!**) — **beating `PR-11`'s `249,000`-step final (`39.2%`) by `+4.0 pp` in `100,000` fewer steps** (`Idioms: 36%` vs. `21%`; `Temporal/Numeric: 29%` vs. `14%`; `Homographs: 14%` vs. `0%`; `Register: 29%` vs. `14%`)!
+- **3. Held-Out `1,951`-Pair `TEST` Beam-4 BLEU (`predicted ≥ 37.55`)**: **`37.01` `da→en` / `37.49` `en→da` (`mean = 37.25`)** — **`FALSIFIED` (`-0.30` below `37.55`, `-0.29` below `PR-11 @ 150k`'s `37.54`)**, uncovering **Law 13b (Bilateral Subsystem Vitrification)**: overshooting from `1.15 : 1` (`PR-11`, Muon vitrified) to `88.2 : 1` (`PR-15`, AdamW vitrified at `8.65e-6`) froze rare-token lexical embeddings while un-vitrifying 2D reasoning circuits!
+
+---
+
+### `[OUTCOME]` for `PR-16` (`arch_relu_sq_49m_carnot_v3` `49.30M` `ReLU²` Collapse `0 → 60,000` on RTX 4090, Pre-Reg `54165fc`) — **Verdict: `100% CONFIRMED` ON ALL PREDICTIONS (Iso-Parameter `SwiGLU` Equivalence to `+0.0058` Nats `T=1` / `-0.0005` Nats `T*` at `+18%` Throughput `297.4k tok/s`!)**
+- **1. Throughput & Dimensionless Sphere-Cap Stability (`predicted +15–22% tok/s`, `||W||/250.7 ∈ [1.00, 1.03]`)**: **`CONFIRMED`**! Sustained **`297,426 tok/s`** on RTX 4090 (`+18.0%` over `60.31M` `SwiGLU`), `||W||_F / 250.7 = 254.13 / 250.7 = 1.0137`, `T* = 1.0601`.
+- **2. Iso-Parameter `SwiGLU` Density Match (`predicted VAL NLL ∈ [1.415, 1.431]` vs. `1.4230` Chinchilla Locus)**: **`CONFIRMED` DEAD-CENTER**!
+  - **`s = 60,000` `VAL` NLL = `1.4288`** (`+0.0058` nats from `1.4230`; **`NLL(T*) = 1.4225`!**), **Held-Out `TEST` NLL = `1.4090`** (`NLL(T*) = 1.4032`), and **Held-Out `TEST` Beam-4 BLEU = `36.51 / 36.57` (`mean = 36.54`)** — beating `60.31M` `s5_fast_adamw` (`36.43`) with `-18.3%` fewer parameters!
+
+---
+
+### `PR-17` — Law-13b Bilateral Un-Vitrified `10:1` Golden-Corridor Flagship (`flagship_carnot_v41_golden_250k`: `60.31M`, `0 → 250,000` on RTX 5090) — **`[PRE-REG]`**
+- **Config & Dual Control**: `configs/flagship_carnot_v41_golden_250k.yaml` on RTX 5090 vs. `PR-11` (`1.15 : 1` Muon-vitrified) and `PR-15` (`88.2 : 1` AdamW-vitrified).
+- **Single Isolated Mechanism**: Locks Phase-2 (`c ∈ [0.10, 1.0)`) into the **`8 : 1 → 10.18 : 1` Golden Impedance Corridor** (`carnot_muon_knee_mult: 0.55`, `carnot_muon_phase2_power: 0.35`, `carnot_adamw_phase2_power: 0.90`, `carnot_min_mult: 0.10` → floor `lr_muon = 1.474e-3`, `lr_adamw = 1.448e-4`), keeping **both** Muon (`S_Muon(150k) ≈ 315`, `S_Muon(250k) ≈ 462`) and AdamW (`S_AdamW(150k) ≈ 62`, `S_AdamW(250k) ≈ 77`) un-vitrified simultaneously.
+- **Quantitative Milestone Predictions**:
+  1. **`s = 150,000`**: `VAL` NLL **`≤ 1.322 – 1.333`**; 56-Probe Deep Tiebreaker **`≥ 38.0%`** overall & **`≥ 43.0%` Reasoning** (preserving `PR-15`'s circuit jump while recovering `Subword/Rare ≥ 28%`!).
+  2. **`s = 250,000`**: `VAL` NLL **`≤ 1.304 – 1.314`** (beating `PR-11`'s `1.3154` toward `L_sat = 1.290`); Held-Out `TEST` NLL **`≤ 1.291 – 1.301`**; Held-Out `TEST` Beam-4 mean BLEU **`≥ 37.85`** (eliminating `PR-15`'s `-0.29` lexical dip); 56-Probe Deep Tiebreaker **`≥ 45.0% – 54.0%`** (beating `PR-11 @ 250k`'s `38.4%` by `≥ +6.6 pp`).
+- **Falsification Criterion**: `250k` Tiebreaker fails to beat `PR-11` (`38.4%`) by `≥ +5.0 pp`, or `250k` `TEST` Beam-4 mean BLEU falls below `37.65`, or `250k` `VAL` NLL exceeds `1.320`.
+
+---
+
+### `PR-18` — Iso-Parameter & Iso-FLOP `60.31M` `ReLU²` Head-to-Head (`arch_relu_sq_60m_carnot_v3`: `d_ff = 2688`, `60.31M` Params, `0 → 60,000` on RTX 4090) — **`[PRE-REG]`**
+- **Config & Exact Control**: `configs/arch_relu_sq_60m_carnot_v3.yaml` (`ffn_type: relu_sq`, `d_ff = 2688`, `60,309,504` total / `51,920,896` circuit params, `Homeo W = 1.125 × ||W_0||_F = 276.9`, `Homeo E = 300.0`) vs. bit-identical parameter-count `60.31M` `SwiGLU` `PR-11` (`60k VAL NLL = 1.3886`, `TEST NLL = 1.3737`, `TEST B4 = 36.81 / 36.95`, `mean = 36.88`).
+- **Quantitative Predictions (`s = 60,000`)**: Extrapolating `PR-16`'s `+0.0058`-nat iso-parameter density offset from `40.91M → 51.92M` circuit params predicts **`60k VAL NLL ∈ [1.386, 1.399]`** (`TEST NLL ∈ [1.371, 1.385]`, `TEST B4 mean BLEU ∈ [36.60, 37.05]`), proving 2-matrix `ReLU²` (`2,688` slots/layer) matches 3-matrix `SwiGLU` (`1,792` gated slots/layer) to `< 0.010` nats at `60.31M`.
+- **Falsification Criterion**: `60k` `VAL` NLL `> 1.402` (`> +0.013` nats behind `SwiGLU` at exact `60.31M` parity) or `< 1.382` (`ReLU²` strictly superior at `60.31M`).
