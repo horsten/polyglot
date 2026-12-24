@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 import yaml
 
-FFNType = Literal["swiglu", "gelu", "relu"]
+FFNType = Literal["swiglu", "gelu", "relu", "relu_sq"]
 NormType = Literal["rmsnorm", "layernorm"]
 PosEncodingType = Literal["rope", "sinusoidal", "learned"]
 DirectionType = Literal["both", "da-en", "en-da"]
@@ -78,7 +78,7 @@ class ModelConfig:
             )
         if self.pos_encoding == "rope" and (self.head_dim % 2 != 0):
             raise ValueError(f"RoPE requires an even head_dim, got {self.head_dim}.")
-        if self.ffn_type not in ("swiglu", "gelu", "relu"):
+        if self.ffn_type not in ("swiglu", "gelu", "relu", "relu_sq"):
             raise ValueError(f"Unsupported ffn_type: {self.ffn_type!r}")
         if self.norm_type not in ("rmsnorm", "layernorm"):
             raise ValueError(f"Unsupported norm_type: {self.norm_type!r}")

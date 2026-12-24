@@ -1019,3 +1019,15 @@ def test_non_melting_revival_mechanisms_r1_to_r4_end_to_end(tmp_path: Path) -> N
     assert mm_02 / ma_02 > 2.0  # > 10:1 effective LR ratio when base_muon / base_adamw = 5.22
     tags_v4 = {t["label"] for t in _extract_run_feature_tags(v4_cfg)}
     assert "Carnot [0.005..0.05, k=0.5, p=0.35/1.25]" in tags_v4
+
+    # 9. Verify Squared ReLU (`ffn_type="relu_sq"`) collapses SwiGLU from 3 matrices/block to 2 matrices/block
+    from polyglot.model import Seq2SeqTransformer
+
+    rsq_cfg = v4_cfg.apply_overrides(["model.ffn_type=relu_sq"])
+    m_swiglu = Seq2SeqTransformer(v4_cfg.model, pad_id=0)
+    m_rsq = Seq2SeqTransformer(rsq_cfg.model, pad_id=0)
+    assert sum(p.numel() for p in m_rsq.parameters()) < sum(p.numel() for p in m_swiglu.parameters())
+    out_rsq = m_rsq(torch.ones((2, 4), dtype=torch.long), torch.ones((2, 4), dtype=torch.long))
+    assert out_rsq.logits.shape == (2, 4, rsq_cfg.model.vocab_size)
+    tags_rsq = {t["label"] for t in _extract_run_feature_tags(rsq_cfg)}
+    assert "FFN: relu_sq" in tags_rsq

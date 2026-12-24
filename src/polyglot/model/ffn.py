@@ -44,7 +44,7 @@ class SwiGLUFFN(nn.Module):
 
 
 class StandardFFN(nn.Module):
-    """Classic two-layer Transformer MLP with GELU or ReLU activation."""
+    """Two-layer Transformer MLP with GELU, ReLU, or Squared ReLU (`relu_sq`) activation."""
 
     def __init__(
         self,
@@ -55,7 +55,7 @@ class StandardFFN(nn.Module):
         bias: bool = False,
     ) -> None:
         super().__init__()
-        if activation not in ("gelu", "relu"):
+        if activation not in ("gelu", "relu", "relu_sq"):
             raise ValueError(f"Unsupported activation: {activation!r}")
         self.activation = activation
         self.w_in = nn.Linear(d_model, d_ff, bias=bias)
@@ -63,7 +63,13 @@ class StandardFFN(nn.Module):
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        hidden = F.gelu(self.w_in(x)) if self.activation == "gelu" else F.relu(self.w_in(x))
+        z = self.w_in(x)
+        if self.activation == "gelu":
+            hidden = F.gelu(z)
+        elif self.activation == "relu_sq":
+            hidden = F.relu(z).square()
+        else:
+            hidden = F.relu(z)
         return self.w_out(self.dropout(hidden))
 
 
@@ -76,7 +82,7 @@ def build_ffn(cfg: ModelConfig) -> nn.Module:
             dropout=cfg.dropout,
             bias=cfg.bias,
         )
-    if cfg.ffn_type in ("gelu", "relu"):
+    if cfg.ffn_type in ("gelu", "relu", "relu_sq"):
         return StandardFFN(
             d_model=cfg.d_model,
             d_ff=cfg.d_ff,
