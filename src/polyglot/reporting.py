@@ -1027,9 +1027,14 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
             f"homeo(W<={t.homeostatic_muon_norm:g},E<={t.homeostatic_adamw_norm:g})"
         )
     if t.carnot_control:
+        p_sfx = (
+            f",p={t.carnot_muon_phase2_power:g}/{t.carnot_adamw_phase2_power:g}"
+            if (abs(t.carnot_muon_phase2_power - 1.0) > 1e-6 or abs(t.carnot_adamw_phase2_power - 1.0) > 1e-6)
+            else ""
+        )
         mon_sfx = f",mon={t.carnot_monitor_pairs}p" if t.carnot_monitor_pairs > 0 else ""
         parts.append(
-            f"carnot({t.carnot_gap_min:g}..{t.carnot_gap_max:g},knee={t.carnot_muon_knee_mult:g}{mon_sfx})"
+            f"carnot({t.carnot_gap_min:g}..{t.carnot_gap_max:g},knee={t.carnot_muon_knee_mult:g}{p_sfx}{mon_sfx})"
         )
     if abs(t.label_smoothing - 0.1) > 1e-6:
         parts.append(f"ls={t.label_smoothing:g}")
@@ -1093,8 +1098,13 @@ def _extract_run_feature_tags(
 
     # 2. Closed-loop / horizon-free / decoupled scheduling features
     if t.carnot_control:
+        p_badge = (
+            f", p={t.carnot_muon_phase2_power:g}/{t.carnot_adamw_phase2_power:g}"
+            if (abs(t.carnot_muon_phase2_power - 1.0) > 1e-6 or abs(t.carnot_adamw_phase2_power - 1.0) > 1e-6)
+            else ""
+        )
         _add(
-            f"Carnot [{t.carnot_gap_min:g}..{t.carnot_gap_max:g}, k={t.carnot_muon_knee_mult:g}]",
+            f"Carnot [{t.carnot_gap_min:g}..{t.carnot_gap_max:g}, k={t.carnot_muon_knee_mult:g}{p_badge}]",
             "good",
             "Real-time closed-loop Carnot thermal-gap (live - shadow) controller",
         )

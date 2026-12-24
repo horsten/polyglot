@@ -632,6 +632,8 @@ class TrainingConfig:
     carnot_progress_scale: float = 3.5  # `target_gap = clamp(gap_min + scale * d_val_1k, gap_min, gap_max)`
     carnot_damping: float = 0.35  # Overdamped multiplicative exponent `(target_gap / gap) ** damping`
     carnot_muon_knee_mult: float = 0.22  # Muon levers in `[knee, 1]` while AdamW stays 1.0; below knee both cool
+    carnot_muon_phase2_power: float = 1.0  # Phase-2 (c < 1) exponent p_m in m_muon = knee * c**p_m (<1 prevents Muon vitrification)
+    carnot_adamw_phase2_power: float = 1.0  # Phase-2 (c < 1) exponent p_a in m_adamw = c**p_a (>1 cools embedding floor faster)
     carnot_min_mult: float = 0.04  # Deep-condensation multiplier floor
     carnot_monitor_pairs: int = 0  # If > 0, carve N gradient-excluded train pairs for 0-VAL-feedback Carnot
 
@@ -678,6 +680,14 @@ class TrainingConfig:
         if not (0.0 < self.carnot_muon_knee_mult <= 1.0):
             raise ValueError(
                 f"carnot_muon_knee_mult must be in (0, 1], got {self.carnot_muon_knee_mult}"
+            )
+        if not (0.0 < self.carnot_muon_phase2_power <= 3.0):
+            raise ValueError(
+                f"carnot_muon_phase2_power must be in (0, 3], got {self.carnot_muon_phase2_power}"
+            )
+        if not (0.0 < self.carnot_adamw_phase2_power <= 3.0):
+            raise ValueError(
+                f"carnot_adamw_phase2_power must be in (0, 3], got {self.carnot_adamw_phase2_power}"
             )
         if not (0.0 < self.carnot_min_mult <= 1.0):
             raise ValueError(

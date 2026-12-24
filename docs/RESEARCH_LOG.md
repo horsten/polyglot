@@ -240,3 +240,33 @@
 - **Dimensionless Homeostatic Sphere-Cap & Cross-Width `decoder_norm` $\sqrt{d_{\text{model}}}$ Servo Verification**:
   - Scaling `homeostatic_muon_norm = 1.125 × ||W_0||_F = 212.7` locked `||W||_F / W_cap = 214.98 / 212.7 = 1.0107` at `80k`, matching `60.31M` `PR-11`'s `302.91 / 300.0 = 1.0097` to **`0.10%`** across a `2.67×` circuit-parameter span!
   - Because $\|\text{RMSNorm}(h)\|_2 = \bar{\gamma}_{\text{dec}}\sqrt{d_{\text{model}}}$ shrinks by $\sqrt{384/512} = 0.8660$ at `d_model = 384`, un-decayed `decoder_norm` gain (`Law 8`) automatically expanded to $\bar{\gamma}_{\text{dec}} = 1.5578$ (vs. `1.4208` at `d_model = 512`), locking $T^* = 1.0715$ within `0.008` of `60.31M`'s $1.0634$ with zero hyperparameter tuning.
+
+---
+
+## Appended `PR-11` (`250k` Gold Flagship) Outcome & `PR-15` (`Carnot v4` Un-Vitrified Circuit Carnot) Pre-Registration (`2026-12-24 03:45 +0100`)
+
+### `[OUTCOME]` for `PR-11` (`flagship_evergreen_gold_v3` `60.31M` `0 → 250,000` on RTX 5090, Pre-Reg `0dd2e5b`) — **Verdict: Proper-Scoring `VAL` & Held-Out `TEST` NLL Milestones (`1.3154` `VAL` / `1.3029` `TEST`, `NLL(T*) = 1.2962`!) & All-Time `60M` `da→en` `TEST` BLEU (`37.73`) `CONFIRMED`; Embedding-Cap `T* → 1.00` Prediction `FALSIFIED` (`T* = 1.0655` Locked Invariant by Un-Decayed `decoder_norm` `1.29 → 2.10` Gauge Servo!)**
+- **1. Multi-Epoch Logit Calibration (`predicted T* ∈ [0.985, 1.035]`, falsified if `T* > 1.045`)**: **`FALSIFIED` (Mechanistic Law-8 Gauge-Invariance Discovery!)**:
+  - At `s = 100,000`, `T* = 1.0613` (`VAL`) / `1.0611` (`TEST`); at `s = 249,000` (`best.pt`), `T* = 1.0655` (`VAL`) / `1.0646` (`TEST`, `+0.0066` nat calibration gap) — virtually unchanged from `PR-08` (`E ≤ 320`, `T* = 1.0624`)!
+  - **Root Cause**: Even though `Homeo E ≤ 300` successfully held `||E||_F = 309.73` (`-6.2%` below `E ≤ 320`), un-decayed `decoder_norm` gain (`adamw_weight_decay = 0.0`) expanded continuously (`1.2909 @ 60k → 1.5300 @ 100k → 2.1045 @ 249k`) to enforce $\partial\mathcal{L}_{\text{train}}/\partial\gamma_{\text{dec}} = 0$ on `ls = 0` training batches ($T^*_{\text{train}} \equiv 1.000$), proving that any scaling of `||E||_F` is gauge-cancelled by un-decayed `decoder_norm`!
+- **2. Proper-Scoring `VAL` NLL (`T = 1.0`) Across All 4 Pre-Registered Checkpoints (`0.00` bits of `VAL` feedback, zero `max_steps` input)**: **`4 / 4 CONFIRMED`!**
+  - `s = 60,000` (`predicted ≤ 1.380–1.390`): **`1.3886`** (`CONFIRMED`)
+  - `s = 100,000` (`predicted ≤ 1.347–1.356`): **`1.3539`** (`CONFIRMED`, beating `VAL`-driven `PR-08` `1.3569`)
+  - `s = 200,000` (`predicted ≤ 1.318–1.332`): **`1.3242`** (`CONFIRMED`, beating quenched `200k` `flagship_tempered_200k` `1.3754` by **`-0.0512` nats**!)
+  - `s = 250,000` (`predicted ≤ 1.308–1.324`): **`1.3154` (`best @ 249k`, `1.3158 @ 250k`; `NLL(T*) = 1.3087`)** — **`CONFIRMED` dead-center**, beating `evergreen_carnot_v3 @ 250k` (`1.3437`) by **`-0.0283` nats** and beating `270k` quenched `evergreen_carnot_v3_solidified` (`1.3361`) by **`-0.0207` nats (`102,000` steps early, mid-flight without quenching!)**.
+- **3. Held-Out `1,951`-Pair `TEST` (`s = 249,000`) & 56-Probe Deep Tiebreaker Baseline**:
+  - **Held-Out `TEST` NLL (`predicted ≤ 1.292–1.308`)**: **`1.3029` (`T = 1.0`, `CONFIRMED`!)** and **`1.2962` at `T* = 1.0646`** (first from-scratch `60.3M` run breaking `< 1.30` calibrated `TEST` NLL!).
+  - **Held-Out `TEST` Beam-4 BLEU (`predicted mean ≥ 37.85`)**: **`37.73` `da→en` (`chrF2++ = 57.53`, new all-time `60M` `da→en` record, `+0.36` over `270k` solidified `37.37`!) / `37.94` `en→da` (`chrF2++ = 58.24`) — `mean = 37.84`** (`PARTIAL` by `-0.01` BLEU vs. `37.85`, beating `carnot_v3 @ 250k` `37.63` by `+0.21` and `solidified @ 270k` `37.71` by `+0.13` unquenched!).
+  - **56-Probe Deep Tiebreaker (`beams=4`, `S_Muon = 188.25`)**: **`38.4%` (`21.5/56`; `Reasoning = 39.2%`, `Subword/Rare = 36.8%`)** — beating `carnot_v3 @ 250k` (`36.6%`, `S_Muon = 188.13`) and `solidified @ 270k` (`33.9%`), and establishing the exact `0-VAL` `ls = 0` control baseline (`27.7% @ 148k` → `38.4% @ 249k`) for `PR-15`.
+
+---
+
+### `PR-15` — Law-13 Un-Vitrified Impedance-Matched Circuit Carnot v4 (`evergreen_carnot_v4_unvitrified`: `60.31M`, `0 → 150,000` on RTX 5090) — **`[PRE-REG]`**
+- **Config & Control**: `configs/evergreen_carnot_v4_unvitrified.yaml` on RTX 5090 vs. completed control `PR-11` (`configs/flagship_evergreen_gold_v3.yaml` @ `60k / 100k / 150k`).
+- **Single Isolated Mechanism Changed vs. `PR-11`**: Phase-2 (`c < 1.0`) Carnot thermal-budget reallocation (`carnot_muon_knee_mult: 0.50`, `carnot_muon_phase2_power: 0.35`, `carnot_adamw_phase2_power: 1.25`, `carnot_min_mult: 0.02` vs. `0.22 / 1.0 / 1.0 / 0.04`), holding `muon_lr = 0.0060`, `adamw_lr = 0.00115`, `Homeo(W≤300, E≤300)`, `ls = 0.0`, `0-VAL` `carnot_monitor_pairs = 1024`, `ema = 0.9985 (pull = 0.06)`, and Carnot target gap `0.006..0.080` **100% identical**.
+- **Hypothesis (`Law 13` + `Law 3` Phase-2 Angular Impedance Matching)**: Restoring `~11 : 1` to `17 : 1` Phase-2 $\eta_{\text{Muon}} / \eta_{\text{AdamW}}$ (vs. vitrified `1.15 : 1` in `PR-11`) prevents post-Epoch-1 2D circuit glass vitrification while the FP32 EMA shadow crystal (`\tau = 667`) + steeper AdamW cooling (`c^1.25`) absorbs live exploration variance.
+- **Quantitative Milestone Predictions**:
+  1. **Un-Vitrified Cumulative Muon Action**: $S_{\text{Muon}}(0 \to 150\text{k}) \in [\mathbf{280},\, \mathbf{460}]$ LR-steps (vs. `169.3` in `PR-11 @ 148k`).
+  2. **56-Probe Deep Tiebreaker Breakthrough (`s = 150,000`, `beams = 4`)**: **`≥ 38.0% – 50.0%`** (beating `PR-11 @ 148k`'s `27.7%` by **`≥ +10.0 pp`** and matching/beating `PR-11`'s `250,000`-step `38.4%` in `40%` fewer steps!).
+  3. **Preserved Horizon-Free Bulk NLL & `TEST` BLEU**: `s = 60,000` `VAL` NLL **`≤ 1.398`**; `s = 150,000` `VAL` NLL **`≤ 1.326 – 1.340`** (matching within `±0.006` nats or beating `PR-11 @ 150k`'s `1.3343`); `150k` Held-Out `TEST` Beam-4 mean BLEU **`≥ 37.55`**.
+- **Explicit Falsification Criterion**: `PR-15 @ 150k` fails to beat `PR-11 @ 148k` (`27.7%`) by at least `+6.0 pp` on the 56-probe Tiebreaker Suite (disproving Law 13), OR degrades `150k` `VAL` NLL above `1.348` (`> +0.014` nats bulk NLL regression).

@@ -228,8 +228,9 @@ class Trainer:
             resumed_metrics = meta.get("metrics") or {}
             if isinstance(resumed_metrics, dict) and "carnot_state_c" in resumed_metrics:
                 self._carnot_state_c = float(resumed_metrics["carnot_state_c"])
-                self._carnot_muon_mult = min(1.0, knee_init * self._carnot_state_c)
-                self._carnot_adamw_mult = min(1.0, self._carnot_state_c)
+                self._carnot_muon_mult, self._carnot_adamw_mult = self._carnot_multipliers(
+                    self._carnot_state_c
+                )
             if (self.output_dir / "metrics.jsonl").exists():
                 from polyglot.reporting import score_online_eval_mastery
 
@@ -250,8 +251,9 @@ class Trainer:
                             self._carnot_val_history.append((r_step, float(row[hist_key])))
                             if "carnot_state_c" in row:
                                 self._carnot_state_c = float(row["carnot_state_c"])
-                                self._carnot_muon_mult = min(1.0, knee_init * self._carnot_state_c)
-                                self._carnot_adamw_mult = min(1.0, self._carnot_state_c)
+                                self._carnot_muon_mult, self._carnot_adamw_mult = (
+                                    self._carnot_multipliers(self._carnot_state_c)
+                                )
                         if (self.output_dir / "best_bleu.pt").exists():
                             b_vals = [float(row[k]) for k in ("da_en_bleu", "en_da_bleu") if k in row]
                             if b_vals:
@@ -744,6 +746,17 @@ class Trainer:
         """Fast teacher-forced unsmoothed validation NLL pass (~40ms on GPU, zero decoding)."""
         return self._evaluate_split_nll_only("val")
 
+    def _carnot_multipliers(self, state_c: float) -> tuple[float, float]:
+        """Map scalar Carnot lever `c` onto `(m_muon, m_adamw)` with C0 hand-off at `c = 1.0`."""
+        tcfg = self.cfg.training
+        knee = max(1e-6, float(tcfg.carnot_muon_knee_mult))
+        if state_c >= 1.0:
+            return min(1.0, knee * state_c), 1.0
+        c_pos = max(1e-9, state_c)
+        p_m = float(tcfg.carnot_muon_phase2_power)
+        p_a = float(tcfg.carnot_adamw_phase2_power)
+        return min(1.0, knee * (c_pos**p_m)), min(1.0, c_pos**p_a)
+
     def _step_carnot_controller(
         self,
         done_step: int,
@@ -779,8 +792,9 @@ class Trainer:
             c_min = float(tcfg.carnot_min_mult)
             c_max = 1.0 / knee
             self._carnot_state_c = min(c_max, max(c_min, self._carnot_state_c * factor))
-            self._carnot_muon_mult = min(1.0, knee * self._carnot_state_c)
-            self._carnot_adamw_mult = min(1.0, self._carnot_state_c)
+            self._carnot_muon_mult, self._carnot_adamw_mult = self._carnot_multipliers(
+                self._carnot_state_c
+            )
         return prog_1k, target_gap
 
     @torch.no_grad()

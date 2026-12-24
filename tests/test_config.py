@@ -621,7 +621,9 @@ def test_shared_canary_prompts_include_and_composition(tmp_path: Path) -> None:
 
     # 1. Every run preset in configs/ loads cleanly and resolves to the shared 30 prompts
     preset_files = [
-        p for p in sorted((repo_root / "configs").glob("*.yaml")) if p.name != "canary_prompts.yaml"
+        p
+        for p in sorted((repo_root / "configs").glob("*.yaml"))
+        if p.name not in ("canary_prompts.yaml", "tiebreaker_probes.yaml")
     ]
     assert len(preset_files) >= 17
     for p in preset_files:
@@ -999,3 +1001,21 @@ def test_non_melting_revival_mechanisms_r1_to_r4_end_to_end(tmp_path: Path) -> N
     assert "carnot_mon_gap" in res_mon and "carnot_mon_loss" in res_mon
     tags_mon = {t["label"] for t in _extract_run_feature_tags(mon_cfg)}
     assert "0-VAL TrainMon (3p)" in tags_mon
+
+    # 8. Verify Law-13 Carnot v4 Phase-2 asymmetric exponents preserve C0 continuity at c=1.0 & restore Muon:AdamW ratio
+    v4_cfg = mon_cfg.apply_overrides(
+        [
+            "training.carnot_muon_knee_mult=0.5",
+            "training.carnot_muon_phase2_power=0.35",
+            "training.carnot_adamw_phase2_power=1.25",
+            f"training.output_dir={tmp_path / 'carnot_v4'}",
+        ]
+    )
+    t_v4 = Trainer(v4_cfg)
+    assert t_v4._carnot_multipliers(1.0) == pytest.approx((0.5, 1.0))
+    mm_02, ma_02 = t_v4._carnot_multipliers(0.20)
+    assert mm_02 == pytest.approx(0.5 * (0.20**0.35))
+    assert ma_02 == pytest.approx(0.20**1.25)
+    assert mm_02 / ma_02 > 2.0  # > 10:1 effective LR ratio when base_muon / base_adamw = 5.22
+    tags_v4 = {t["label"] for t in _extract_run_feature_tags(v4_cfg)}
+    assert "Carnot [0.005..0.05, k=0.5, p=0.35/1.25]" in tags_v4
