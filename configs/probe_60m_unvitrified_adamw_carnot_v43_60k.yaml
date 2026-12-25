@@ -1,0 +1,145 @@
+# Cross-Scale `60.31M` Verification of `Carnot v4.3` (`carnot_adamw_phase2_power = 0.20`) (`PR-48`: s = 0 -> 60,000 on RTX 4090)
+#
+# Tests whether our `25.77M` `Law 13b` breakthrough (`PR-45` + `PR-47`, where lowering `carnot_adamw_phase2_power: 0.72 -> 0.20`
+# + solidification doubled 56-probe Deep Tiebreaker `10.7% -> 21.4%` while beating `PR-42` on VAL NLL `1.4400` vs `1.4446` and
+# TEST Beam-4 BLEU `36.70` vs `36.59`) generalizes across scale to our `60.31M` `SwiGLU Looped 10E_eff - 6D` Unified Synthesis:
+#   - Bit-for-bit identical to `PR-25 @ 60k` (`seed = 42`, and `n = 3` `PR-25@60k / PR-38 / PR-40` `seed in {42, 43, 44}`:
+#     `VAL = 1.3309 +- 0.0030`, `TEST = 1.3178 +- 0.0025`, `S_AdamW = 23.92`, `TEST B4 = 37.88 +- 0.11`, `Tiebreaker = 35.4% +- 3.7%`),
+#     changing ONLY `training.carnot_adamw_phase2_power: 0.20` (from `0.72`) on `--device 4090` (`max_steps: 60000`).
+#   - Lifts `60k S_AdamW` `~1.85x` (`23.92 -> ~42-46`) while `Homeo E <= 300.0` sphere-caps `||E||_F`, testing whether `60k`
+#     56-probe Tiebreaker breaks `>= 40.2%` (matching `246,000`-step `PR-19` in `60,000` steps — `4.1x` faster!).
+
+model:
+  vocab_size: 16384
+  d_model: 512
+  n_heads: 8
+  n_kv_heads: 8
+  n_encoder_layers: 6
+  encoder_loops: 2
+  n_decoder_layers: 6
+  d_ff: 1792
+  ffn_type: swiglu
+  norm_type: rmsnorm
+  norm_eps: 1.0e-6
+  pos_encoding: rope
+  rope_theta: 10000.0
+  rope_in_cross_attention: false
+  max_seq_len: 256
+  dropout: 0.0
+  attention_dropout: 0.0
+  bias: false
+  tie_embeddings: true
+  scale_embeddings: false
+
+data:
+  dataset_name: Helsinki-NLP/opus-100
+  dataset_config: da-en
+  extra_datasets:
+    - name: oliverkinch/machine-translation-da-en
+      data_files:
+        - data/train.parquet
+      allowed_sources:
+        - WikiMatrix
+        - LinguaTools-WikiTitles
+        - wikimedia
+        - Europarl
+        - Tatoeba
+        - ELRC-1062-rigsrevisionen.dk
+        - ELRC-439-Danish_Higher_Educat
+        - ELRC-394-Danish_Higher_Educat
+        - ELRC-426-Danish_Higher_Educat
+        - ELRC-897-Denmark_Space_Instit
+        - ELRC-895-Royal_Danish_Library
+        - ELRC-890-Holstebro_Kunstmuseu
+        - ELRC-894-Gallery_Denmark
+        - ELRC-3066-wikipedia_health
+    - name: sentence-transformers/parallel-sentences-talks
+      config: en-da
+    - name: sentence-transformers/parallel-sentences-tatoeba
+      config: en-da
+    - name: sentence-transformers/parallel-sentences-global-voices
+      config: en-da
+    - name: quickmt/quickmt-train.da-en
+      data_files:
+        - data/train-00002-of-00062.parquet
+        - data/train-00008-of-00062.parquet
+        - data/train-00020-of-00062.parquet
+        - data/train-00050-of-00062.parquet
+      min_score: 1.0
+  data_dir: data/augmented_da_en
+  direction: both
+  max_train_pairs: null
+  max_val_pairs: 2000
+  max_test_pairs: 2000
+  min_chars: 2
+  max_chars: 600
+  max_length_ratio: 3.0
+  deduplicate: true
+  tokenizer_sample_pairs: 500000
+  min_token_frequency: 2
+  num_workers: 4
+
+optim:
+  muon_backend: custom
+  muon_ortho: polar_express
+  muon_lr: 0.0060
+  muon_momentum: 0.97
+  muon_nesterov: true
+  muon_ns_steps: 8
+  muon_weight_decay: 0.0
+  muon_wd_schedule: constant
+  muon_lr_scale: spectral
+  muon_normuon: true
+  muon_beta2: 0.95
+  muon_tikhonov_gate: 1.5
+  muon_coherence_gamma: 0.0
+  adamw_lr: 0.00115
+  adamw_betas: [0.9, 0.98]
+  adamw_eps: 1.0e-8
+  adamw_weight_decay: 0.0
+  max_grad_norm: 1.0
+  scheduler: constant
+  warmup_steps: 1500
+
+training:
+  output_dir: checkpoints/probe_60m_unvitrified_adamw_carnot_v43_60k
+  archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints
+  seed: 42
+  device: "4090"
+  precision: bf16
+  compile: true
+  max_steps: 60000
+  max_tokens_per_batch: 32768
+  batch_size: null
+  grad_accum_steps: 1
+  label_smoothing: 0.0
+  log_every: 50
+  eval_every: 1000
+  save_every: 1000
+  eval_bleu_samples: 200
+  ema_shadow_decay: 0.9985
+  ema_elastic_pull: 0.06
+  homeostatic_muon_norm: 300.0
+  homeostatic_adamw_norm: 300.0
+  homeostatic_wd_gain: 0.25
+  carnot_control: true
+  carnot_gap_min: 0.006
+  carnot_gap_max: 0.080
+  carnot_progress_scale: 3.5
+  carnot_damping: 0.35
+  carnot_muon_knee_mult: 0.50
+  carnot_muon_phase2_power: 0.38
+  carnot_adamw_phase2_power: 0.20
+  carnot_min_mult: 0.005
+  carnot_monitor_pairs: 1024
+  canary_prompts:
+    - include: canary_prompts.yaml
+
+inference:
+  max_new_tokens: 192
+  num_beams: 4
+  length_penalty: 0.6
+  do_sample: false
+  temperature: 0.8
+  top_p: 0.9
+  batch_size: 32
