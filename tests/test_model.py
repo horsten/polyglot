@@ -67,6 +67,75 @@ def test_looped_encoder_untied_norms_forward_backward() -> None:
     assert len(loop_grads) == 4 and all(g > 0.0 and math.isfinite(g) for g in loop_grads)
 
 
+def test_looped_decoder_untied_norms_and_kv_cache() -> None:
+    """Looped Decoder `1 + (4x2) + 1` adds +6,144 untied RMSNorm params and preserves exact KV-cache equivalence."""
+    base_model = Seq2SeqTransformer(ModelConfig(encoder_loops=2))
+    biloop_cfg = ModelConfig(encoder_loops=2, decoder_loops=2)
+    biloop_model = Seq2SeqTransformer(biloop_cfg)
+    assert biloop_cfg.effective_encoder_layers == 10
+    assert biloop_cfg.effective_decoder_layers == 10
+    assert biloop_model.count_parameters() == 60_319_744
+    breakdown = biloop_model.parameter_breakdown()
+    assert breakdown["norms"] - base_model.parameter_breakdown()["norms"] == 6_144
+    matrix_params = (
+        breakdown["encoder_attention"]
+        + breakdown["encoder_ffn"]
+        + breakdown["decoder_self_attention"]
+        + breakdown["decoder_cross_attention"]
+        + breakdown["decoder_ffn"]
+    )
+    assert matrix_params == 51_904_512
+
+    torch.manual_seed(7)
+    small_cfg = ModelConfig(
+        vocab_size=128,
+        d_model=64,
+        n_heads=4,
+        n_encoder_layers=4,
+        encoder_loops=2,
+        n_decoder_layers=4,
+        decoder_loops=2,
+        d_ff=128,
+        dropout=0.0,
+    )
+    assert small_cfg.effective_decoder_layers == 6
+    small_model = Seq2SeqTransformer(small_cfg, pad_id=0)
+    src = torch.tensor([[4, 12, 19, 3, 0], [5, 8, 3, 0, 0]])
+    tgt = torch.tensor([[2, 31, 44, 11], [2, 15, 3, 0]])
+    labels = torch.tensor([[31, 44, 11, 3], [15, 3, 0, 0]])
+    out = small_model(src, tgt, labels=labels)
+    assert out.loss is not None and torch.isfinite(out.loss)
+    out.loss.backward()
+    assert small_model.decoder_loop_norms is not None
+    dec_grads = [
+        p.grad.norm().item()
+        for p in small_model.decoder_loop_norms.parameters()
+        if p.grad is not None
+    ]
+    assert len(dec_grads) == 6 and all(g > 0.0 and math.isfinite(g) for g in dec_grads)
+
+    # Verify step-by-step incremental KV-cached decode matches full-sequence decode across all 6 effective decoder steps
+    small_model.eval()
+    src_mask = src.ne(0)
+    with torch.no_grad():
+        enc_out = small_model.encode(src, src_mask=src_mask)
+        full_logits, _ = small_model.decode(tgt, enc_out, src_mask=src_mask, use_cache=False)
+        step_logits = []
+        cache = None
+        for t in range(tgt.size(1)):
+            tok_logits, cache = small_model.decode(
+                tgt[:, t : t + 1],
+                enc_out,
+                src_mask=src_mask,
+                cache=cache,
+                use_cache=True,
+            )
+            step_logits.append(tok_logits)
+        cached_logits = torch.cat(step_logits, dim=1)
+        assert cache is not None and len(cache.self_caches) == 6
+    torch.testing.assert_close(full_logits, cached_logits, atol=1e-5, rtol=1e-5)
+
+
 @pytest.mark.parametrize("ffn_type", ["swiglu", "gelu", "relu"])
 @pytest.mark.parametrize("norm_type", ["rmsnorm", "layernorm"])
 @pytest.mark.parametrize("pos_encoding", ["rope", "sinusoidal", "learned"])

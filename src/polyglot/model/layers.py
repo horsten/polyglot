@@ -71,10 +71,17 @@ class DecoderLayer(nn.Module):
         self_kv_cache: KVCache | None = None,
         cross_kv_cache: KVCache | None = None,
         use_cache: bool = False,
+        self_attn_norm_override: nn.Module | None = None,
+        cross_attn_norm_override: nn.Module | None = None,
+        ffn_norm_override: nn.Module | None = None,
     ) -> tuple[torch.Tensor, KVCache | None, KVCache | None]:
+        sa_norm = self.self_attn_norm if self_attn_norm_override is None else self_attn_norm_override
+        ca_norm = self.cross_attn_norm if cross_attn_norm_override is None else cross_attn_norm_override
+        f_norm = self.ffn_norm if ffn_norm_override is None else ffn_norm_override
+
         # 1. Causal target self-attention
         self_out, next_self_cache = self.self_attn(
-            self.self_attn_norm(x),
+            sa_norm(x),
             rope=rope,
             kv_cache=self_kv_cache,
             use_cache=use_cache,
@@ -84,7 +91,7 @@ class DecoderLayer(nn.Module):
         # 2. Target-to-source cross-attention
         cross_rope = rope if self.rope_in_cross_attention else None
         cross_out, next_cross_cache = self.cross_attn(
-            self.cross_attn_norm(x),
+            ca_norm(x),
             context=encoder_out,
             key_padding_mask=src_mask,
             rope=cross_rope,
@@ -94,5 +101,5 @@ class DecoderLayer(nn.Module):
         x = x + self.resid_dropout(cross_out)
 
         # 3. Position-wise feed-forward network
-        x = x + self.resid_dropout(self.ffn(self.ffn_norm(x)))
+        x = x + self.resid_dropout(self.ffn(f_norm(x)))
         return x, next_self_cache, next_cross_cache

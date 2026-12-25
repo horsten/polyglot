@@ -1,0 +1,73 @@
+# Pre-Computed Audit Digest 16 — `PR-46`: Direct-Collapse `49.30M` (`-18.3%` Params, `-33.3%` FFN FLOPs) `ReLU^2` Solidified Production Cast (`150,000 -> 170,000` on RTX 5090)
+
+Pre-Registration Commit: `75fcbb3` (`docs/RESEARCH_LOG.md` `PR-46`)
+Evaluated strictly on RTX 5090 (`cuda:1`, `OMP_NUM_THREADS=4`) against:
+  - `PR-44` (`arch_relu_sq_49m_looped_nodrop_carnot_v42_150k`: un-solidified `49.30M` parent @ `150k`)
+  - `PR-11` (`flagship_evergreen_gold_v3`: `60.31M` `250,000`-step `SwiGLU` Flagship Baseline @ `249k`)
+  - `PR-19` (`flagship_carnot_v42_unclamped_250k`: `60.31M` `250,000`-step Unclamped `SwiGLU` Flagship @ `246k`)
+  - `PR-14` (`scale_119m_carnot_v3`: `118.65M` [`2.41x`-Parameter!] `SwiGLU` Flagship Baseline @ `80k`)
+
+====================================================================================================================
+1. ZERO-TEMPERATURE CONDENSATION TRAJECTORY (`150,000 -> 170,000`, `lr_muon: 4.0062e-4 -> 0`, `lr_adamw: 2.535e-5 -> 0`)
+====================================================================================================================
+  s=150,000 (PR-44 parent): VAL=1.3099 | LIVE=1.3257 | thermal_gap=+0.01580 | BLEU=39.39/40.21 (online)
+  s=155,000               : VAL=1.3080 | LIVE=1.3193 | thermal_gap=+0.01130 | BLEU=38.38/40.35
+  s=160,000               : VAL=1.3054 | LIVE=1.3112 | thermal_gap=+0.00580 | BLEU=38.97/39.46
+  s=165,000               : VAL=1.3020 | LIVE=1.3036 | thermal_gap=+0.00160 | BLEU=39.27/40.07
+  s=168,000               : VAL=1.3008 | LIVE=1.3015 | thermal_gap=+0.00070 | BLEU=39.39/40.65
+  s=170,000 (PR-46 final) : VAL=1.2998 | LIVE=1.2997 | thermal_gap=-0.00010 | BLEU=39.34/39.94
+    * `|thermal_gap| = 0.00010 <= 0.0015` (`99.4%` collapse from `+0.01580` — CONFIRMED!)
+    * Broke sub-`1.3000` `VAL` NLL on a `49.30M` 2-matrix `ReLU^2` model (`1.2998 <= 1.3015` — CONFIRMED, `-10.1` mnats below
+      `PR-44` and `-15.6` mnats below `60.31M` `250k` `SwiGLU` `PR-11`'s `1.3154`!).
+
+====================================================================================================================
+2. EXACT NLL, LAW-8B ZERO-VAL CALIBRATION, TRUE ACTION INTEGRALS, & 96-MATRIX SVD SPECTRUM (`cuda:1`)
+====================================================================================================================
+  - PR-44 @ 150k (49.30M ReLU^2 Unified Un-Solidified) | params=49,303,552 | S_Muon=134.32 | S_AdamW=26.55 | Theta_M=0.5297
+      MON=1.1887 (T*_mon=1.0096) | VAL=1.3100 (NLL(T*)=1.3097) | TEST=1.2998 (T*_TST=1.0144, TEST(cal)=1.2995)
+      ||W||=253.57 | ||E||=302.87 | gamma_dec=1.5220 | SRank=61.06 (11.93%) | GD_spikes=25.80 | Picard: 0.9910 -> 1.0545
+  - PR-46 @ 170k (49.30M ReLU^2 Unified Solidified)    | params=49,303,552 | S_Muon=138.32 | S_AdamW=26.81 | Theta_M=0.5463
+      MON=1.1799 (T*_mon=1.0119) | VAL=1.2998 (NLL(T*)=1.2994) | TEST=1.2909 <= 1.2915 (CONFIRMED! TEST(cal)=1.2905, T*_TST=1.0173)
+      ||W||=253.19 | ||E||=302.45 | gamma_dec=1.5377 | SRank=61.35 (11.98%) | GD_spikes=25.10 | Picard: 0.9914 -> 1.0566
+      * `-8.9` mnats (`-10.6 x sigma_TEST`) below PR-44 (`1.2998`) and `-12.0` mnats (`-14.3 x sigma_TEST`) below 60.31M 250k SwiGLU PR-11 (`1.3029`)!
+  - PR-19 @ 246k (60.31M SwiGLU Unclamped 250k)        | params=60,309,504 | S_Muon=275.21 | S_AdamW=49.15 | VAL=1.2909 | TEST=1.2803 | SRank=53.23
+  - PR-14 @ 80k  (118.65M [2.41x-Param] SwiGLU Base)   | params=118,647,040| S_Muon=133.07 | S_AdamW=55.73 | VAL=1.2833 | TEST=1.2707 | SRank=60.65 | GD_spikes=67.03
+
+====================================================================================================================
+3. HELD-OUT 1,951-PAIR TEST SPLIT BEAM-4 PAIRED BOOTSTRAP & 56-PROBE DEEP TIEBREAKER (`cuda:1` RTX 5090)
+====================================================================================================================
+A. PR-46 (49.30M ReLU^2 Solidified @ 170k) vs. PR-44 (49.30M ReLU^2 Un-Solidified @ 150k):
+   - da->en SacreBLEU: 37.86 -> 38.14 (+0.28, 95% CI [-0.06, +0.60], p_boot=0.0400*, p_ar=0.1069) | chrF2++: 57.41 -> 57.60 (+0.19)
+   - en->da SacreBLEU: 38.34 -> 38.61 (+0.27, 95% CI [-0.15, +0.73], p_boot=0.0939, p_ar=0.2072) | chrF2++: 58.49 -> 58.72 (+0.23, p_boot=0.0390*)
+   - Mean TEST BLEU  : 38.10 -> 38.38 >= 38.30 (CONFIRMED! Restored `"first dish on the menu"` on the triple `ret` homograph canary!)
+
+B. PR-46 (49.30M ReLU^2 Solidified @ 170k) vs. PR-11 (60.31M SwiGLU 250k Flagship @ 249k):
+   - da->en SacreBLEU: 37.73 -> 38.14 (+0.41, 95% CI [-0.12, +0.92], p_boot=0.0490*, p_ar=0.1342) | chrF2++: 57.53 -> 57.60 (+0.07)
+   - en->da SacreBLEU: 37.94 -> 38.61 (+0.67, 95% CI [+0.06, +1.21], p_boot=0.0150*, p_ar=0.0330* — STATISTICALLY SIGNIFICANT!)
+   - en->da chrF2++  : 58.24 -> 58.72 (+0.48, 95% CI [+0.12, +0.88], p_boot=0.0060*, p_ar=0.0157* — STATISTICALLY SIGNIFICANT!)
+   - Mean TEST BLEU  : 37.84 -> 38.38 (+0.54 BLEU with -18.3% fewer parameters and -33.3% fewer FFN FLOPs!)
+
+C. PR-46 (49.30M ReLU^2 Solidified @ 170k) vs. PR-14 (118.65M [2.41x-Param!] SwiGLU Flagship @ 80k):
+   - da->en SacreBLEU: 38.18 -> 38.14 (-0.04, 95% CI [-0.57, +0.51], p_ar=0.8920) | chrF2++: 57.64 -> 57.60 (-0.04)
+   - en->da SacreBLEU: 38.18 -> 38.61 (+0.43, 95% CI [-0.17, +1.02], p_boot=0.0589, p_ar=0.1416) | chrF2++: 58.60 -> 58.72 (+0.12)
+   - Mean TEST BLEU  : 38.18 -> 38.38 (+0.20 BLEU over a 2.41x-larger 118.65M model at 2.64x faster Beam-4 decode `2,607` vs `986 tok/s`!)
+
+D. 56-Probe Deep Tiebreaker (`cuda:1` RTX 5090):
+   - PR-46 @ 170k (`S_AdamW = 26.81`): 38.4% (21.5/56 | da->en **48.2%**, en->da 28.6% | 16 pass / 11 part / **19 trap** |
+                                       **COMMON/ATTESTED Reasoning = 51.4% (+8.2 pp over PR-44, +10.9 pp over 60.3M PR-19, +5.5 pp over 118.7M PR-14;
+                                       Winograd = 50% [ZERO traps 0!], Cultural = 64% [1 trap], Syntax = 50% [1 trap])**,
+                                       while `Subword/Rare` dipped `31.6% -> 13.2%` at `S_AdamW = 26.81` — independently replicating
+                                       the exact `Law 13b` low-`S_AdamW` (`< 28`) solidification signature of `PR-42` (`S_AdamW = 25.32`)!)
+   - PR-44 @ 150k (`S_AdamW = 26.55`): 39.3% (22.0/56 | Reasoning = 43.2%, Subword/Rare = 31.6%)
+   - PR-19 @ 246k (`60.3M`, `S_AdamW=49.15`): 40.2% (22.5/56 | Reasoning = 40.5%, Subword/Rare = 39.5%)
+   - PR-11 @ 249k (`60.3M`, `S_AdamW=88.75`): 38.4% (21.5/56 | Reasoning = 39.2%, Subword/Rare = 36.8%)
+   - PR-14 @ 80k  (`118.7M`,`S_AdamW=55.73`): 36.6% (20.5/56 | Reasoning = 45.9%, Subword/Rare = 18.4%)
+
+====================================================================================================================
+4. STRICT BINARY PRE-REGISTRATION SCORECARD (`75fcbb3`: `4/5 CONFIRMED`, `1/5 FALSIFIED` via `Law 13b` `S_AdamW = 26.81`)
+====================================================================================================================
+  1. |thermal_gap| <= 0.0015                  : 0.00010             -> CONFIRMED
+  2. 170k VAL NLL (T=1.0) <= 1.3015           : 1.2998              -> CONFIRMED (sub-1.300 VAL NLL at 49.30M!)
+  3. Held-Out 1,951-Pair TEST NLL <= 1.2915   : 1.2909 (1.2905 cal) -> CONFIRMED (-12.0 mnats / -14.3 sigma vs 60.31M PR-11!)
+  4. Held-Out TEST Beam-4 mean BLEU >= 38.30  : 38.38 (38.14/38.61) -> CONFIRMED (beats 60.3M PR-11 p=0.033* & 118.7M PR-14!)
+  5. Total 56-Probe Deep Tiebreaker >= 41.1%  : 38.4% (Reasoning 51.4%!, Subword/Rare 13.2%) -> FALSIFIED (-2.7 pp; replicates Law 13b S_AdamW < 28!)

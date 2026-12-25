@@ -1046,6 +1046,8 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         parts.append(f"arch={m.n_encoder_layers}+{m.n_decoder_layers}x{m.d_model}{gqa_sfx}")
     if m.encoder_loops > 1:
         parts.append(f"enc_loops={m.encoder_loops}({m.effective_encoder_layers}E_eff)")
+    if m.decoder_loops > 1:
+        parts.append(f"dec_loops={m.decoder_loops}({m.effective_decoder_layers}D_eff)")
     if m.ffn_type != "swiglu":
         parts.append(f"ffn={m.ffn_type}")
     if not cfg.data.extra_datasets and cfg.data.dataset_name == "Helsinki-NLP/opus-100":
@@ -1294,6 +1296,12 @@ def _extract_run_feature_tags(
             f"Looped Enc {m.encoder_loops}× ({m.effective_encoder_layers}E_eff)",
             "violet",
             f"Recursive inner-encoder core looped {m.encoder_loops}× with untied per-pass norms ({m.effective_encoder_layers} effective encoder layers, +0% decode cost)",
+        )
+    if m.decoder_loops > 1:
+        _add(
+            f"Looped Dec {m.decoder_loops}× ({m.effective_decoder_layers}D_eff)",
+            "violet",
+            f"Recursive inner-decoder core looped {m.decoder_loops}× with untied per-pass norms & per-pass KV caches ({m.effective_decoder_layers} effective decoder layers, +0% 2D params)",
         )
     if m.ffn_type != "swiglu":
         _add(f"FFN: {m.ffn_type}", "violet", f"Non-default FFN activation ({m.ffn_type})")

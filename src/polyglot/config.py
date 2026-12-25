@@ -53,6 +53,7 @@ class ModelConfig:
     n_encoder_layers: int = 6
     n_decoder_layers: int = 6
     encoder_loops: int = 1  # Recursive passes over inner encoder core [E_1..E_{L-2}] (`1` = standard unlooped)
+    decoder_loops: int = 1  # Recursive passes over inner decoder core [D_1..D_{L-2}] (`1` = standard unlooped)
     d_ff: int = 1_792
     ffn_type: FFNType = "swiglu"
     norm_type: NormType = "rmsnorm"
@@ -87,6 +88,8 @@ class ModelConfig:
             raise ValueError(f"Unsupported pos_encoding: {self.pos_encoding!r}")
         if isinstance(self.encoder_loops, bool) or not isinstance(self.encoder_loops, int) or self.encoder_loops < 1:
             raise ValueError(f"encoder_loops must be an int >= 1, got {self.encoder_loops!r}")
+        if isinstance(self.decoder_loops, bool) or not isinstance(self.decoder_loops, int) or self.decoder_loops < 1:
+            raise ValueError(f"decoder_loops must be an int >= 1, got {self.decoder_loops!r}")
 
     @property
     def effective_encoder_layers(self) -> int:
@@ -94,6 +97,13 @@ class ModelConfig:
             return self.n_encoder_layers
         inner = self.n_encoder_layers - 2 if self.n_encoder_layers >= 3 else self.n_encoder_layers
         return self.n_encoder_layers + (self.encoder_loops - 1) * inner
+
+    @property
+    def effective_decoder_layers(self) -> int:
+        if self.decoder_loops <= 1 or self.n_decoder_layers <= 0:
+            return self.n_decoder_layers
+        inner = self.n_decoder_layers - 2 if self.n_decoder_layers >= 3 else self.n_decoder_layers
+        return self.n_decoder_layers + (self.decoder_loops - 1) * inner
 
     @property
     def head_dim(self) -> int:

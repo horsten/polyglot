@@ -112,6 +112,27 @@ class Seq2SeqTransformer(nn.Module):
         self.decoder_layers = nn.ModuleList(
             [DecoderLayer(cfg) for _ in range(cfg.n_decoder_layers)]
         )
+        # Optional untied per-loop RMSNorm/LayerNorm gains for recursive passes k = 1 .. decoder_loops - 1
+        self.decoder_loop_norms: nn.ModuleList | None = None
+        if cfg.decoder_loops > 1 and cfg.n_decoder_layers > 0:
+            dec_inner = cfg.n_decoder_layers - 2 if cfg.n_decoder_layers >= 3 else cfg.n_decoder_layers
+            self.decoder_loop_norms = nn.ModuleList(
+                [
+                    nn.ModuleList(
+                        [
+                            nn.ModuleList(
+                                [
+                                    build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps),
+                                    build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps),
+                                    build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps),
+                                ]
+                            )
+                            for _ in range(dec_inner)
+                        ]
+                    )
+                    for _ in range(cfg.decoder_loops - 1)
+                ]
+            )
         self.decoder_norm = build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps)
 
         # Vocabulary readout head
@@ -131,7 +152,9 @@ class Seq2SeqTransformer(nn.Module):
         keeps the residual stream variance bounded through deep stacks.
         """
         base_std = self.cfg.d_model ** -0.5
-        total_sublayers = 2 * self.cfg.effective_encoder_layers + 3 * self.cfg.n_decoder_layers
+        total_sublayers = (
+            2 * self.cfg.effective_encoder_layers + 3 * self.cfg.effective_decoder_layers
+        )
         resid_std = base_std / math.sqrt(max(1, 2 * total_sublayers))
 
         for module in self.modules():
@@ -230,12 +253,32 @@ class Seq2SeqTransformer(nn.Module):
             x = self.decoder_pos(x, offset=offset)
         x = self.embed_dropout(x)
 
-        next_cache = DecoderCache.empty(len(self.decoder_layers)) if use_cache else None
+        n_eff_dec = self.cfg.effective_decoder_layers
+        next_cache = DecoderCache.empty(n_eff_dec) if use_cache else None
 
-        for idx, layer in enumerate(self.decoder_layers):
-            self_kv = cache.self_caches[idx] if cache is not None else None
-            cross_kv = cache.cross_caches[idx] if cache is not None else None
-            x, new_self_kv, new_cross_kv = layer(
+        if self.cfg.decoder_loops <= 1 or len(self.decoder_layers) == 0:
+            for idx, layer in enumerate(self.decoder_layers):
+                self_kv = cache.self_caches[idx] if cache is not None else None
+                cross_kv = cache.cross_caches[idx] if cache is not None else None
+                x, new_self_kv, new_cross_kv = layer(
+                    x,
+                    encoder_out=encoder_out,
+                    src_mask=src_mask,
+                    rope=self.rope,
+                    self_kv_cache=self_kv,
+                    cross_kv_cache=cross_kv,
+                    use_cache=use_cache,
+                )
+                if next_cache is not None:
+                    next_cache.self_caches[idx] = new_self_kv
+                    next_cache.cross_caches[idx] = new_cross_kv
+        elif len(self.decoder_layers) >= 3:
+            # 1 + (inner * K) + 1 recursive causal decoder (`D_0 -> [D_1..D_{L-2}] * K -> D_{L-1}`)
+            # Each effective step `eff_idx` maintains its own distinct KV cache slot for exact autoregressive equivalence.
+            eff_idx = 0
+            self_kv = cache.self_caches[eff_idx] if cache is not None else None
+            cross_kv = cache.cross_caches[eff_idx] if cache is not None else None
+            x, new_self_kv, new_cross_kv = self.decoder_layers[0](
                 x,
                 encoder_out=encoder_out,
                 src_mask=src_mask,
@@ -245,8 +288,93 @@ class Seq2SeqTransformer(nn.Module):
                 use_cache=use_cache,
             )
             if next_cache is not None:
-                next_cache.self_caches[idx] = new_self_kv
-                next_cache.cross_caches[idx] = new_cross_kv
+                next_cache.self_caches[eff_idx] = new_self_kv
+                next_cache.cross_caches[eff_idx] = new_cross_kv
+            eff_idx += 1
+
+            n_inner = len(self.decoder_layers) - 2
+            for pass_idx in range(self.cfg.decoder_loops):
+                for inner_idx in range(n_inner):
+                    layer = self.decoder_layers[inner_idx + 1]
+                    self_kv = cache.self_caches[eff_idx] if cache is not None else None
+                    cross_kv = cache.cross_caches[eff_idx] if cache is not None else None
+                    if pass_idx == 0 or self.decoder_loop_norms is None:
+                        x, new_self_kv, new_cross_kv = layer(
+                            x,
+                            encoder_out=encoder_out,
+                            src_mask=src_mask,
+                            rope=self.rope,
+                            self_kv_cache=self_kv,
+                            cross_kv_cache=cross_kv,
+                            use_cache=use_cache,
+                        )
+                    else:
+                        triple = self.decoder_loop_norms[pass_idx - 1][inner_idx]
+                        x, new_self_kv, new_cross_kv = layer(
+                            x,
+                            encoder_out=encoder_out,
+                            src_mask=src_mask,
+                            rope=self.rope,
+                            self_kv_cache=self_kv,
+                            cross_kv_cache=cross_kv,
+                            use_cache=use_cache,
+                            self_attn_norm_override=triple[0],
+                            cross_attn_norm_override=triple[1],
+                            ffn_norm_override=triple[2],
+                        )
+                    if next_cache is not None:
+                        next_cache.self_caches[eff_idx] = new_self_kv
+                        next_cache.cross_caches[eff_idx] = new_cross_kv
+                    eff_idx += 1
+
+            self_kv = cache.self_caches[eff_idx] if cache is not None else None
+            cross_kv = cache.cross_caches[eff_idx] if cache is not None else None
+            x, new_self_kv, new_cross_kv = self.decoder_layers[-1](
+                x,
+                encoder_out=encoder_out,
+                src_mask=src_mask,
+                rope=self.rope,
+                self_kv_cache=self_kv,
+                cross_kv_cache=cross_kv,
+                use_cache=use_cache,
+            )
+            if next_cache is not None:
+                next_cache.self_caches[eff_idx] = new_self_kv
+                next_cache.cross_caches[eff_idx] = new_cross_kv
+        else:
+            eff_idx = 0
+            for pass_idx in range(self.cfg.decoder_loops):
+                for inner_idx, layer in enumerate(self.decoder_layers):
+                    self_kv = cache.self_caches[eff_idx] if cache is not None else None
+                    cross_kv = cache.cross_caches[eff_idx] if cache is not None else None
+                    if pass_idx == 0 or self.decoder_loop_norms is None:
+                        x, new_self_kv, new_cross_kv = layer(
+                            x,
+                            encoder_out=encoder_out,
+                            src_mask=src_mask,
+                            rope=self.rope,
+                            self_kv_cache=self_kv,
+                            cross_kv_cache=cross_kv,
+                            use_cache=use_cache,
+                        )
+                    else:
+                        triple = self.decoder_loop_norms[pass_idx - 1][inner_idx]
+                        x, new_self_kv, new_cross_kv = layer(
+                            x,
+                            encoder_out=encoder_out,
+                            src_mask=src_mask,
+                            rope=self.rope,
+                            self_kv_cache=self_kv,
+                            cross_kv_cache=cross_kv,
+                            use_cache=use_cache,
+                            self_attn_norm_override=triple[0],
+                            cross_attn_norm_override=triple[1],
+                            ffn_norm_override=triple[2],
+                        )
+                    if next_cache is not None:
+                        next_cache.self_caches[eff_idx] = new_self_kv
+                        next_cache.cross_caches[eff_idx] = new_cross_kv
+                    eff_idx += 1
 
         if next_cache is not None:
             next_cache.seq_len = offset + tgt_ids.size(1)
