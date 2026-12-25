@@ -639,5 +639,29 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
 - **Explicit Falsification Criterion**: *Zero-regret anytime superiority of horizon-free Carnot over oracle fixed-horizon `WSD-Power + Hyperball + EMA` is falsified* if `PR-30` achieves **`60k Held-Out TEST NLL ≤ 1.369`** (`> 0.005` nats better than 2-seed Carnot `1.3743`, quantifying a non-zero oracle terminal-quench advantage over un-quenched Carnot at `60k`).
 
 
+---
+
+## Appended `PR-30` (`Review 02 P0-3 Arm 2 Oracle Fixed-Horizon WSD-Power`) Outcome & `PR-31` (`Law 10b Action-Synchronized ODE-Time EMA`) Pre-Registration (`2026-12-25 02:27 +0100`)
+
+### `[OUTCOME]` for `PR-30` (`baseline_wsd_hyperball_60m_60k` Review 02 `P0-3` Arm 2 Oracle Fixed-Horizon `wsd_power(1.5) + Hyperball + EMA` `60.31M` `0 → 60,000` on RTX 4090, Pre-Reg `98a1588`) — **Verdict: Zero-Regret Un-Quenched Bound (`TEST = 1.3684 ≤ 1.369` by `-0.0006` Nats) `FALSIFIED` — Pinning Un-Quenched Horizon-Free Carnot's Exact Anytime Regret at `+0.0054` Nats (`82.5%` of the `+0.0308`-Nat `inv_sqrt` Gap Captured & `0.00`-BLEU Exact Tie `36.88 === 36.88`, Equal to `PR-09`'s `-0.005`-Nat Terminal Quench Dividend!)**
+- **1. Complete 3-Arm `99.3%` Iso-Action (`S_Muon ≈ 145.7 ± 0.7`) `P0-3` Triangle (`seed = 42`, Identical $W_0$, Batch Order, `Homeo W=300/E=300`, `EMA 0.9985`, `ls = 0.0`)**:
+  - **Arm 1 — Horizon-Free Open-Loop `inv_sqrt(4000)` (`PR-28`, `0` horizon knowledge, `S_Muon = 146.28`)**: `VAL = 1.4190`, **`TEST = 1.3992` (`1.3919` cal)**, `TEST B4 = 36.19`, `Tiebreaker = 17.9%` (`+0.0308` nats anytime regret vs. oracle fixed-horizon quench).
+  - **Arm 0 — Horizon-Free Closed-Loop Carnot v3 (`PR-11 / PR-27`, `0` horizon knowledge, `S_Muon = 145.86`, still alive at `lr_m = 3.7e-4` ready to reach `1.3029 TEST` at `250k`!)**: `VAL = 1.3885` (`1.3908` 2-seed), **`TEST = 1.3738` (`1.3743` 2-seed, `1.3682` cal)**, **`TEST B4 = 36.81 / 36.95` (`mean = 36.88`)**, `Tiebreaker = 22.3%` (`19.2%` 2-seed).
+  - **Arm 2 — Oracle Fixed-Horizon `wsd_power(1.5)` (`PR-30`, FULL `60,000`-step oracle horizon knowledge, quenched dead to `lr = 0.0` at `60k`, `S_Muon = 144.91`, `S_AdamW = 27.77`)**: `VAL = 1.3854` (`live = 1.3853`), **`TEST = 1.3684` (`1.3631` cal, `T*_mon = 1.0558 → T*_after = 1.0006`, `SRank = 53.51`)**, **`TEST B4 = 36.68 / 37.08` (`mean = 36.88` — `0.00`-BLEU tie, `p_ar = 0.55 / 0.68`!)**, `Tiebreaker = 19.6%` (`20.3%` Reasoning).
+- **2. Physical Synthesis of the Falsification (`AGENTS.md` §6.2.3)**:
+  - Across `s = 20,000 → 45,000`, horizon-free Carnot **led** oracle `WSD-Power` (`30k: 1.4898` vs. `1.4987`; `40k: 1.4354` vs. `1.4403`). Oracle `WSD-Power` overtook Carnot *only* in the final `10,000` steps (`50k → 60k`) as `lr → 0` quenched its live thermal cloud (`live - val: +0.0123 → -0.0001`), yielding **`-0.0054` nats** — matching `PR-09` (`evergreen_carnot_v3_solidified`)'s measured `-0.0046` to `-0.0055` nat terminal cooldown dividend! Thus **horizon-free Carnot eliminates `82.5%` (`0.0254 / 0.0308` nats) of open-loop anytime regret and `100%` of the BLEU gap without knowing `max_steps`**, while the remaining `0.0054` nats is pure un-quenched finite-LR / fixed-$\tau_{\text{ema}} = 667$ residual variance (directly motivating `PR-31`!).
+
+---
+
+### `PR-31` — Law 10b & Review 02 §B.4: Single-Variable Action-Synchronized ODE-Time EMA (`probe_ode_ema_60m_carnot_v3`: `ema_action_sync_power = 0.5, ema_max_decay = 0.9994`, `60.31M`, `0 → 60,000` on RTX 4090) — **`[PRE-REG]`**
+- **Config & Dual Single-Variable Controls**: `configs/probe_ode_ema_60m_carnot_v3.yaml` (bit-identical to `PR-11` — `seed = 42`, `60.31M` `6E-6D`, `dropout = 0.10`, `Homeo W = 300, E = 300`, `carnot_monitor_pairs = 1024`, `ls = 0.0`, `ema_shadow_decay = 0.9985, pull = 0.06` — adding **ONLY** `ema_action_sync_power = 0.5, ema_max_decay = 0.9994`) vs. (A) fixed-EMA Carnot v3 (`PR-11` / `PR-27`: `TEST = 1.3743 ± 0.0005`, `Tiebreaker = 19.2%`) and (B) oracle fixed-horizon `WSD-Power` (`PR-30`: `TEST = 1.3684`).
+- **Physical Mechanism (`Law 10b`)**: Scales $(1 - \beta_t) = (1 - 0.9985)(\eta_{\text{M},t}/\eta_{\text{M},0})^{0.5}$ capped at $\beta_{\max} = 0.9994$, keeping $\tau_{\text{ema}} = 667$ during rapid Epoch-1 descent (zero extra secular lag!) and smoothly lengthening $\tau_{\text{ema}} \to 1,667$ (`2.5×` longer averaging window) as Phase-2 `lr_muon` cools `16×`, testing whether filtering slow-mode glass hiss (`Review 02 §B.4` & `PR-23-CPU` `k = 449..512`) recovers part of `PR-30`'s `0.0054`-nat quench dividend **in-vivo without knowing `max_steps` or setting `lr = 0`**.
+- **Quantitative Predictions (`s = 60,000`)**:
+  1. **Anytime Regret Reduction**: **`60k Held-Out TEST NLL ≤ 1.3720`** (target `[1.367, 1.372]`, beating the `1.3743 ± 0.0005` fixed-EMA Carnot baseline by `≥ 2.3` millinats = `> 4×` multi-seed `TEST` SD!) and **56-Probe Deep Tiebreaker `≥ 23.0%`** (shaving `k = 449..512` glass hiss in-vivo, beating the `19.2%` 2-seed fixed-EMA mean).
+- **Explicit Falsification Criterion**:
+  - (a) *Secular-lag / Carnot-feedback coupling falsifies `p = 0.5, β_max = 0.9994`* if `60k Held-Out TEST NLL ≥ 1.3735` (within `1` mnat of fixed-EMA `PR-11` `1.3738` or worse, proving lengthened $\tau_{\text{ema}}$ adds secular lag or widens `carnot_mon_gap` enough to throttle `c` prematurely, canceling out slow-mode variance reduction!).
+
+
+
 
 
