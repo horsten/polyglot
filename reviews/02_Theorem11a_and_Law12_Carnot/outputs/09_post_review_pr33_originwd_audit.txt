@@ -1,0 +1,37 @@
+# Pre-Computed Post-Review-02 Verification Digest Part 5: PR-33 (Review 02 Action P0-3 Line 324 — Carnot Alone + Phase-1-Matched Origin WD 0.020, Homeo OFF)
+# Generated on 2026-12-25 by audit_pr33_4090.py, polyglot evaluate --compare, and scripts/tiebreak.py
+
+================================================================================================================
+1. PR-33 LAW-1 RADIUS TRAJECTORY, FULL-SPLIT VAL/TEST NLL, ZERO-VAL CALIBRATION, & SVD INVARIANCE
+================================================================================================================
+Trajectory Frobenius Norms under Constant Origin WD = 0.020 (Homeo OFF) as Carnot Cools lr_muon 16x:
+  step = 20,000 (End of Phase 1) : ||W||_F = 300.75 (0.25% match to Homeo W=300!) | ||E||_F = 329.82 | VAL = 1.5787 (vs n=3 Homeo 1.5792 +- 0.0019!)
+  step = 40,000 (Mid Phase 2)    : ||W||_F = 239.48 (-20.4% Law-1 shrinkage!)      | ||E||_F = 367.50 | VAL = 1.4351 (vs n=3 Homeo 1.4369 +- 0.0013!)
+  step = 60,000 (Terminal)       : ||W||_F = 209.73 (-30.3% Law-1 shrinkage!)      | ||E||_F = 340.24 | VAL = 1.3843
+
+PR-33 (Carnot Alone + Origin WD 0.020 @ s=60,000) | S_Muon=132.70 | S_AdamW=50.83 | Theta_M = S_M/||W|| = 0.6327 rad (vs 0.4799 rad in PR-11!)
+  MON : NLL(1)=1.2660 | T*_mon=1.0589
+  VAL : NLL(1)=1.3843 | T*_VAL=1.0614 | NLL(T*)=1.3780 | dNLL=0.0063
+  TEST: NLL(1)=1.3696 | T*_TST=1.0602 | NLL(T*)=1.3635 | dNLL=0.0061 | T*_mon=1.0589 -> TEST(cal)=1.3635 (100.0% cap, T*_after=1.0013)
+  SVD : ||W||=209.73 | ||E||=340.24 | gamma_dec=1.1526 | SRank=52.76 | GD_spikes=47.90 | E[257+]=13.04% | E[385..480]=3.05% | E[481+]=0.53%
+
+TWO MAJOR PHYSICAL IMPLICATIONS FOR REVIEW 02 (P0-3) & LAW 12d:
+  1. 100% Attribution of 60k Bulk-NLL Superiority to Closed-Loop Carnot (Not Homeostatic Sphere-Cap):
+     Without Homeostatic Sphere-Cap (`Muon-Hyperball` analogue), Closed-Loop Carnot + standard origin WD=0.020 achieved
+     TEST = 1.3696 (-0.0296 nats = -35.2x multi-seed SD better than Homeo + inv_sqrt PR-28's 1.3992, and -0.0051 nats BETTER
+     than n=3 Homeo + Carnot's 1.3747 +- 0.0008 via Law-12d alpha=0.69<1 geodesic angular acceleration Theta_M: 0.480 -> 0.633 rad!).
+     Across the entire 2.01x radius span ||W||_F in {209.7, 303.9, 422.3} (4.05x Frobenius energy!), normalized singular energy
+     E[385..480] stayed projectively invariant (3.05% vs 3.05% at drop=0.1; 4.14% vs 4.17% at drop=0.0)!
+  2. What Homeostatic Zero-WD Interior Dead Zone (Law 12a) Actually Protects — Rare Subword Memory (4.5x Collapse Under Origin WD!):
+     While COMMON/ATTESTED Reasoning tied exactly (23.0% vs 23.0% n=3 Homeo mean), RARE/ABSENT Subword/Morphology probes collapsed
+     4.5x under origin WD = 0.020 (5.3% [1.0/19] vs 23.7% in PR-11 / 19.3% n=3 Homeo mean; e.g. 'sønderjysk mester' -> 'Sylvester!')
+     because unconditional origin decay (1 - eta*lambda)^Delta_s erases infrequently-updated subword embeddings between sparse batches!
+
+================================================================================================================
+2. HELD-OUT TEST (1,951 PAIRS, BEAMS=4) & 56-PROBE TIEBREAKER (PR-33 vs PR-11 @ 60k)
+================================================================================================================
+  TEST Beam-4 da->en SacreBLEU : 36.74 vs 36.81 | Delta = -0.07 | 95% CI = [-0.52, +0.34] | p_bs = 0.2667 | p_ar = 0.7464
+  TEST Beam-4 da->en chrF2++   : 56.63 vs 56.76 | Delta = -0.13 | 95% CI = [-0.46, +0.18] | p_bs = 0.1449 | p_ar = 0.3946
+  TEST Beam-4 en->da SacreBLEU : 36.56 vs 36.95 | Delta = -0.39 | 95% CI = [-1.04, +0.33] | p_bs = 0.1279 | p_ar = 0.3252
+  TEST Beam-4 en->da chrF2++   : 57.64 vs 57.59 | Delta = +0.05 | 95% CI = [-0.30, +0.40] | p_bs = 0.2947 | p_ar = 0.7864
+  56-Probe Tiebreaker (n=56)   : 17.0% vs 22.3% | Reasoning (n=37): 23.0% vs 21.6% (McNemar p=1.00) | Subword/Rare (n=19): 5.3% vs 23.7% (-18.4 pp!)
