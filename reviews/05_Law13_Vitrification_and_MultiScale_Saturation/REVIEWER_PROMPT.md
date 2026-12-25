@@ -34,9 +34,9 @@ If running live on `hal9001` (`/home/th/src/polyglot`), obey these rules **witho
 
 ## 3. Fast Reading Manifest (`< 100`-Line Anchors Verified at `HEAD = 45cbdcd`)
 
-1. **Package Dossier & Pre-Computed CPU Verification Digest**:
-   - [`FINDINGS_AND_METHODOLOGY.md`](FINDINGS_AND_METHODOLOGY.md) (equations, Law 13 / 13b bracket, 368-pt `VARPRO` solution, `PR-16` `ReLU²`, prior art, & **6 Adversarial Challenges**)
-   - [`outputs/01_audit_law13_vitrification_and_3scale_cpu.txt`](outputs/01_audit_law13_vitrification_and_3scale_cpu.txt) (`129`-line ground-truth CPU verification output)
+1. **Package Dossier & Pre-Computed Verification Digests (`PR-11` through `PR-42`)**:
+   - [`FINDINGS_AND_METHODOLOGY.md`](FINDINGS_AND_METHODOLOGY.md) (equations, Law 13 / 13b bracket, 368-pt Baseline & 403-pt Unified `VARPRO` solutions, `PR-16`/`PR-18` `ReLU²`, **6 Adversarial Challenges**, & **§7 Completed Wave-2 Addendum `PR-17..PR-42`**)
+   - [`outputs/01_audit_law13_vitrification_and_3scale_cpu.txt`](outputs/01_audit_law13_vitrification_and_3scale_cpu.txt) (`129`-line ground-truth CPU verification output) and Wave-2 pre-computed digests [`outputs/05_pr22_zero_val_cal_and_pr23_svd_stratification_cpu.txt`](outputs/05_pr22_zero_val_cal_and_pr23_svd_stratification_cpu.txt) through [`outputs/12_pr42_26m_solidified_95k_trio_completion_audit.txt`](outputs/12_pr42_26m_solidified_95k_trio_completion_audit.txt) (plus cross-linked `../02_Theorem11a_and_Law12_Carnot/outputs/05..10_*.txt`)
 2. **Monograph, Architecture Scaling, Tiebreaker Docs & Pre-Registration Ledger**:
    - [`docs/OPTIMIZER_LAWS_AND_DYNAMICS.md#L710-L767`](../../docs/OPTIMIZER_LAWS_AND_DYNAMICS.md#L710-L767) (§6.5.6–6.6: `PR-07..14` synthesis, Law 13 derivation, `PR-15` & Law 13b)
    - [`ARCHITECTURE.md#L152-L197`](../../ARCHITECTURE.md#L152-L197) (§7.1–7.4: Dual-Asymptote Law, 3-Scale `SwiGLU` bracket, Effort Divergence, `PR-16`/`PR-18` `ReLU²`)
@@ -76,6 +76,11 @@ Attack the mathematical formulations, regression diagnostics, statistical power,
 4. **`SwiGLU → ReLU²` Direct Collapse (`PR-16`, `Tier-2`) & Prior-Art Positioning (`Challenge 6B`)**:
    - Audit `PR-16` (`49.30M` total / `40.91M` circuit, `96` Muon 2D matrices—noting the minor `84`-matrix comment typo in `arch_relu_sq_49m_carnot_v3.yaml#L8` & `RESEARCH_LOG.md#L294`): verify degree-2 homogeneity stability (`||W||/250.7 = 1.0137`), `+16.8%–18.0%` throughput speedup, and the dual iso-parameter comparison (`+0.0059` nats vs. `PR-11`-anchored `1.4229`, `-0.0004` nats at $T^*$; `+0.0021` nats vs. un-anchored `1.4267` surface).
    - Critique our prior-art boundaries against `Baity-Jesi et al. (2018)`, `Chang et al. (2024)`, `Tissue et al. (2024)`, `Polyak & Juditsky (1992)`, `Hoffmann et al. (2022)`, `Besiroglu et al. (2024)`, `Muennighoff et al. (2023)`, `Gadre et al. (2024)`, `Shazeer (2020)`, and `So et al. (2021)`, flagging any missing citations or camera-ready caveats.
+
+5. **Wave-2 Resolution Audit (`PR-19`–`PR-42` in `FINDINGS_AND_METHODOLOGY.md` §7 & `outputs/05..12_*.txt`)**:
+   - **Law 13c (`outputs/05_*`) & Law 8c (`outputs/09..12_*`)**: Critically evaluate whether causal SVD truncation (`k = 385..480` holding `100%` of `Neo_350k`'s `+30.4 pp` Tiebreaker edge, reconciling *LASER* `sharma2024truth` with *LLM-KICK* `jaiswal2024compressing`) and zero-dropout spectral de-blurring (`+22.6%–31.7%` `SRank` across `d ∈ {384, 512, 640}` + 5-regime inverse `GD_spikes` law `53.5 → 21.3` with zero `6.54`-epoch overfitting under `Homeo`) withstand adversarial scrutiny.
+   - **Law 12d (`outputs/06_*`) & Law 14 / 14b (`outputs/08_*`)**: Verify projective singular-tail invariance (`< 0.04 pp` across `||W||_F ∈ [210, 422]`) alongside `K = 1, 2, 3` geometric Picard NLL contraction ($\rho = 0.255$), spontaneous Pass-3 `RMSNorm` damping (`0.871 → 1.015 → 0.960`), and `K* = 2` modal-BLEU/Tiebreaker Pareto optimality.
+   - **Unified Synthesis `n = 3` Paired Super-Additivity ($t_2 = -46.33, p = 0.00047^*$), `+36.1%` $\alpha$ Steepening (`0.3245 → 0.4415`), & Solidified 3-Scale Trio (`outputs/07, 10, 11, 12_*`)**: Test how sensitive the `403`-point Unified `VARPRO` exponent shift ($\alpha: 0.3245 \to 0.4415$, `RMSE = 2.66` mnats) is to 3-bracket $(\mathcal{L}_\infty, \alpha)$ collinearity (e.g., evaluate fixed-$\mathcal{L}_\infty$ constrained fits!), and verify `PR-42` (`25.8M` `VAL = 1.4446 < 1.4504`), `PR-34` (`60.3M` defeating `118.7M` `PR-14` by `-35.7σ` & `+1.04` BLEU), and `PR-39` (`118.7M` `TEST(cal) = 1.1996`, `B4 = 39.42`).
 
 ---
 
