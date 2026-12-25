@@ -106,8 +106,9 @@ All augmented dataset configs (`configs/augmented_60m.yaml`) MUST keep `Helsinki
 
 ---
 
-## 5. Living Research Monograph, Append-Only Ledger & Architecture Docs
+## 5. Living Research Monograph, Executive Summary, Append-Only Ledger & Architecture Docs
 
+- **`docs/EXECUTIVE_SUMMARY.md`**: High-level executive summary of `polyglot`'s headline quantitative leaderboard, core theoretical & architectural laws, canonical production flagship recipes across all scale brackets, and verbatim side-by-side qualitative translation breakthroughs. Keep this document updated whenever significant new milestones, laws, or flagship records are achieved.
 - **`docs/OPTIMIZER_LAWS_AND_DYNAMICS.md`**: Canonical theoretical monograph containing all empirical findings, derived dynamical laws ($R^* \propto \sqrt{\eta/\lambda}$, $\Delta\theta^* = \sqrt{2\eta\lambda}$, power-law Decay-to-Zero angular cooling, Muon:AdamW interface impedance matching / output inverse-temperature $\beta_{\text{out}} \propto \|e_v\|_2 \cdot \bar{\gamma}_{\text{dec}}$, Neocortex EMA Moving-Belay dynamics, and Law 12 Homeostatic Sphere-Cap WD + Closed-Loop Carnot Thermal-Gap Control), internal SVD/Frobenius audits, and sub-surface qualitative logit analyses. Update this document whenever new controlled ablations or theoretical refinements are completed.
 - **`docs/RESEARCH_LOG.md`**: Strictly **append-only** ledger of immutable pre-registered experimental predictions, falsification criteria, Git commit hashes, and observed outcomes.
 - **`ARCHITECTURE.md`**: Architectural scaling analysis, parameter budget audits, activation/depth trade-offs, and encoder-decoder vs. decoder-only deliberations.
