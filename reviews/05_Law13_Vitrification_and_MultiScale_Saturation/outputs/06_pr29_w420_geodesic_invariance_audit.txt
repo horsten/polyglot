@@ -1,0 +1,55 @@
+# Pre-Computed Post-Review-05 Verification Digest: PR-29 (Single-Variable Sphere-Cap Expansion W_cap: 300 -> 420 on Unified 60.31M Flagship, 0 -> 250,000)
+# Establishes Law 12d: Projective Sphere-Radius Gauge-Invariance of Singular Superposition & 1.40x Riemannian Geodesic Time-Dilation
+# Generated on 2026-12-25 by audit_pr29_5090.py, polyglot evaluate --compare, and scripts/tiebreak.py
+
+================================================================================================================
+1. PR-29 (W_cap = 420) vs. PR-25 (W_cap = 300) FULL-SPLIT VAL, TEST, ZERO-VAL CALIBRATION, & SVD INVARIANCE
+================================================================================================================
+PR-25 CHAMPION CONTROL (W_cap=300 @ s=250k) | step=250000 | S_Muon=173.92 | S_AdamW=28.78 | Theta_M=S_M/||W||=0.5733
+  VAL : NLL(1)=1.2665 | T*_VAL=1.0251 | NLL(T*)=1.2655 | dNLL=0.0010 | val-mon=0.1141
+  TEST: NLL(1)=1.2551 | T*_TST=1.0238 | NLL(T*)=1.2542 | dNLL=0.0009 | T*_mon=1.0236 -> TEST(cal)=1.2542 (100.0% cap, T*_after=1.0002)
+  SVD : ||W||=303.37 | ||E||=298.91 | gamma_dec=1.5985 | SRank=67.48 | GD_spikes=21.76 | E[257+]=16.54% | E[385..480]=4.14% | E[481+]=0.75%
+  LOOP: Pass-1 inner RMSNorm mean = 0.9365 -> Pass-2 untied RMSNorm mean = 1.0530 (+12.4%)
+
+PR-29 BEST (W_cap=420 @ s=230k) | step=230000 | S_Muon=180.21 | S_AdamW=32.60 | Theta_M=S_M/||W||=0.4267
+  MON : NLL(1)=1.1600 | T*_mon=1.0166 | val-mon=0.1164 (ZERO multi-epoch Rademacher overfitting!)
+  VAL : NLL(1)=1.2765 | T*_VAL=1.0190 | NLL(T*)=1.2759 | dNLL=0.0006
+  TEST: NLL(1)=1.2710 | T*_TST=1.0202 | NLL(T*)=1.2704 | dNLL=0.0007 | T*_mon=1.0166 -> TEST(cal)=1.2704 (96.8% cap, T*_after=1.0035)
+  SVD : ||W||=422.33 | ||E||=299.93 | gamma_dec=1.6459 | SRank=67.98 | GD_spikes=21.41 | E[257+]=16.58% | E[385..480]=4.17% | E[481+]=0.76%
+  LOOP: Pass-1 inner RMSNorm mean = 0.8247 -> Pass-2 untied RMSNorm mean = 0.9067 (+9.9%)
+
+PR-29 FINAL (W_cap=420 @ s=250k) | step=250000 | S_Muon=188.22 | S_AdamW=33.11 | Theta_M=S_M/||W||=0.4456
+  MON : NLL(1)=1.1621 | T*_mon=1.0219 | val-mon=0.1158
+  VAL : NLL(1)=1.2778 | T*_VAL=1.0241 | NLL(T*)=1.2769 | dNLL=0.0009
+  TEST: NLL(1)=1.2734 | T*_TST=1.0258 | NLL(T*)=1.2723 | dNLL=0.0011 | T*_mon=1.0219 -> TEST(cal)=1.2723 (97.8% cap, T*_after=1.0039)
+  SVD : ||W||=422.38 | ||E||=299.59 | gamma_dec=1.6742 | SRank=68.31 | GD_spikes=20.72 | E[257+]=16.66% | E[385..480]=4.19% | E[481+]=0.76%
+  LOOP: Pass-1 inner RMSNorm mean = 0.8252 -> Pass-2 untied RMSNorm mean = 0.9100 (+10.3%)
+
+KEY INVARIANCE RESULT (Resolving Review 05 Challenge 3b):
+  Expanding ||W||_F by +39.2% (303.37 -> 422.33, 1.94x Frobenius energy W^2) changed normalized spectral superposition by < 0.04 pp:
+    SRank: 67.48 vs 67.98 | GD_spikes: 21.76 vs 21.41 | E[257+]: 16.54% vs 16.58% | E[385..480]: 4.14% vs 4.17% | E[481+]: 0.75% vs 0.76%!
+
+================================================================================================================
+2. LAW 12d RIEMANNIAN GEODESIC TIME-DILATION VERIFICATION: PR-29(s) vs. PR-25(s / 1.40)
+================================================================================================================
+  s29 = 140,000 (1.2969) vs same-step PR25@140k (1.2870, +0.0099) | vs 1.40x iso-angle PR25@100k (1.2996, -0.0027)
+  s29 = 154,000 (1.2917) vs same-step PR25@154k (1.2820, +0.0097) | vs 1.40x iso-angle PR25@110k (1.2952, -0.0035)
+  s29 = 168,000 (1.2902) vs same-step PR25@168k (1.2807, +0.0095) | vs 1.40x iso-angle PR25@120k (1.2940, -0.0038)
+  s29 = 182,000 (1.2860) vs same-step PR25@182k (1.2768, +0.0092) | vs 1.40x iso-angle PR25@130k (1.2899, -0.0039)
+  s29 = 196,000 (1.2874) vs same-step PR25@196k (1.2759, +0.0115) | vs 1.40x iso-angle PR25@140k (1.2870, +0.0004)
+  s29 = 210,000 (1.2829) vs same-step PR25@210k (1.2718, +0.0111) | vs 1.40x iso-angle PR25@150k (1.2811, +0.0018)
+  s29 = 224,000 (1.2789) vs same-step PR25@224k (1.2687, +0.0102) | vs 1.40x iso-angle PR25@160k (1.2841, -0.0052)
+  s29 = 238,000 (1.2792) vs same-step PR25@238k (1.2710, +0.0082) | vs 1.40x iso-angle PR25@170k (1.2787, +0.0005)
+  Mean same-step gap (70k..250k) : +0.0101 +- 0.0009 nats
+  Mean 1.40x iso-angle gap (140k..250k): -0.0018 +- 0.0026 nats (indistinguishable from zero!)
+
+================================================================================================================
+3. HELD-OUT TEST (1,951 PAIRS, BEAMS=4) KOEHN PAIRED BOOTSTRAP & 56-PROBE McNEMAR SIGNIFICANCE (PR-29 vs PR-25)
+================================================================================================================
+  TEST Beam-4 da->en SacreBLEU : 38.05 vs 38.66 | Delta = -0.61 | 95% CI = [-1.12, -0.02] | p_bs = 0.0160* | p_ar = 0.0240*
+  TEST Beam-4 da->en chrF2++   : 57.86 vs 58.19 | Delta = -0.33 | 95% CI = [-0.72, +0.10] | p_bs = 0.0519  | p_ar = 0.1029
+  TEST Beam-4 en->da SacreBLEU : 38.63 vs 38.94 | Delta = -0.31 | 95% CI = [-0.87, +0.27] | p_bs = 0.1089  | p_ar = 0.2868
+  TEST Beam-4 en->da chrF2++   : 58.69 vs 58.84 | Delta = -0.15 | 95% CI = [-0.55, +0.26] | p_bs = 0.1718  | p_ar = 0.4981
+  TEST Beam-4 Mean BLEU        : 38.34 (#2 all-time in polyglot across all scales, beating 118.65M PR-14's 38.18!)
+  56-Probe Tiebreaker (@230k)  : 39.3% vs 46.4% | Delta = -7.1% | 95% CI = [-20.5%, +6.2%] | Binary +6 / -8 | McNemar p = 0.7905
+  56-Probe Tiebreaker (@250k)  : 42.0% vs 46.4% | Delta = -4.5% | 95% CI = [-17.0%, +8.0%] | Binary +5 / -6 | McNemar p = 1.0000
