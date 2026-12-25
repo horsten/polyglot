@@ -1,0 +1,86 @@
+====================================================================================================================
+PRE-COMPUTED AUDIT 09 — PR-35 (118.65M CROSS-SCALE UNIFIED FLAGSHIP @ 120k) & PR-38 (SEED=43 60.31M UNIFIED @ 60k)
+====================================================================================================================
+Generated: 2026-12-25 16:13 CET | Pre-Registration Commits: PR-35 = 257af68, PR-38 = c5e7d7e
+
+====================================================================================================================
+PART A — PR-35: CROSS-SCALE 118.65M (2.084x CIRCUIT) UNIFIED SYNTHESIS FLAGSHIP (0 -> 120,000 ON RTX 5090)
+====================================================================================================================
+2x2 Cross-Scale Transfer Matrix (Baseline Unlooped drop=0.1 Carnot v3 vs. Unified Looped K*=2 drop=0 Carnot v4.2):
+  - 60.31M  Baseline (PR-11 @ 249k): VAL = 1.3154 | TEST = 1.3007 (1.2950 cal) | TEST B4 = 37.84 | Tiebreak = 38.4%
+  - 60.31M  Unified  (PR-25 @ 250k): VAL = 1.2665 | TEST = 1.2551 (1.2542 cal) | TEST B4 = 38.80 | Tiebreak = 46.4%
+  - 60.31M  Solidif. (PR-34 @ 269k): VAL = 1.2537 | TEST = 1.2409 (1.2403 cal) | TEST B4 = 39.22 | Tiebreak = 51.8%
+  - 118.65M Baseline (PR-14 @  80k): VAL = 1.2833 | TEST = 1.2707 (1.2651 cal) | TEST B4 = 38.18 | Tiebreak = 36.6%
+  - 118.65M Unified  (PR-35 @ 115k): VAL = 1.2189 | TEST = 1.2085 (1.2080 cal) | TEST B4 = 39.21 | Tiebreak = 49.1% (11 traps!)
+    (PR-35 @ 80k = 1.2394 [-0.0439 nats below PR-14 @ 80k!]; PR-35 @ 120k = 1.2248 / TEST = 1.2127 [1.2113 cal])
+
+1. FULL ACTION, CALIBRATION (LAW 8b/8c), & 640-DIM SPECTRAL GEOMETRY AUDIT (audit_pr35_119m_5090.py)
+--------------------------------------------------------------------------------------------------------------------
+PR-14 (118.65M Unlooped drop=0.1 Carnot v3 @ 80k) | step=80000 | d=640 | S_Muon=133.07 | S_AdamW=55.73 | Theta_M=0.3407
+  MON : NLL(1)=1.1636 | T*_mon=1.0548 | val-mon=0.1197
+  VAL : NLL(1)=1.2833 | T*_VAL=1.0590 | NLL(T*)=1.2778
+  TEST: NLL(1)=1.2707 | T*_TST=1.0594 | NLL(T*)=1.2651 | T*_mon=1.0548 -> TEST(cal)=1.2651 (99.4% cap, T*_after=1.0043)
+  SVD : ||W||=390.63 | ||E||=313.29 | gamma_dec=1.2807 | SRank=60.65/640 (9.48%) | GD_spikes=67.03 | E[50%+]=12.73% | E[75..93.8%]=3.04% | E[93.8%+]=0.55%
+  LOOP GAINS: Pass1=0.9265 | DECKS (en->da): Jeg har tre kort.
+
+PR-35 best.pt (118.65M Unified Looped 14E-8D drop=0 Carnot v4.2 @ 115k) | step=115000 | d=640 | S_Muon=119.91 | S_AdamW=25.34 | Theta_M=0.3065
+  MON : NLL(1)=1.1031 | T*_mon=1.0155 | val-mon=0.1158
+  VAL : NLL(1)=1.2189 | T*_VAL=1.0193 | NLL(T*)=1.2183
+  TEST: NLL(1)=1.2085 | T*_TST=1.0187 | NLL(T*)=1.2079 | T*_mon=1.0155 -> TEST(cal)=1.2080 (97.2% cap, T*_after=1.0031)
+  SVD : ||W||=391.26 | ||E||=305.68 | gamma_dec=1.2726 | SRank=74.24/640 (11.60%) | GD_spikes=42.43 | E[50%+]=15.12% | E[75..93.8%]=3.76% | E[93.8%+]=0.70%
+  LOOP GAINS: Pass1=0.9170 -> Pass2=1.0310 (+0.1140) | DECKS (en->da): Jeg har tre sæt kort.
+
+PR-35 latest.pt (118.65M Unified Looped 14E-8D drop=0 Carnot v4.2 @ 120k) | step=120000 | d=640 | S_Muon=121.92 | S_AdamW=25.46 | Theta_M=0.3114
+  MON : NLL(1)=1.1064 | T*_mon=1.0272 | val-mon=0.1184
+  VAL : NLL(1)=1.2248 | T*_VAL=1.0318 | NLL(T*)=1.2232
+  TEST: NLL(1)=1.2127 | T*_TST=1.0305 | NLL(T*)=1.2112 | T*_mon=1.0272 -> TEST(cal)=1.2113 (98.8% cap, T*_after=1.0032)
+  SVD : ||W||=391.49 | ||E||=305.46 | gamma_dec=1.2823 | SRank=74.53/640 (11.65%) | GD_spikes=41.78 | E[50%+]=15.17% | E[75..93.8%]=3.78% | E[93.8%+]=0.70%
+  LOOP GAINS: Pass1=0.9174 -> Pass2=1.0328 (+0.1154) | DECKS (en->da): Jeg har tre sæt kort.
+
+2. HELD-OUT TEST BEAM-4 PAIRED SIGNIFICANCE (n = 1,951 Pairs, 1,000 Bootstrap / 10,000 Approx. Randomization)
+--------------------------------------------------------------------------------------------------------------------
+  (i) B = PR-35 (118.65M Unified @ 115k) vs. A = PR-14 (118.65M Baseline @ 80k):
+      - da->en SacreBLEU: 39.23 vs. 38.18 | Delta = +1.05 [+0.46, +1.60] | p_bs = 0.0010* | p_ar = 0.0007*
+      - da->en chrF2++  : 58.57 vs. 57.64 | Delta = +0.93 [+0.48, +1.34] | p_bs = 0.0010* | p_ar = 0.0002*
+      - en->da SacreBLEU: 39.19 vs. 38.18 | Delta = +1.01 [+0.40, +1.68] | p_bs = 0.0020* | p_ar = 0.0015*
+      - en->da chrF2++  : 59.27 vs. 58.60 | Delta = +0.67 [+0.25, +1.08] | p_bs = 0.0010* | p_ar = 0.0022* (ALL-TIME #1 chrF2++!)
+  (ii) B = PR-35 (118.65M Un-Solidified @ 115k) vs. A = PR-34 (60.31M Solidified @ 269k):
+      - da->en SacreBLEU: 39.23 vs. 39.20 (+0.03, p_ar = 0.9194) | da->en chrF2++: 58.57 vs. 58.54 (+0.03)
+      - en->da SacreBLEU: 39.19 vs. 39.24 (-0.05, p_ar = 0.8701) | en->da chrF2++: 59.27 vs. 59.12 (+0.15)
+  (iii) 56-Probe Deep Tiebreaker:
+      - PR-35 @ 115k = 49.1% (27.5/56: 23 pass, 9 partial, ALL-TIME LOW 11 traps!; 55.4% COMMON/ATTESTED Reasoning
+        [tying Solidified PR-34's 55.4% bit-for-bit!], 36.8% Subword/Rare; +12.5 pp over PR-14's 36.6%, +15/-6 graded p=0.0784).
+      - Notably solved triple polysemy ("fine / a fine / no charge left -> okay / en bøde / ikke havde nogen opladning tilbage"),
+        Danish legal register ("I henhold til § 14 i lejekontrakten er det strengt forbudt at fremleje lokalerne..."),
+        L:Ron:Harald syntax ("og så ham Sylvester -> and then that Sylvester"), and "Jeg har tre sæt kort." BEFORE solidification!
+
+3. STRICT BINARY PRE-REGISTRATION SCORING FOR PR-35 (257af68)
+--------------------------------------------------------------------------------------------------------------------
+  - 80k VAL NLL <= 1.252 & val-mon <= 0.138 : CONFIRMED (1.2394 <= 1.2520, val-mon = 0.1184 <= 0.1380)
+  - 120k/best VAL NLL <= 1.232 (val-mon<=0.145): CONFIRMED (best=1.2189 @ 115k, 120k=1.2248 <= 1.2320; val-mon=0.1158/0.1184)
+  - Held-Out TEST NLL <= 1.222              : CONFIRMED (1.2085 @ 115k / 1.2127 @ 120k; -0.0622 nats = -74.0 sigma vs PR-14!)
+  - In-vivo T*_TEST in [1.005, 1.035]       : CONFIRMED (1.0187 @ 115k, 1.0305 @ 120k)
+  - Muon Mean Stable Rank >= 74.0 (/640)    : CONFIRMED (74.24 @ 115k, 74.53 @ 120k vs. 60.65 in PR-14)
+  - Held-Out TEST B4 mean BLEU >= 39.35     : FALSIFIED while un-solidified (39.21 < 39.35 by -0.14 BLEU; cleared Falsif. <39.00)
+  - 56-Probe Deep Tiebreaker >= 54.0%       : FALSIFIED while un-solidified (49.1% < 54.0%; cleared Falsif. <48.0%, 55.4% Reas.)
+
+====================================================================================================================
+PART B — PR-38: MULTI-SEED (SEED = 43) & CROSS-GPU (RTX 4090) REPLICATION OF K*=2 UNIFIED 60.31M SYNTHESIS (@ 60k)
+====================================================================================================================
+PR-25 @ 60k (seed=42, RTX 5090) | step=60000 | S_Muon=97.45 | S_AdamW=23.92 | Theta_M=0.3201
+  VAL=1.3283 | TEST=1.3173 (1.3171 cal) | T*_TST=1.0116 | ||W||=304.39 | SRank=63.38 | GD_spikes=32.91 | E[385..480]=3.75%
+  LOOP GAINS: Pass1=0.9307 -> Pass2=1.0111 (step_up=+0.0804) | TEST B4: 38.17 / 37.80 (37.99) | Tiebreaker: 38.4% (39.2% Reas)
+
+PR-38 @ 60k (seed=43, RTX 4090) | step=60000 | S_Muon=97.78 | S_AdamW=24.07 | Theta_M=0.3213
+  VAL=1.3304 | TEST=1.3156 (1.3155 cal) | T*_TST=1.0122 | ||W||=304.36 | SRank=63.76 | GD_spikes=30.90 | E[385..480]=3.88%
+  LOOP GAINS: Pass1=0.9061 -> Pass2=0.9854 (step_up=+0.0793) | TEST B4: 38.03 / 37.72 (37.88) | Tiebreaker: 36.6% (43.2% Reas)
+
+n = 2 Cross-Seed & Cross-GPU Mean ± Sample SD (seed in {42 [5090], 43 [4090]}):
+  - VAL NLL     = 1.3293 ± 0.0015 nats (vs. 1.3921 ± 0.0032 on n=3 unlooped baseline PR-11/27/32: -0.0628 nats!)
+  - TEST NLL    = 1.3165 ± 0.0012 nats (vs. 1.3747 ± 0.0008 on n=3 unlooped baseline PR-11/27/32: -0.0582 nats = -69 sigma!)
+  - TEST(cal)   = 1.3163 ± 0.0011 nats | T*_TEST = 1.0119 ± 0.0004 | SRank = 63.57 ± 0.26 | GainStepUp = +0.0799 ± 0.0008
+  - TEST B4 BLEU= 37.93 ± 0.08 (p_ar = 0.62 / 0.78 exact tie) | Tiebreaker = 37.5% ± 1.3% (Reasoning = 41.2% ± 2.8%)
+  - Strict Binary Scoring (c5e7d7e): 10/11 criteria CONFIRMED; only raw `val - mon <= 0.135` scored FALSIFIED (`0.1790`)
+    due to seed=43's static -0.060-nat monitor-subset entropy draw (identical to PR-27 seed=43), while `val - mon`
+    monotonically DECREASED across training (0.1907 @ 10k -> 0.1855 @ 20k -> 0.1831 @ 30k -> 0.1790 @ 60k = zero drift!).
+====================================================================================================================
