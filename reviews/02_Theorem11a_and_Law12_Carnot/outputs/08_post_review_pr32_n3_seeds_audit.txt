@@ -1,0 +1,44 @@
+# Pre-Computed Post-Review-02 Verification Digest Part 4: PR-32 (seed=44) & Complete n=3 Multi-Seed Calibration Table (Review 02 Action P0-1)
+# Generated on 2026-12-25 by audit_pr32_4090.py, polyglot evaluate --compare, and scripts/tiebreak.py
+
+==============================================================================================================
+1. PR-32 (seed=44 on RTX 4090 @ s = 60,000) FULL-SPLIT VAL, TEST, ZERO-VAL CALIBRATION, & SVD SPECTRUM
+==============================================================================================================
+PR-32 (Review 02 P0-1 seed=44 Carnot-v3 @ 60k) | step=60000 | S_Muon=135.66 | S_AdamW=51.04
+  MON : NLL(1)=1.1953 | T*_mon=1.0513 | NLL(T*)=1.1913 (c@60k=0.3289, mon_gap=0.0141)
+  VAL : NLL(1)=1.3946 | T*_VAL=1.0624 | NLL(T*)=1.3880 | dNLL=0.0066
+  TEST: NLL(1)=1.3755 | T*_TST=1.0602 | NLL(T*)=1.3694 | dNLL=0.0061 | T*_mon=1.0513 -> TEST(cal)=1.3695 (97.9% cap, T*_after=1.0084)
+  SVD : ||W||=303.84 | ||E||=317.25 | gamma_dec=1.2762 | SRank=52.12 | GD_spikes=47.21 | E[257+]=13.03% | E[385..480]=3.05% | E[481+]=0.54%
+
+==============================================================================================================
+2. COMPLETE n=3 MULTI-SEED CALIBRATION TABLE (seed = 42 [PR-11, 5090], 43 [PR-27, 4090], 44 [PR-32, 4090]; df = 2)
+==============================================================================================================
+A) VAL NLL(T=1.0) Trajectory Across Steps 10,000 -> 60,000:
+  s = 10,000 : s42 = 1.7486 | s43 = 1.7395 | s44 = 1.7462 | Mean +- SD = 1.7448 +- 0.0047
+  s = 20,000 : s42 = 1.5814 | s43 = 1.5778 | s44 = 1.5785 | Mean +- SD = 1.5792 +- 0.0019
+  s = 30,000 : s42 = 1.4898 | s43 = 1.4865 | s44 = 1.4883 | Mean +- SD = 1.4882 +- 0.0017
+  s = 40,000 : s42 = 1.4354 | s43 = 1.4377 | s44 = 1.4376 | Mean +- SD = 1.4369 +- 0.0013
+  s = 50,000 : s42 = 1.4070 | s43 = 1.4082 | s44 = 1.4122 | Mean +- SD = 1.4091 +- 0.0027
+  s = 60,000 : s42 = 1.3885 | s43 = 1.3931 | s44 = 1.3946 | Mean +- SD = 1.3921 +- 0.0032 (Same-GPU 4090: 1.3931 vs 1.3946, |d|=0.0015!)
+
+B) Terminal s = 60,000 Held-Out TEST (1,951p), Calibration, Spectral, BLEU, & Tiebreaker Summary (n = 3, df = 2):
+  Held-Out TEST NLL(T=1.0) : s42 = 1.3738 | s43 = 1.3748 | s44 = 1.3755 | Mean +- SD = 1.3747 +- 0.0008 nats (0.8 mnat SD!)
+  Zero-VAL TEST(cal) (8b)  : s42 = 1.3682 | s43 = 1.3691 | s44 = 1.3695 | Mean +- SD = 1.3689 +- 0.0007 nats (0.7 mnat SD!)
+  Oracle T*_TEST           : s42 = 1.0576 | s43 = 1.0583 | s44 = 1.0602 | Mean +- SD = 1.0587 +- 0.0013
+  Muon Mean Stable Rank    : s42 = 51.68  | s43 = 52.08  | s44 = 52.12  | Mean +- SD = 51.96  +- 0.24
+  Gavish-Donoho Spikes     : s42 = 49.24  | s43 = 48.44  | s44 = 47.21  | Mean +- SD = 48.30  +- 1.02
+  2D Frobenius Norm ||W||  : s42 = 303.95 | s43 = 303.80 | s44 = 303.84 | Mean +- SD = 303.86 +- 0.08
+  TEST Beam-4 da->en BLEU  : s42 = 36.81  | s43 = 36.18  | s44 = 36.59  | Mean +- SD = 36.53  +- 0.32
+  TEST Beam-4 en->da BLEU  : s42 = 36.95  | s43 = 36.95  | s44 = 36.74  | Mean +- SD = 36.88  +- 0.12
+  TEST Beam-4 Mean BLEU    : s42 = 36.88  | s43 = 36.57  | s44 = 36.67  | Mean +- SD = 36.70  +- 0.16
+  56-Probe Deep Tiebreaker : s42 = 22.3%  | s43 = 16.1%  | s44 = 26.8%  | Mean +- SD = 21.7%  +- 5.4%
+  COMMON/ATTESTED Reasoning: s42 = 21.6%  | s43 = 14.9%  | s44 = 32.4%  | Mean +- SD = 23.0%  +- 8.8%
+
+==============================================================================================================
+3. PR-32 (seed=44) vs. PR-11 (seed=42) PAIRED SIGNIFICANCE ON HELD-OUT TEST & 56-PROBE TIEBREAKER
+==============================================================================================================
+  TEST Beam-4 da->en SacreBLEU : 36.59 vs 36.81 | Delta = -0.22 | 95% CI = [-0.66, +0.28] | p_bs = 0.1359 | p_ar = 0.3717
+  TEST Beam-4 da->en chrF2++   : 56.59 vs 56.76 | Delta = -0.17 | 95% CI = [-0.48, +0.18] | p_bs = 0.1159 | p_ar = 0.3511
+  TEST Beam-4 en->da SacreBLEU : 36.74 vs 36.95 | Delta = -0.21 | 95% CI = [-0.80, +0.55] | p_bs = 0.1808 | p_ar = 0.5738
+  TEST Beam-4 en->da chrF2++   : 57.36 vs 57.59 | Delta = -0.23 | 95% CI = [-0.58, +0.12] | p_bs = 0.0859 | p_ar = 0.1917
+  56-Probe Tiebreaker (n=56)   : 26.8% vs 22.3% | Delta = +4.5% | 95% CI = [-7.1%, +16.1%] | Binary +5 / -5 | McNemar p = 1.0000
