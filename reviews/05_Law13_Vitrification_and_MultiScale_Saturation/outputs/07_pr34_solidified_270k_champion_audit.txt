@@ -1,0 +1,48 @@
+# Pre-Computed Post-Review-05 Verification Digest: PR-34 (60.31M Unified Champion Seamless 250k -> 270k Zero-Temperature Solidification Cast)
+# All-Time #1 Polyglot Record Across ALL Scales: VAL NLL = 1.2537, TEST NLL = 1.2409 (1.2403 cal), TEST Beam-4 BLEU = 39.20 / 39.24 (mean = 39.22), Tiebreaker = 51.8% (55.4% Reasoning)
+# Generated on 2026-12-25 by audit_pr34_5090.py, polyglot evaluate --compare, and scripts/tiebreak.py
+
+================================================================================================================
+1. PR-34 SOLIDIFIED (269k / 270k) vs. PR-25 MOLTEN (250k) & PR-14 (118.65M @ 80k) FULL-SPLIT NLL, T*, & SVD
+================================================================================================================
+PR-34 BEST (60.31M Solidified @ s=269,000) | S_Muon=177.90 (+3.99) | S_AdamW=29.03 (+0.25) | Theta_M=0.5877
+  MON : NLL(1)=1.1379 | T*_mon=1.0203 | val-mon=0.1158 | thermal_gap=0.00031 (collapsed -97.9% from PR-25's 0.01448!)
+  VAL : NLL(1)=1.2537 | T*_VAL=1.0216 | NLL(T*)=1.2530 | dNLL=0.0007 (-0.0128 nats vs PR-25; -0.0296 nats vs 118.7M PR-14!)
+  TEST: NLL(1)=1.2409 | T*_TST=1.0199 | NLL(T*)=1.2403 | dNLL=0.0006 | T*_mon=1.0203 -> TEST(cal)=1.2403 (99.9% cap, T*_after=0.9996)
+        (-0.0142 nats = 17.0x multi-seed SD below PR-25's 1.2551; -0.0298 nats = 35.7x multi-seed SD below 118.7M PR-14's 1.2707!)
+  SVD : ||W||=302.70 | ||E||=298.64 | gamma_dec=1.6119 | SRank=67.59 | GD_spikes=21.30 | E[257+]=16.59% | E[385..480]=4.15% | E[481+]=0.75%
+  LOOP: Pass-1 inner RMSNorm mean = 0.9368 -> Pass-2 untied RMSNorm mean = 1.0547 (+12.6% Picard step-up)
+  SKIP: VAL_tok=73792 | top1_err=20108 | skip1=1356 | skip_any=2257 (11.22%)
+  DECKS (en->da): "I have three decks of cards." -> "Jeg har tre sæt kort." (FIRST pure-MLE checkpoint in polyglot to translate 'decks of cards' into idiomatic Danish 'sæt kort'!)
+  GIFT  (da->en): "I bogen opdager politiet hurtigt, at manden kun havde været gift i få uger, før han blev myrdet med gift."
+                  -> "In the book, the police quickly discover that the man had only been married for a few weeks before he was murdered with poison."
+
+PR-34 FINAL (60.31M Solidified @ s=270,000) | S_Muon=177.91 (+4.00) | S_AdamW=29.03 (+0.25)
+  VAL : NLL(1)=1.2555 | T*_VAL=1.0287 | NLL(T*)=1.2542
+  TEST: NLL(1)=1.2428 | T*_TST=1.0269 | NLL(T*)=1.2417 | T*_mon=1.0271 -> TEST(cal)=1.2417 (100.0% cap, T*_after=0.9999)
+
+================================================================================================================
+2. HELD-OUT TEST (1,951 PAIRS, BEAMS=4) KOEHN PAIRED BOOTSTRAP (1,000) & APPROX. RANDOMIZATION (10,000)
+================================================================================================================
+A) PR-34 (60.31M Solidified @ 269k) vs. PR-25 (60.31M Un-Quenched Unified @ 250k):
+  da->en SacreBLEU : 39.20 vs 38.66 | Delta = +0.54 | 95% CI = [+0.15, +0.94] | p_bs = 0.0080* | p_ar = 0.0068*
+  da->en chrF2++   : 58.54 vs 58.19 | Delta = +0.35 | 95% CI = [+0.09, +0.62] | p_bs = 0.0060* | p_ar = 0.0108*
+  en->da SacreBLEU : 39.24 vs 38.94 | Delta = +0.30 | 95% CI = [-0.13, +0.70] | p_bs = 0.0779  | p_ar = 0.1506
+  en->da chrF2++   : 59.12 vs 58.84 | Delta = +0.28 | 95% CI = [-0.02, +0.58] | p_bs = 0.0330* | p_ar = 0.0501
+  Mean BLEU        : 39.22 vs 38.80 (+0.42 BLEU from +3.99 Muon LR-steps of thermal-cloud solidification!)
+
+B) PR-34 (60.31M Solidified @ 269k, 3,310 tok/s) vs. PR-14 (118.65M 2x-Parameter Carnot-v3 @ 80k, 1,188 tok/s):
+  da->en SacreBLEU : 39.20 vs 38.18 | Delta = +1.02 | 95% CI = [+0.43, +1.59] | p_bs = 0.0010* | p_ar = 0.0003*
+  da->en chrF2++   : 58.54 vs 57.64 | Delta = +0.90 | 95% CI = [+0.47, +1.30] | p_bs = 0.0010* | p_ar = 0.0001*
+  en->da SacreBLEU : 39.24 vs 38.18 | Delta = +1.06 | 95% CI = [+0.45, +1.71] | p_bs = 0.0020* | p_ar = 0.0006*
+  en->da chrF2++   : 59.12 vs 58.60 | Delta = +0.52 | 95% CI = [+0.12, +0.92] | p_bs = 0.0100* | p_ar = 0.0113*
+  Mean BLEU        : 39.22 vs 38.18 (+1.04 BLEU at p <= 0.002* in BOTH directions at 2.79x-3.15x faster decode speed!)
+
+================================================================================================================
+3. 56-PROBE DEEP TIEBREAKER LEADERBOARD (@ BEAMS=4)
+================================================================================================================
+  1. flagship_neocortex_350k (60.31M, 350k, S_M=1480)             : 68.8% (32✓ / 13~ / 11⚠) | Reasoning = 74.3% | Subword/Rare = 57.9%
+  2. flagship_looped_nodrop_solidified_270k (PR-34 60.31M, S_M=178): 51.8% (24✓ / 10~ / 15⚠) | Reasoning = 55.4% | Subword/Rare = 44.7%
+     (vs PR-25: +5.4 pp overall, +8.1 pp Reasoning [47.3% -> 55.4%, surpassing flagship_tempered_200k's 54.1% at 7.9x less S_Muon!], en->da +14.3 pp [44.6% -> 58.9%]!)
+  3. flagship_looped_nodrop_carnot_v42 (PR-25 60.31M, 250k, S_M=174): 46.4% (21✓ / 10~ / 13⚠) | Reasoning = 47.3% | Subword/Rare = 44.7%
+  4. scale_119m_carnot_v3 (PR-14 118.65M, 80k, S_M=133)           : 36.6% (17✓ /  7~ / 26⚠) | Reasoning = 45.9% | Subword/Rare = 18.4%
