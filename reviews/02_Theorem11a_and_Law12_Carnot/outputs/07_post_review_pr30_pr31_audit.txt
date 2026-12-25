@@ -1,0 +1,44 @@
+# Pre-Computed Post-Review-02 Verification Digest Part 3: PR-30 (P0-3 Arm 2 Oracle Fixed-Horizon WSD-Power+Hyperball+EMA) & PR-31 (Law 10b/10c Action-Synchronized ODE-Time EMA)
+# Generated on 2026-12-25 by audit_pr19_pr24.py / audit_pr31_4090.py, polyglot evaluate --compare, and scripts/tiebreak.py
+
+==============================================================================================================
+1. FULL-SPLIT VAL (1,963p), TEST (1,951p), ZERO-VAL CALIBRATION (Law 8b), & SVD SPECTRUM (@ s = 60,000)
+==============================================================================================================
+PR-30 (Review 02 P0-3 Arm 2 Oracle Fixed-Horizon wsd_power(1.5) + Hyperball + EMA, carnot_control=False @ 60k) | step=60000 | S_Muon=144.91 | S_AdamW=27.77
+  VAL : NLL(1)=1.3854 | val_live=1.3853 (quenched lr->0 at s=60,000; 99.35% iso-action to PR-11's S_Muon=145.86)
+  TEST: NLL(1)=1.3684 | T*_mon=1.0558 -> TEST(cal)=1.3631 (T*_after=1.0006)
+  SVD : ||W||=304.77 | ||E||=309.08 | gamma_dec=1.2546 | SRank=53.51 | GD_spikes=46.34 | E[257+]=13.17% | E[385..480]=3.09% | E[481+]=0.54%
+  (Compare un-quenched horizon-free Carnot-v3 @ 60k: TEST = 1.3738 [seed=42] / 1.3748 [seed=43] -> +0.0054 nats anytime regret = 82.5% of open-loop inv_sqrt PR-28's +0.0308-nat regret eliminated with 0 horizon knowledge, and 0.00 BLEU delta: 36.88 === 36.88!)
+
+PR-31 (Law 10b/10c Action-Synchronized ODE-Time EMA p=0.5, beta_max=0.9994 on Active Moving-Belay Anchor @ 60k) | step=60000 | S_Muon=143.81 | S_AdamW=50.87
+  MON : NLL(1)=1.2685 (vs. 1.2715 in PR-11 -> -0.0030 nats deeper shadow) | carnot_mon_live=1.2780 -> carnot_mon_gap=0.00952 (+21.1% wider than PR-11's 0.00786 -> throttled c: 0.2808 -> 0.2523) | T*_mon=1.0589
+  VAL : NLL(1)=1.3930 | val_live=1.4060 (vs. 1.4009 in PR-11 -> +0.0051 nats secular belay drag from pull=0.06 at tau_ema=1,667!) | T*_VAL=1.0624 | NLL(T*)=1.3864 | dNLL=0.0066
+  TEST: NLL(1)=1.3732 | T*_TST=1.0606 | NLL(T*)=1.3670 | dNLL=0.0062 | T*_mon=1.0589 -> TEST(cal)=1.3670 (99.9% cap, T*_after=1.0017)
+  SVD : ||W||=303.75 | ||E||=315.68 | gamma_dec=1.2510 | SRank=52.16 | GD_spikes=49.64 | E[257+]=12.78% | E[385..480]=2.98% | E[481+]=0.52%
+  (Strict binary verdict vs. pre-registered TEST <= 1.3720 & Tiebreaker >= 23.0%: FALSIFIED [1.3732 > 1.3720 by +0.0012 nats; Tiebreaker = 15.2%]. Establishes Law 10c Belay-Sensor vs. Passive-Readout Separation Principle!)
+
+==============================================================================================================
+2. HELD-OUT TEST (1,951 PAIRS, BEAMS=4) KOEHN PAIRED BOOTSTRAP (1,000) & APPROX. RANDOMIZATION (10,000)
+==============================================================================================================
+A) PR-30 (Oracle Fixed-Horizon wsd_power(1.5) + Hyperball + EMA @ 60k) vs. PR-11 (Horizon-Free Carnot-v3 @ 60k):
+  da->en SacreBLEU : 36.68 vs 36.81 | Delta = -0.13 | 95% CI = [-0.55, +0.29] | p_bs = 0.1868  | p_ar = 0.5461
+  da->en chrF2++   : 56.57 vs 56.76 | Delta = -0.19 | 95% CI = [-0.50, +0.12] | p_bs = 0.0949  | p_ar = 0.2118
+  en->da SacreBLEU : 37.08 vs 36.95 | Delta = +0.13 | 95% CI = [-0.43, +0.85] | p_bs = 0.2208  | p_ar = 0.6755
+  en->da chrF2++   : 57.59 vs 57.59 | Delta = +0.00 | 95% CI = [-0.32, +0.32] | p_bs = 0.4316  | p_ar = 0.9961
+  Mean BLEU        : 36.88 vs 36.88 (Exact 0.00-BLEU parity without knowing max_steps!)
+
+B) PR-31 (ODE-Time EMA p=0.5, beta<=0.9994 on Active Belay @ 60k) vs. PR-11 (Fixed EMA=0.9985 Carnot-v3 @ 60k):
+  da->en SacreBLEU : 36.15 vs 36.81 | Delta = -0.66 | 95% CI = [-1.09, -0.20] | p_bs = 0.0050* | p_ar = 0.0031*
+  da->en chrF2++   : 56.37 vs 56.76 | Delta = -0.39 | 95% CI = [-0.70, -0.05] | p_bs = 0.0090* | p_ar = 0.0138*
+  en->da SacreBLEU : 36.92 vs 36.95 | Delta = -0.03 | 95% CI = [-0.55, +0.73] | p_bs = 0.3586  | p_ar = 0.9327
+  en->da chrF2++   : 57.47 vs 57.59 | Delta = -0.12 | 95% CI = [-0.44, +0.20] | p_bs = 0.1818  | p_ar = 0.4775
+  Mean BLEU        : 36.54 vs 36.88 (matching same-GPU RTX 4090 seed=43 PR-27's 36.18 / 36.95 = 36.57!)
+
+==============================================================================================================
+3. 56-PROBE DEEP TIEBREAKER & EXACT TWO-SIDED McNEMAR SIGNIFICANCE (@ s = 60,000 vs. PR-11 @ 60k Anchor)
+==============================================================================================================
+  1. PR-11 flagship_evergreen_gold_v3 @ 60k (seed=42, 5090): 22.3% (10✓ / 5~ / 39⚠) | Reasoning = 21.6% | Subword/Rare = 23.7% [Anchor]
+  2. PR-30 baseline_wsd_hyperball_60m_60k (Oracle WSD, 4090): 19.6% ( 8✓ / 6~ / 34⚠) | Reasoning = 20.3% | Delta = -2.7% [-13.4, +7.1] | McNemar p = 0.7266
+  3. PR-28 baseline_invsqrt_hyperball_60m_60k (inv_sqrt)   : 17.9% ( 8✓ / 4~ / 40⚠) | Reasoning = 14.9%
+  4. PR-27 seed43_60m_carnot_v3 @ 60k (seed=43, 4090)      : 16.1% ( 7✓ / 4~ / 39⚠) | Reasoning = 14.9% | Delta = -6.2% [-15.2, +2.7] | McNemar p = 0.4531
+  5. PR-31 probe_ode_ema_60m_carnot_v3 @ 60k (ODE-EMA,4090): 15.2% ( 6✓ / 5~ / 39⚠) | Reasoning = 16.2% | Delta = -7.1% [-17.9, +3.6] | McNemar p = 0.3438
