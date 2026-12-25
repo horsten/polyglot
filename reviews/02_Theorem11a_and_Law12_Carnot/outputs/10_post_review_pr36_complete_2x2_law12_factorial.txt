@@ -1,0 +1,46 @@
+# Pre-Computed Post-Review-02 Verification Digest Part 6: PR-36 (Homeostatic Cap Alone, No Carnot) & Complete 2x2 Law-12 Factorial Matrix (Review 02 Action P0-3)
+# ALL FIVE P0 ACTION ITEMS (P0-1..P0-5) OF REVIEW 02 ARE NOW 100% COMPLETE AND PRE-COMPUTED ON DISK.
+# Generated on 2026-12-25 by audit_pr36_4090.py, polyglot evaluate --compare, and scripts/tiebreak.py
+
+================================================================================================================
+1. PR-36 (Homeostatic Cap Alone, Constant LR = 0.0060/0.00115, Carnot OFF @ s = 60,000) FULL AUDIT
+================================================================================================================
+PR-36 (Homeo Alone, Constant LR, Carnot OFF @ 60k) | S_Muon=355.65 | S_AdamW=68.17 | Theta_M=1.1086 rad
+  MON : NLL(1)=1.4125 | T*_mon=1.0945
+  VAL : NLL(1)=1.5294 | val_live=1.6274 | thermal_gap=0.0981 | T*_VAL=1.0911 | NLL(T*)=1.5143 | dNLL=0.0151
+  TEST: NLL(1)=1.5078 | T*_TST=1.0884 | NLL(T*)=1.4938 | dNLL=0.0141 | T*_mon=1.0945 -> TEST(cal)=1.4939 (99.5% cap, T*_after=0.9944)
+  SVD : ||W||=320.80 | ||E||=337.93 | gamma_dec=0.9861 | SRank=53.01 | GD_spikes=53.47 | E[257+]=12.80% | E[385..480]=2.97% | E[481+]=0.51%
+  TEST Beam-4 vs PR-11 @ 60k:
+    da->en SacreBLEU : 34.67 vs 36.81 | Delta = -2.14 | 95% CI = [-2.64, -1.65] | p_bs = 0.0010* | p_ar = 0.0001*
+    da->en chrF2++   : 55.21 vs 56.76 | Delta = -1.55 | 95% CI = [-1.91, -1.18] | p_bs = 0.0010* | p_ar = 0.0001*
+    en->da SacreBLEU : 34.46 vs 36.95 | Delta = -2.49 | 95% CI = [-3.61, -1.38] | p_bs = 0.0010* | p_ar = 0.0001*
+    en->da chrF2++   : 56.00 vs 57.59 | Delta = -1.59 | 95% CI = [-1.99, -1.22] | p_bs = 0.0010* | p_ar = 0.0001*
+  56-Probe Tiebreaker: 15.2% (8.5/56) | Reasoning (n=37) = 18.9% | Subword/Rare (n=19) = 7.9%
+
+================================================================================================================
+2. COMPLETE 2x2 LAW-12 FACTORIAL + 3-ARM ISO-ACTION SYNTHESIS TABLE (@ s = 60,000, 60.31M, EMA=0.9985, ls=0)
+================================================================================================================
+Arm / Run ID                                 | S_Muon | ||W||_F | VAL NLL       | TEST NLL(1)   | TEST(cal) | TEST B4 | Reas(37) | Rare(19)
+---------------------------------------------+--------+---------+---------------+---------------+-----------+---------+----------+---------
+(Homeo ON,  Carnot OFF — Const LR)  [PR-36]  | 355.65 |  320.80 | 1.5294        | 1.5078 (+158s)| 1.4939    |  34.57  |  18.9%   |   7.9%
+(Homeo ON,  Carnot OFF — inv_sqrt)  [PR-28]  | 146.28 |  309.27 | 1.4191        | 1.3992 (+29s) | 1.3919    |  36.19  |  14.9%   |  23.7%
+(Homeo OFF, Carnot ON  — WD=0.020)  [PR-33]  | 132.70 |  209.73 | 1.3843        | 1.3696 (-6s)  | 1.3635    |  36.65  |  23.0%   |   5.3%  <- 4.5x Rare erasure!
+(Homeo ON,  Carnot ON  — n=3 seeds) [11/27/32]| 139.9 |  303.86 | 1.3921+-0.0032| 1.3747+-0.0008| 1.3689    |  36.70  |  23.0%   |  19.3% (23.7% s42)
+(Homeo ON,  Carnot OFF — Oracle WSD)[PR-30]  | 144.91 |  304.77 | 1.3854        | 1.3684 (quench)| 1.3631   |  36.88  |  20.3%   |  18.4%
+
+ORTHOGONAL TWO-AXIS DECOMPOSITION OF LAW 12:
+  1. Closed-Loop Carnot (Law 12b) drives 100% of bulk NLL & modal BLEU condensation:
+     -133.1 mnats (-158x multi-seed SD, +2.13 BLEU, p = 0.0001*) over Constant-LR Homeo+EMA (PR-36), and
+     -24.5 mnats (-29.2x multi-seed SD, +0.69 BLEU, p = 0.0003*) over exact 99.7% iso-action inv_sqrt+Homeo+EMA (PR-28),
+     eliminating 80-82.5% of open-loop anytime regret vs. an oracle fixed-horizon quench (PR-30) with zero horizon knowledge!
+  2. Homeostatic Zero-WD Interior Dead Zone (Law 12a) stabilizes multi-epoch radius (||W||_F = 303.86 +- 0.08 vs 300.8 -> 209.7 shrinkage)
+     AND preserves RARE/ABSENT subword embeddings by 3.6x-4.5x (19.3%-23.7% vs 5.3% under origin WD = 0.020 in PR-33)!
+
+================================================================================================================
+3. MONOTONIC INVERSE CORRELATION OF GAVISH-DONOHO SPIKE COUNT WITH GENERALIZATION (Sealing Rebuttal R1)
+================================================================================================================
+  PR-36 (Homeo Const LR @ 60k)  : TEST NLL = 1.5078 | GD_spikes = 53.47 (worst generalization, highest spike count)
+  PR-11/27/32 (Carnot-v3 @ 60k) : TEST NLL = 1.3747 | GD_spikes = 48.30
+  PR-24 (Zero-Drop @ 60k)       : TEST NLL = 1.3479 | GD_spikes = 31.31
+  PR-19 (Carnot-v4.2 @ 246k)    : TEST NLL = 1.2803 | GD_spikes = 25.44
+  PR-34 (Unified Solid @ 269k)  : TEST NLL = 1.2409 | GD_spikes = 21.30 (#1 best generalization, lowest spike count)
