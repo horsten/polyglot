@@ -1,0 +1,74 @@
+================================================================================================================
+PRE-COMPUTED AUDIT 08 — PR-37: LAW 14 RECURSIVE-DEPTH SCALING CURVE (K = 1, 2, 3 ENCODER LOOPS @ 60,000 STEPS)
+================================================================================================================
+Generated: 2026-12-25 13:41 CET | Pre-Registration Commit: fcc707e | Hardware: RTX 4090 (--device 4090)
+Identical Controls Across All 3 Arms:
+  - 2D Muon Circuit Parameters: 51,904,512 (bit-identical across K = 1, 2, 3; +0.0% Beam-4 decode cost!)
+  - Architecture Width & Decoder: d_model = 512, n_heads = 8, d_ff = 1792 (SwiGLU), n_decoder_layers = 6
+  - Optimizer & Regularization: dropout = 0.0, label_smoothing = 0.0, Homeo W <= 300, E <= 300,
+    EMA = 0.9985 (pull = 0.06), seed = 42, max_tokens_per_batch = 32,768, s = 60,000 (1.57 epochs)
+
+----------------------------------------------------------------------------------------------------------------
+1. THREE-POINT RECURSIVE ENCODER LOOP SCALING TABLE (s = 60,000, Held-Out VAL = 1,963 / TEST = 1,951 Pairs)
+----------------------------------------------------------------------------------------------------------------
+Arm & Loop Topology                  | Total Params | VAL NLL (T=1) | TEST NLL (T=1 / cal) | TEST B4 (da->en / en->da, mean) | 56-Probe Tiebreaker (Reas / Rare) | Learned Untied Picard Loop RMSNorm Gains
+-------------------------------------+--------------+---------------+----------------------+---------------------------------+-----------------------------------+-----------------------------------------
+K = 1: PR-24 (6E - 6D Unlooped)      |  60,309,504  |    1.3613     |   1.3479 / 1.3476    |     37.78 / 37.04  (37.41)      |   28.6% (16.0/56: 33.8% / 18.4%)  | Pass1 = 0.9412 (single pass)
+K = 2: PR-25 @60k (1+(4x2)+1=10E-6D) |  60,313,600  |    1.3282     |   1.3173 / 1.3171    |     38.17 / 37.80  (37.99) *    |   38.4% (21.5/56: 39.2% / 36.8%)* | Pass1 = 0.9307 -> Pass2 = 1.0111 (+8.6%)
+K = 3: PR-37 @60k (1+(4x3)+1=14E-6D) |  60,317,696  |    1.3222 *   |   1.3095 / 1.3094 *  |     37.66 / 37.62  (37.64)      |   33.0% (18.5/56: 32.4% / 34.2%)  | Pass1 = 0.8710 -> Pass2 = 1.0154 -> Pass3 = 0.9598
+
+Incremental Contraction Ratios (Geometric Picard Convergence at Fixed 51.90M 2D Matrix Capacity):
+  - Step K = 1 -> K = 2: dVAL = -0.0331 nats | dTEST = -0.0306 nats (-36.4 x sigma_TEST) | dBLEU = +0.58 | dTiebreak = +9.8 pp
+  - Step K = 2 -> K = 3: dVAL = -0.0060 nats | dTEST = -0.0078 nats ( -9.3 x sigma_TEST) | dBLEU = -0.35 | dTiebreak = -5.4 pp
+  - Empirical Picard Contraction Factor: rho_TEST = 0.0078 / 0.0306 = 0.255 (rho_VAL = 0.0060 / 0.0331 = 0.181);
+    K = 2 already captures 79.7% (30.6 / 38.4 mnats) of K = 1 -> 3 TEST NLL reduction (84.7% of VAL NLL)!
+
+----------------------------------------------------------------------------------------------------------------
+2. FULL ACTION, CALIBRATION (LAW 8b/8c), & SPECTRAL GEOMETRY AUDIT (audit_pr37_4090.py)
+----------------------------------------------------------------------------------------------------------------
+PR-25 @ 60k (K=2 Loops 10E_eff-6D) | step=60000 | S_Muon=97.45 | S_AdamW=23.92 | Theta_M=0.3201
+  MON : NLL(1)=1.2102 | T*_mon=1.0086 | val-mon=0.1181
+  VAL : NLL(1)=1.3283 | T*_VAL=1.0131 | NLL(T*)=1.3280 | dNLL=0.0003
+  TEST: NLL(1)=1.3173 | T*_TST=1.0116 | NLL(T*)=1.3170 | dNLL=0.0002 | T*_mon=1.0086 -> TEST(cal)=1.3171 (93.2% cap, T*_after=1.0031)
+  SVD : ||W||=304.39 | ||E||=305.98 | gamma_dec=1.3185 | SRank=63.38 | GD_spikes=32.91 | E[257+]=15.19% | E[385..480]=3.75% | E[481+]=0.68%
+  LOOP GAINS: Pass1=0.9307 -> Pass2=1.0111
+
+PR-37 @ 60k (K=3 Loops 14E_eff-6D) | step=60000 | S_Muon=98.31 | S_AdamW=24.25 | Theta_M=0.3230
+  MON : NLL(1)=1.2031 | T*_mon=1.0094 | val-mon=0.1190
+  VAL : NLL(1)=1.3222 | T*_VAL=1.0131 | NLL(T*)=1.3219 | dNLL=0.0003
+  TEST: NLL(1)=1.3095 | T*_TST=1.0105 | NLL(T*)=1.3094 | dNLL=0.0002 | T*_mon=1.0094 -> TEST(cal)=1.3094 (99.2% cap, T*_after=1.0011)
+  SVD : ||W||=304.41 | ||E||=306.29 | gamma_dec=1.3064 | SRank=63.02 | GD_spikes=30.69 | E[257+]=15.70% | E[385..480]=3.91% | E[481+]=0.72%
+  LOOP GAINS: Pass1=0.8710 -> Pass2=1.0154 -> Pass3=0.9598
+
+----------------------------------------------------------------------------------------------------------------
+3. HEAD-TO-HEAD PAIRED SIGNIFICANCE: B = PR-37 (K=3 @ 60k) vs. A = PR-25 (K=2 @ 60k) ON HELD-OUT TEST (n=1,951)
+----------------------------------------------------------------------------------------------------------------
+  - da->en SacreBLEU : A = 38.17 vs. B = 37.66 | Delta = -0.51 [-0.97, -0.02] | p_bs = 0.0150* | p_ar = 0.0499*
+  - da->en chrF2++   : A = 57.66 vs. B = 57.38 | Delta = -0.28 [-0.60, +0.06] | p_bs = 0.0539  | p_ar = 0.1063
+  - en->da SacreBLEU : A = 37.80 vs. B = 37.62 | Delta = -0.18 [-0.73, +0.43] | p_bs = 0.1898  | p_ar = 0.5461
+  - en->da chrF2++   : A = 58.08 vs. B = 58.13 | Delta = +0.05 [-0.34, +0.46] | p_bs = 0.3117  | p_ar = 0.8108
+  - 56-Probe McNemar : A = 38.4% vs. B = 33.0% | Delta = -5.4% [-17.9, +7.1]  | +5 / -8 binary (p = 0.5811), +7 / -9 graded (p = 0.8036)
+  - Monotonic Multi-Hop Category: Winograd & Coreference climbed monotonically across K = 1 -> 2 -> 3: 14% -> 50% -> 57% (4->3->2 traps)!
+
+----------------------------------------------------------------------------------------------------------------
+4. STRICT BINARY PRE-REGISTRATION SCORING (fcc707e) & MECHANISTIC INTERPRETATION (LAW 14b)
+----------------------------------------------------------------------------------------------------------------
+  - 60k VAL NLL <= 1.3235              : CONFIRMED (1.3222 <= 1.3235, -6.0 mnats below K=2)
+  - 60k Held-Out TEST NLL <= 1.3130    : CONFIRMED (1.3095 <= 1.3130, -7.8 mnats = -9.3 sigma below K=2)
+  - val_loss - carnot_mon_loss <= 0.135: CONFIRMED (0.1190 <= 0.1350, zero overfitting at 14E_eff)
+  - Held-Out TEST B4 mean BLEU >= 38.00: FALSIFIED (37.64 < 38.00; +0.23 over K=1, -0.35 below K=2)
+  - 56-Probe Deep Tiebreaker >= 39.0%  : FALSIFIED (33.0% < 39.0%; +4.4 pp over K=1, -5.4 pp below K=2)
+
+  Physical Mechanism (Law 14b — Non-Monotonic Pass-3 Picard Relaxation & Shared-Operator Multiplexing Ceiling):
+  1. Zero Carnot Throttling: Cumulative plastic action S_Muon actually increased slightly (97.45 -> 98.31), refuting
+     3x-Jacobian throttling as a confound.
+  2. Emergent Non-Monotonic Pass-3 Relaxation Damping: Whereas K=2 learns a monotonic coarse-to-fine gain step-up
+     (0.9307 -> 1.0111), K=3 spontaneously damps Pass 3 back down (0.8710 -> 1.0154 -> 0.9598, -5.5% step-down) to
+     keep the 3-fold iterated shared map [E_1..E_4]^3 contractive and prevent spectral overshoot.
+  3. Operator Role-Multiplexing Bandwidth Trade-off (Why K* = 2 Is Pareto-Optimal at d_model = 512): Sharing the same
+     4 middle blocks across 3 distinct representational stages continues to sharpen full-vocabulary conditional entropy
+     (TEST NLL -7.8 mnats, GD_spikes: 32.91 -> 30.69) and 3-hop discourse resolution (Winograd: 14% -> 50% -> 57%),
+     but slightly dilutes Pass-1 lexical/surface specificity (-0.51 da->en BLEU), establishing K* = 2 as the strict
+     Pareto optimum across NLL efficiency (80% of K=1->3 gain), modal BLEU (37.99 peak), Tiebreaker (38.4% peak),
+     and training throughput (+16% faster than K=3).
+================================================================================================================
