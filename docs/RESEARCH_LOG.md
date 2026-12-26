@@ -1524,3 +1524,26 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
 - **Explicit Falsification Criteria**:
   - (a) *Zero-shock continual Carnot resume is falsified* if `s = 25,000 val_bpb > 0.8790`;
   - (b) *Out-of-sample `2.5×` `VARPRO` scaling extrapolation is falsified* if `s = 60,000 val_bpb > 0.8520` (`> +0.0175 bpb` / `57` mnats above `0.8345`) or `5,500`-item `CORE < 0.1600`.
+
+
+---
+
+## Appended `PR-69` (`FALSIFIED` at `1.0788 bpb` — Establishing `Law 14d` Lie-Trotter `Attn-FFN` Operator-Splitting Invariant!), `PR-70` (`s = 25,000` Zero-Shock Continual Carnot Resume `0.8763 < 0.8781` `CONFIRMED`!), & `PR-71` / `PR-72` (`Law 16` Iso-Total-Param `47.04M` Looped Aspect-Ratio Sweep) Pre-Registrations (`2026-12-26 12:22 +0100`)
+
+### `[OUTCOME]` for `PR-69` (`llm_47m_unified_looped_k2f1_relusq_carnot_6k` Asymmetric `K = 2 + 1 FFN-Only` `14A/20F` Probe on RTX 4090, Pre-Reg `42e4ca0`) — **Verdict: Primary `val_bpb` Hypothesis DECISIVELY `FALSIFIED` (`6k val_bpb = 1.0788` vs. `≤ 1.0345`, `2.10M`-tok `1.08581`, `CORE = 0.0335` — Collapsing Back to Unlooped `PR-55` `1.0792`!), While `3/4` Secondary Mechanistic Checks `CONFIRMED` (`ffn_by_pass = [0.8565, 0.8728, 0.8823]` Monotonic, `SRank = 81.35 ≥ 79.5`, `T*_val = 0.9899`, `173.8k tok/s` `+11.0%` Faster vs. `175k` Target) — Uncovering `Law 14d` (The Interleaved `Attn-FFN` Lie-Trotter Operator-Splitting Invariant)!**
+- **1. Strict Binary Scoring (`42e4ca0`)**: `6k val_bpb = 1.0788` vs. `≤ 1.0345` (`FALSIFIED`), `2.10M`-tok `1.08581` vs. `≤ 1.0415` (`FALSIFIED`), `tok/s = 173,800` vs. `≥ 175,000` (`FALSIFIED` by `-0.7%`), `ffn_Pass3 > ffn_Pass2 > ffn_Pass1` (`[0.8565, 0.8728, 0.8823]`, `CONFIRMED`), `SRank = 81.35 ≥ 79.5` (`CONFIRMED`), `T*_val = 0.9899 ∈ [0.97, 1.02]` (`CONFIRMED`).
+- **2. Forensic Discovery (`Law 14d` Lie-Trotter Coupling) & `PR-70` `s = 25,000` Milestone**: Comparing `s = 250` (`5.9147` vs. `5.7255`, `+189.2` mnats immediate penalty!) and `ffn_by_pass` (`[0.8565, 0.8728, 0.8823]` vs. `PR-66`'s `[0.8635, 0.9116, 0.9431]`) proves that composing `FFN_1 → ... → FFN_6` back-to-back without interleaved `Attn_i` contextual subspace transport forces the shared `{W_in, W_out}` matrices to collide across two incompatible input regimes (post-`Attn_i` on Passes 1–2 vs. un-transported post-`FFN_{i-1}` on Pass 3), erasing `100%` of the recursive looping gain! Meanwhile on RTX 5090, **`PR-70` passed Criterion 1 (`s = 25,000 val_bpb = 0.8763 < 0.8781`, `CONFIRMED`!)** with zero continual-resume shock.
+
+---
+
+### `PR-71` & `PR-72` — `Law 16` Iso-Total-Parameter (`47.04M < 47.20M`!) Looped Causal LLM Aspect-Ratio Sweep: `PR-71` (`Wide-Shallow 6L × K = 3 => 14L_eff`, `d = 640`, `aspect = 106.7`, `26.05M` Circuit) vs. `PR-72` (`Deep-Narrow 12L × K = 2 => 22L_eff`, `d = 448`, `aspect = 37.3`, `32.34M` Circuit) vs. Canonical `8L × K = 2/3` (`d = 512`, `aspect = 64.0`, `PR-57 = 1.0367` / `PR-66 = 1.0333`) (`0 → 6,000` Steps Each on RTX 4090) — **`[PRE-REG]`**
+- **Configs & Iso-Total-Parameter Control**:
+  - **`PR-71` (`configs/llm_47m_wide_6l_k3_d640_carnot_6k.yaml`)**: `47,040,640` total params (`26,050,560` 2D circuit across `36` matrices + `20,971,520` tied embed, `600.6M` FLOPs/tok, `14L_eff`).
+  - **`PR-72` (`configs/llm_47m_deep_12l_k2_d448_carnot_6k.yaml`)**: `47,042,240` total params (`32,342,016` 2D circuit across `72` matrices + `14,680,064` tied embed, `565.0M` FLOPs/tok, `22L_eff`).
+  - Both run `bsz = 16 × accum = 2 => 32,768` tok/step, identical `seed = 42`, `10` `ClimbMix-400B` shards, and `Law 12g` Horizon-Free Carnot settings as `PR-57` / `PR-66` on `--device 4090`.
+- **Quantitative Predictions (`s = 6,000`, Un-Solidified)**:
+  1. **`Deep-Narrow Looped` (`PR-72`, `32.34M` Circuit, `22L_eff`) Wins Iso-Total-Param Budget at Sub-`100M` Scale**: **`PR-72(6k) val_bpb ≤ 1.0325`** (beating both `Wide-Shallow` `PR-71`, `8L × K = 2` `PR-57` `1.0367`, and `8L × K = 3` `PR-66` `1.0333` with `-165k` fewer total params and `-17.2%` fewer FLOPs/tok than `PR-66`!), **`Pass2 - Pass1 ≥ +0.025`**, and **`T*_val ∈ [0.97, 1.02]`**.
+  2. **`Wide-Shallow Looped` (`PR-71`, `26.05M` Circuit, `14L_eff`) Trails `PR-72` Due to `-19.5%` Fewer Circuit Params While Achieving High Rank**: **`PR-71(6k) val_bpb ∈ [1.0350, 1.0460]`** (`> PR-72(6k)`), **`Pass3 > Pass2 > Pass1`**, **`SRank ≥ 85.0 / 640`**, and **`T*_val ∈ [0.97, 1.02]`**.
+- **Explicit Falsification Criteria**:
+  - (a) *`Deep-Narrow Looped` (`d/L ≈ 37`) superiority at `47M` total budget is falsified* if `PR-72(6k) val_bpb ≥ 1.0367` (fails to beat `PR-57`) or `PR-72(6k) val_bpb > PR-71(6k) val_bpb`;
+  - (b) *`Wide-Shallow` circuit-starvation bound is falsified* if `PR-71(6k) val_bpb < 1.0333` (`PR-66`) or `> 1.0500`.

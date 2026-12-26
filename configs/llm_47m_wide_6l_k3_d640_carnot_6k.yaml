@@ -1,0 +1,104 @@
+# PR-71 — `Law 16` Iso-Total-Param (`47.04M`) Looped Aspect-Ratio Sweep Arm A (`Wide-Shallow Looped`):
+# `6L x K = 3 => 14L_eff`, `d_model = 640, n_heads = 10, head_dim = 64, d_ff = 2112` (`aspect = d/L = 106.7`,
+# `47,040,640` total params, `26,050,560` 2D circuit params, `20,971,520` tied embed) vs. Canonical `8L x K = 2`
+# (`14L_eff`, `d = 512`, `aspect = 64.0`, PR-57 = `1.0367 bpb`) & `8L x K = 3` (`20L_eff`, PR-66 = `1.0333 bpb`)
+# & Arm B `Deep-Narrow` `12L x K = 2` (`22L_eff`, `d = 448`, `aspect = 37.3`, PR-72).
+# (`bsz = 16 x accum = 2 => 32,768` tok/step, `0 -> 6,000` steps = `196.61M` tokens, `--device 4090`).
+
+model:
+  vocab_size: 32768
+  d_model: 640
+  n_heads: 10
+  n_kv_heads: null
+  n_layers: 6
+  n_loops: 3
+  d_ff: 2112
+  ffn_type: relu_sq
+  norm_type: rmsnorm
+  norm_eps: 1.0e-6
+  pos_encoding: rope
+  rope_theta: 10000.0
+  max_seq_len: 1024
+  dropout: 0.0
+  attention_dropout: 0.0
+  bias: false
+  tie_embeddings: true
+  scale_embeddings: false
+
+data:
+  data_dir: /home/th/m/trio/triowork/base_data_climbmix
+  extra_data_dirs:
+    - /run/media/th/Library/scratch/polyglot/llm_data/base_data_climbmix
+  tokenizer_dir: /home/th/m/trio/triowork/tokenizer
+  eval_bundle_dir: /home/th/m/trio/triowork/eval_bundle
+  sft_cache_dir: /run/media/th/Library/scratch/polyglot/llm_data/sft_tasks
+  seq_len: 1024
+  buffer_size: 1000
+  tokenizer_threads: 4
+  tokenizer_batch_size: 128
+
+optim:
+  muon_backend: custom
+  muon_ortho: polar_express
+  muon_lr: 0.0120
+  muon_momentum: 0.95
+  muon_nesterov: true
+  muon_ns_steps: 8
+  muon_weight_decay: 0.0
+  muon_wd_schedule: constant
+  muon_wd_min_ratio: 0.0
+  muon_lr_scale: spectral
+  muon_normuon: true
+  muon_beta2: 0.95
+  muon_cautious_wd: false
+  muon_tikhonov_gate: 0.0
+  adamw_lr: 0.00120
+  adamw_betas: [0.9, 0.95]
+  adamw_eps: 1.0e-8
+  adamw_weight_decay: 0.0
+  scheduler: constant
+  warmup_steps: 250
+  decay_ratio: 0.0
+  wsd_power: 1.0
+  min_lr_ratio: 1.0
+  max_grad_norm: 0.0
+
+training:
+  output_dir: checkpoints_llm/llm_47m_wide_6l_k3_d640_carnot_6k
+  archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints_llm
+  seed: 42
+  device: "4090"
+  precision: bf16
+  compile: true
+  max_steps: 6000
+  device_batch_size: 16
+  grad_accum_steps: 2
+  max_grad_norm: 0.0
+  log_every: 50
+  eval_every: 250
+  save_every: 1000
+  eval_tokens: 1048576
+  core_every: 2000
+  core_max_per_task: 100
+  sample_every: 500
+  sample_max_new_tokens: 24
+  canary_prompts:
+    include: configs/llm_canaries.yaml
+  ema_shadow_decay: 0.992
+  ema_elastic_pull: 0.04
+  ema_action_sync_power: 0.35
+  ema_max_decay: 0.9985
+  homeostatic_muon_norm: -2.05
+  homeostatic_adamw_norm: -1.45
+  homeostatic_wd_gain: 0.25
+  carnot_control: true
+  carnot_gap_min: 0.012
+  carnot_gap_max: 0.150
+  carnot_progress_scale: 0.18
+  carnot_damping: 0.55
+  carnot_min_slew_per_1k: 0.45
+  carnot_muon_knee_mult: 1.00
+  carnot_muon_phase2_power: 0.70
+  carnot_adamw_phase2_power: 0.70
+  carnot_min_mult: 0.005
+  carnot_monitor_sequences: 256
