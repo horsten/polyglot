@@ -1,0 +1,94 @@
+# PR-67 — Seamless +2,000-Step (`24,000 -> 26,000` = `851.97M` Tokens, `~21` min on RTX 5090)
+# `5.0*tau`-Synced Zero-Temperature Solidification Cast off
+# `checkpoints_llm/llm_235m_d16_unified_looped_relusq_carnot_24k/latest.pt` (`PR-65` at `s = 24,000`,
+# keeping `PR-65/latest.pt` 100% untouched as the living Horizon-Free d16 mother trunk).
+# Starts at PR-65's EXACT live s=24,000 Carnot LRs (`muon_lr = 0.00098259`, `adamw_lr = 0.000098259`),
+# linearly quenches both to `0.0` (`cooldown_start_step: 24000, cooldown_start_mult: 1.0, min_lr_ratio: 0.0`),
+# and uses `ema_shadow_decay: 0.9975` (`tau = 400` steps = `5.0 * tau` over 2,000 steps) on `--device 5090`.
+
+model:
+  vocab_size: 32768
+  d_model: 1024
+  n_heads: 16
+  n_kv_heads: null
+  n_layers: 16
+  n_loops: 2
+  d_ff: 4096
+  ffn_type: relu_sq
+  norm_type: rmsnorm
+  norm_eps: 1.0e-6
+  pos_encoding: rope
+  rope_theta: 10000.0
+  max_seq_len: 1024
+  dropout: 0.0
+  attention_dropout: 0.0
+  bias: false
+  tie_embeddings: true
+  scale_embeddings: false
+
+data:
+  data_dir: /home/th/m/trio/triowork/base_data_climbmix
+  extra_data_dirs:
+    - /run/media/th/Library/scratch/polyglot/llm_data/climbmix_extended
+  tokenizer_dir: /home/th/m/trio/triowork/tokenizer
+  eval_bundle_dir: /home/th/m/trio/triowork/eval_bundle
+  sft_cache_dir: /run/media/th/Library/scratch/polyglot/llm_data/sft_tasks
+  seq_len: 1024
+  buffer_size: 1000
+  tokenizer_threads: 4
+  tokenizer_batch_size: 128
+
+optim:
+  muon_backend: custom
+  muon_ortho: polar_express
+  muon_lr: 0.00098259
+  muon_momentum: 0.97
+  muon_nesterov: true
+  muon_ns_steps: 8
+  muon_weight_decay: 0.0
+  muon_wd_schedule: constant
+  muon_wd_min_ratio: 0.0
+  muon_lr_scale: spectral
+  muon_normuon: true
+  muon_beta2: 0.95
+  muon_cautious_wd: false
+  muon_tikhonov_gate: 0.0
+  adamw_lr: 0.000098259
+  adamw_betas: [0.9, 0.95]
+  adamw_eps: 1.0e-8
+  adamw_weight_decay: 0.0
+  scheduler: wsd_linear
+  warmup_steps: 0
+  min_lr_ratio: 0.0
+  cooldown_start_step: 24000
+  cooldown_start_mult: 1.0
+  max_grad_norm: 0.0
+
+training:
+  output_dir: checkpoints_llm/llm_235m_d16_unified_looped_relusq_carnot_solidified_26k
+  archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints_llm
+  seed: 42
+  device: "5090"
+  precision: bf16
+  compile: true
+  max_steps: 26000
+  device_batch_size: 8
+  grad_accum_steps: 4
+  max_grad_norm: 0.0
+  log_every: 100
+  eval_every: 500
+  save_every: 1000
+  eval_tokens: 1048576
+  core_every: 1000
+  core_max_per_task: 150
+  sample_every: 1000
+  sample_max_new_tokens: 24
+  canary_prompts:
+    include: configs/llm_canaries.yaml
+  ema_shadow_decay: 0.9975
+  ema_elastic_pull: 0.06
+  homeostatic_muon_norm: -2.05
+  homeostatic_adamw_norm: -1.60
+  homeostatic_wd_gain: 0.25
+  carnot_control: false
+  carnot_monitor_sequences: 256
