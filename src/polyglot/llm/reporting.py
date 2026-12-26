@@ -19,6 +19,7 @@ import datetime as dt
 import json
 import math
 from pathlib import Path
+import re
 import time
 from typing import Any
 
@@ -143,12 +144,29 @@ def discover_llm_run_dirs(root: str | Path = "checkpoints_llm") -> list[Path]:
     return out
 
 
+def _match_canary_expected(text: str, exp: str) -> bool:
+    """Match `exp` against `text` with numeric/word boundaries for short alphanumeric targets."""
+    needle = str(exp).strip()
+    if not needle:
+        return False
+    if needle.isdigit():
+        return (
+            re.search(
+                rf"(?<![0-9])(?<!\d\.){re.escape(needle)}(?![0-9])(?!\.\d)",
+                text,
+            )
+            is not None
+        )
+    if needle.isalnum():
+        return re.search(rf"\b{re.escape(needle)}\b", text, flags=re.IGNORECASE) is not None
+    return needle.lower() in text.lower()
+
+
 def score_canary_completion(completion: str, expected: Sequence[str]) -> bool:
     """Return True if `completion` matches any expected token/phrase (case-insensitive)."""
     if not expected:
         return bool(completion.strip())
-    comp_low = completion.lower()
-    return any(str(exp).lower() in comp_low for exp in expected if str(exp))
+    return any(_match_canary_expected(completion, str(exp)) for exp in expected if str(exp))
 
 
 def _opt_float(val: Any) -> float | None:

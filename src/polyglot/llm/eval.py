@@ -870,9 +870,10 @@ def evaluate_canary_completions(
             full_text = tokenizer.decode([*non_bos_prompt_ids, *cont_ids]).strip()
 
             expected_list = [str(x) for x in spec.get("expected", [])]
-            haystack = raw_continuation.lower()
             if expected_list:
-                passed = any(exp.lower() in haystack for exp in expected_list if exp)
+                from polyglot.llm.reporting import score_canary_completion
+
+                passed = score_canary_completion(raw_continuation, expected_list)
             else:
                 passed = bool(completion)
 

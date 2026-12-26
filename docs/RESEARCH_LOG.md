@@ -1121,3 +1121,50 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
 - **Explicit Falsification Criteria**:
   - (a) *Zero-shot Translator → Causal LLM Carnot transfer is falsified* if un-solidified `PR-51(6k) val_bpb > PR-50(6k) + 0.015 bpb` (`> +49` mnats worse than fixed-horizon WSD) or `PR-51` fails to lead `PR-50` at `s = 2,000` and `s = 4,000`;
   - (b) *`Law 12e` vocab-scaled sphere-cap stability is falsified* if `T*_val > 1.06` or `||E||_F / E_cap > 1.06`.
+
+
+---
+
+## Appended `PR-50` (`47.19M` WSD-Power Baseline @ `6k` — `100% CONFIRMED`: `val_bpb = 1.0740`, `SRank = 97.25/512`, `CORE = 0.0730` at `59.1%` MFU!) & `PR-51` (Un-Retuned Translator Carnot v4.3 @ `6k` — `T*_val = 1.0062` Confirmed, `val_bpb = 1.0971` Falsified $\to$ Discovery of `Law 12f` Bilateral High-Entropy Carnot Calibration!) Outcomes, Plus `PR-52` (`Law 14c` `K* = 2` Looped Causal Core `8L → 14L_eff`) & `PR-53` (`Law 12f` Bilateral Horizon-Free Carnot) Pre-Registrations (`2026-12-26 03:03 +0100`)
+
+### `[OUTCOME]` for `PR-50` (`llm_47m_wsd_baseline_6k` Underscaled `47.19M` / `30.41M`-Circuit Decoder-Only `CausalTransformer` Fixed-Horizon `wsd_power(1.5)` + Origin WD Baseline, `0 → 6,000` Steps = `196.61M` Tokens on RTX 4090, Pre-Reg `664957b`) — **Verdict: `5/5` PRE-REGISTERED CRITERIA `100% CONFIRMED` — `292.6k tok/s` (`59.1%` BF16 MFU, `0` Recompiles), `6k val_bpb = 1.0740` (`val_loss = 3.5265`, `2.10M`-Tok `val_bpb = 1.08119`), `T*_val = 0.9826`, `56`-Matrix `SRank = 97.25 / 512` (`GD_spikes = 5.80`), & `5,500`-Item 22-Task DCLM `CORE = 0.0730`!**
+- **1. Strict Binary Scoring Across All 5 Pre-Registered `s = 6,000` Criteria (`664957b`)**:
+  - **`tok/s ≥ 180,000` & `MFU ≥ 35%`**: **`CONFIRMED`** (**`292,631 tok/s`, `MFU = 59.1%`** on RTX 4090, `12.6 GB` VRAM, zero mid-run recompiles).
+  - **`6k val_bpb ∈ [1.010, 1.135]` (`val_loss ∈ [3.31, 3.72]`)**: **`CONFIRMED`** (**`1.0740`** online `1.05M`-tok `val_bpb` [`val_loss = 3.5265`, `ppl = 34.00`]; **`1.08119`** offline `2.10M`-tok `val_bpb` [`val_loss = 3.54754`], `S_Muon = 29.11, S_AdamW = 2.91`, `||W||_F = 444.36` [`2.18 × ||W_0||_F`], `||E||_F = 263.55`, `SRank = 97.25 / 512` [`18.99%`], `GD_spikes = 5.80`).
+  - **`In-vivo T*_val ∈ [0.97, 1.05]`**: **`CONFIRMED`** (**`0.9826`**, `bpb(T*) = 1.08088`, only `0.00031 bpb` calibration gap).
+  - **`22-Task DCLM CORE ∈ [0.035, 0.140]`**: **`CONFIRMED`** (**`0.0606`** inline `2,200`-item; **`0.0730`** offline `5,500`-item `max_per_task = 250` — led by `bigbench_cs_algorithms = 0.396`, `piqa = 0.192`, `lambada_openai = 0.176`, `arc_easy = 0.157`, `commonsense_qa = 0.140`, `language_id = 0.124`, `winogrande = 0.104`).
+  - **`16-Prompt Canary Completion Mastery ≥ 12.5%`**: **`CONFIRMED`** (**`37.5%`** raw [`6/16`]; **`31.25%` [`5/16`]** under strict word-boundary numeric scoring: `fact_water_boil` [`"Celsius"`], `fact_dna` [`"acid"`], `winograd_trophy` [`"suitcase"`!], `general_color` [`"white"`], `syntax_agreement` [`"is"`]).
+
+---
+
+### `[OUTCOME]` for `PR-51` (`llm_47m_carnot_v43_6k` Zero-Retuning Translator Carnot v4.3 Transfer on `47.19M`, `0 → 6,000` Steps = `196.61M` Tokens on RTX 5090, Pre-Reg `664957b`) — **Verdict: `Law 12e` Readout Calibration (`T*_val = 1.0062`, `W_cap = 229.23`, `E_cap = 424.25`) `CONFIRMED` (`3/7`), Anytime/Endpoint `val_bpb` (`1.0971` vs. `1.0740`) & `SRank` (`74.00` vs. `97.25`) `FALSIFIED` (`4/7`) — Pinpointing `Law 12f` (Three Exact Open-Domain High-Entropy LLM Carnot Scaling Differences)!**
+- **1. Strict Binary Scoring Across All 7 Pre-Registered Criteria (`664957b`)**:
+  - **`Auto W_cap ∈ [227, 232]` (`229.23`) & `E_cap ∈ [421, 428]` (`424.25`), `||E||/E_cap ≤ 1.035` (`0.832`)**: **`CONFIRMED`** (`||W||/W_cap = 240.47 / 229.23 = 1.049`, slightly above `1.035` under un-cooled `lr_m = 2.95e-3`).
+  - **`Law 12e` In-Vivo `T*_val ∈ [0.98, 1.035]`**: **`CONFIRMED`** (**`1.0062`**, `T*_mon = 0.9961`, `bpb(1) - bpb(T*) = 0.00004 bpb` — near-perfect unit temperature at **`370.9k tok/s` / `59.0%` MFU** on RTX 5090!).
+  - **`6k val_bpb ≤ 1.115`**: **`CONFIRMED`** (`1.0971 ≤ 1.115`).
+  - **`2k/4k` lead over `PR-50` (`1.2202 vs 1.1945`; `1.1332 vs 1.1057`)**, **`6k val_bpb ≤ PR-50 + 0.008` (`1.0971 vs 1.0820`)**, **`SRank ≥ 97.25` (`74.00`)**, & **`5,500`-item `CORE ≥ 0.0680` (`0.0524`, though beating `PR-50` on 6/8 top QA/reasoning tasks: `PIQA 0.200 vs 0.192`, `CommonsenseQA 0.195 vs 0.140`, `ARC-Easy 0.179 vs 0.157`, `CS-Alg 0.400 vs 0.396`)**: **ALL 4 `FALSIFIED`**.
+- **2. Mechanistic Falsification Forensic Audit (`AGENTS.md` §6.2.3) $\to$ Formulation of `Law 12f`**:
+  1. **Asymmetric Phase-1 `knee = 0.50` Trap on `35.6%`-AdamW `32k`-Vocab LLMs**: Because `target_gap = clamp(0.006 + 3.5 * P_1k, ..., 0.080)` stayed pinned at `0.080` across `0..6,000` steps of `3.5`-nat causal LM descent, `c` spent `96%` of the run (`steps 250..5,500`) inside `c ∈ [1.0, 2.0]` — throttling `lr_muon: 0.006 → 0.003` (`S_Muon = 26.91` vs. `29.11`) while leaving **`lr_adamw = 0.00115` (`m_adamw = 1.000`) completely un-cooled (`S_AdamW = 6.78` = `2.33×` `PR-50`, `||E||_F = 353.0`, ending with a `+0.1555`-nat un-quenched thermal cloud!)**.
+  2. **Open-Domain Intrinsic Matrix Rank & Working Radius (`SRank = 97.25`, `||W||_F = 2.18 × ||W_0||_F`)**: Open-domain `ClimbMix` web+code+math uses `1.44×` higher Stable Rank than `da ↔ en` translation; clamping `W_cap = 1.125 × ||W_0||_F = 229.2` at un-cooled `lr_m = 2.95e-3` doubled Riemannian angular jitter ($\Theta_M = 0.1119$ vs. $0.0655$ rad) and left `GD_spikes = 22.21` vs. `5.80`. Both mechanisms are directly tested in `PR-53`!
+
+---
+
+### `PR-52` — Single-Variable Decoder-Only LLM Test of `Law 14c` (`K* = 2` Causal Recursive Picard Looping: `8L → 14L_eff` at Zero Extra 2D Matrix Parameters) (`llm_47m_looped_k2_wsd_6k`: `0 → 6,000` Steps = `196.61M` Tokens on RTX 5090) — **`[PRE-REG]`**
+- **Config & Exact Single-Variable Control**: `configs/llm_47m_looped_k2_wsd_6k.yaml` (**bit-for-bit identical** to `PR-50` `configs/llm_47m_wsd_baseline_6k.yaml`: `d_model = 512, n_heads = 8, n_layers = 8, d_ff = 1792, SwiGLU, dropout = 0.0, tie_embeddings = True`, `muon_lr = 0.012, wd = 0.025 coupled_lr`, `adamw_lr = 0.0012, wd = 0.010`, `wsd_power(1.5)`, `seed = 42`, `32,768` tok/step, `6,000` steps = `196.61M` tokens, changing **ONLY `model.n_loops: 2` [from `1`]** on `--device 5090`: `47,200,768` total params = `+6,144` 1D untied Pass-2 `RMSNorm` gains [`+0.013%`], **bit-identical `30,408,704` 2D Muon circuit params** across `56` matrices, `1 + (6×2) + 1 = 14L_eff` effective causal layers) vs. `PR-50` (`6k` online `val_bpb = 1.0740`, `2.10M`-tok `val_bpb = 1.08119`, `SRank = 97.25`, `5,500`-item `CORE = 0.0730`).
+- **Quantitative Predictions (`s = 6,000`)**:
+  1. **`Law 14c` Open-Domain Causal Picard `val_bpb` Contraction**: **`6k` online `val_bpb ≤ 1.0580`** (`≥ -0.0160 bpb` = **`≥ -52.5` millinats** below `PR-50`'s `1.0740` at zero extra 2D matrix parameters!) and `2.10M`-tok **`val_bpb ≤ 1.0660`** (vs. `1.08119`).
+  2. **Coarse-to-Fine Untied `RMSNorm` Picard Step-Up & Rank Preservation**: **`Pass2_mean - Pass1_mean ≥ +0.050`** across inner blocks `L_1..L_6`, **`SRank ≥ 92.0 / 512`**, and **`T*_val ∈ [0.96, 1.03]`**.
+  3. **Downstream DCLM `CORE` Improvement**: `5,500`-item 22-task **`CORE ≥ 0.0800`** (beating `PR-50`'s `0.0730`).
+- **Explicit Falsification Criteria**:
+  - (a) *`Law 14c` causal Picard contraction on open-domain LLM pretraining is falsified* if `6k` online `val_bpb ≥ 1.0680` (`< 0.0060 bpb` / `< 20` mnats gain over unlooped `PR-50`);
+  - (b) *Two-pass operator specialization is falsified* if `Pass2_mean ≤ Pass1_mean` or `5,500`-item `CORE < 0.0730`.
+
+---
+
+### `PR-53` — LLM-Calibrated Horizon-Free Bilateral Carnot (`Law 12f`: `knee = 1.0`, `muon_lr = 0.012`, `W_cap = -2.15 ||W_0||_F`, `ema = 0.995`, `progress_scale = 0.20`) on Unlooped `8L` `47.19M` (`llm_47m_bilateral_carnot_6k`: `0 → 6,000` Steps = `196.61M` Tokens on RTX 4090) — **`[PRE-REG]`**
+- **Config & Exact Iso-Architecture / Zero-Horizon Control**: `configs/llm_47m_bilateral_carnot_6k.yaml` (identical unlooped `8L` `47,194,624`-parameter `CausalTransformer`, `seed = 42`, `32,768` tok/step, and `6,000` steps as `PR-50` & `PR-51` on `--device 4090`, keeping **`scheduler: constant` [zero knowledge of `max_steps = 6,000` and `0` `VAL` bits!]**, while applying the 3 mechanistic fixes from `PR-51`'s audit: `muon_lr = 0.0120, adamw_lr = 0.00120`, `W_cap = -2.15 ||W_0||_F ≈ 438.1, E_cap = -1.60 ||E_0||_F ≈ 289.6`, `ema = 0.995 / pull = 0.04`, and **Bilateral Synchronous Carnot** `knee = 1.00, p_m = 0.70, p_a = 0.70, gap_min = 0.005, gap_max = 0.040, progress_scale = 0.20, damping = 0.45`).
+- **Quantitative Predictions (`s = 6,000`, Un-Solidified Horizon-Free)**:
+  1. **Closing `≥ 74%` of `PR-51`'s Gap Without Horizon Knowledge**: **`6k` online `val_bpb ≤ 1.0800`** (`≥ -0.0171 bpb` = **`≥ -56.1` millinats** better than `PR-51`'s `1.0971`, within `+0.0060 bpb` of oracle-quenched `PR-50`'s `1.0740` *prior* to solidification!).
+  2. **Thermal-Cloud & Gavish–Donoho De-Spiking**: **`6k carnot_thermal_gap ≤ +0.055`** (`> 65%` reduction from `PR-51`'s `+0.1555`), **`SRank ≥ 88.0 / 512`** (vs. `74.00` in `PR-51`), **`GD_spikes ≤ 12.0`** (vs. `22.21` in `PR-51`), and **`T*_val ∈ [0.97, 1.03]`**.
+  3. **Downstream `CORE` Recovery**: `5,500`-item 22-task **`CORE ≥ 0.0650`** (up from `0.0524` in `PR-51`).
+- **Explicit Falsification Criterion**: *`Law 12f` bilateral LLM Carnot diagnosis is falsified* if `PR-53` `6k` online `val_bpb > 1.0860`, `SRank < 82.0`, or `GD_spikes > 16.0`.
