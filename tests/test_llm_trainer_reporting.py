@@ -21,8 +21,12 @@ from polyglot.llm.config import (
 )
 from polyglot.llm.reporting import (
     GPT2_124M_CORE_REF,
+    GPT2_LARGE_CORE_REF,
+    GPT2_MEDIUM_CORE_REF,
+    GPT2_XL_CORE_REF,
     build_llm_comparison_bundle,
     generate_llm_reports,
+    load_gpt2_core_references,
 )
 from polyglot.llm.tokenizer import LLMTokenizer
 from polyglot.llm.trainer import LLMTrainer
@@ -377,13 +381,46 @@ def test_generate_llm_reports_html_and_markdown(tmp_path: Path) -> None:
     assert "EMA Belay" in b_labels
     assert "Solidified" in b_labels
 
+    assert GPT2_124M_CORE_REF == pytest.approx(0.1139)
+    assert GPT2_MEDIUM_CORE_REF == pytest.approx(0.1849)
+    assert GPT2_LARGE_CORE_REF == pytest.approx(0.2146)
+    assert GPT2_XL_CORE_REF == pytest.approx(0.2565)
+
     html_txt = html_out.read_text(encoding="utf-8")
     assert "<!DOCTYPE html>" in html_txt
     assert "chart-bpb" in html_txt
     assert "chart-nll" in html_txt
     assert "chart-cap" in html_txt
     assert "chart-telem" in html_txt
+    # Top module navigation tabs parity
+    for mod in ("overview", "core", "head2head", "timeline", "snapshot", "all"):
+        assert f'data-mod="{mod}"' in html_txt
+    # localStorage persistence & reset view hooks
+    assert "polyglot_llm_report_state_v1" in html_txt
+    assert "loadPersistedState" in html_txt
+    assert "savePersistedState" in html_txt
+    assert "reset-view-btn" in html_txt
+    # Interactive SVG chart zoom, wheel-zoom, Y-caps, X-windows & high-contrast gold ★ color
+    assert "wheel-zoom-btn" in html_txt
+    assert "reset-zoom-btn" in html_txt
+    assert "zoom-box" in html_txt
+    assert 'data-ycap="endgame"' in html_txt
+    assert 'data-xwin="cont20k"' in html_txt
+    assert "--run-star: #facc15" in html_txt
+    assert "--run-star: #ca8a04" in html_txt
+    # No-scroll stacked canary cards, transitions timeline & sticky/transposed CORE matrix
+    assert "Stacked Cards (No Scroll)" in html_txt
+    assert "Transitions only (compact)" in html_txt
+    assert "Transposed (Runs as Rows)" in html_txt
+    assert "run-comp-grid" in html_txt
+    assert "sticky-col" in html_txt
+    # Accurate 4-tier OpenAI GPT-2 CORE reference benchmarks
     assert str(GPT2_124M_CORE_REF) in html_txt
+    assert str(GPT2_MEDIUM_CORE_REF) in html_txt
+    assert str(GPT2_LARGE_CORE_REF) in html_txt
+    assert str(GPT2_XL_CORE_REF) in html_txt
+    assert "GPT-2 124M" in html_txt
+    assert "GPT-2 XL 1.5B" in html_txt
     assert "hellaswag_zeroshot" in html_txt
     assert "looped_carnot_relusq" in html_txt
     assert "Looped K=2" in html_txt
@@ -394,6 +431,9 @@ def test_generate_llm_reports_html_and_markdown(tmp_path: Path) -> None:
     assert "looped_carnot_relusq" in md_txt
     assert "hellaswag_zeroshot" in md_txt
     assert f"{GPT2_124M_CORE_REF:.4f}" in md_txt
+    assert f"{GPT2_MEDIUM_CORE_REF:.4f}" in md_txt
+    assert f"{GPT2_LARGE_CORE_REF:.4f}" in md_txt
+    assert f"{GPT2_XL_CORE_REF:.4f}" in md_txt
     assert "Paris, the historic capital." in md_txt
 
     # Verify automatic root discovery works cleanly too
@@ -656,5 +696,114 @@ def test_homeostatic_dead_zone_and_carnot_handoff_continuity(tmp_path: Path) -> 
     assert a_hi == pytest.approx(1.0)
     assert m_lo == pytest.approx(m_hi, abs=1e-5)
     assert a_lo == pytest.approx(a_hi, abs=1e-5)
+
+
+def test_llm_reporting_smart_presets_gpt2_refs_and_js_syntax(tmp_path: Path) -> None:
+    """Verify 10+ run smart presets, standalone/CSV GPT-2 reference loader, and valid inline JS."""
+    import re
+    import shutil
+    import subprocess
+
+    # 1. Verify standalone fallback when eval_bundle directory does not exist
+    refs_fallback = load_gpt2_core_references(
+        [tmp_path / "missing_eval_bundle"], include_default_dir=False
+    )
+    assert [r["id"] for r in refs_fallback] == [
+        "gpt2_124m",
+        "gpt2_355m",
+        "gpt2_774m",
+        "gpt2_1500m",
+    ]
+    assert refs_fallback[0]["coreMetric"] == pytest.approx(0.1139)
+    assert refs_fallback[1]["coreMetric"] == pytest.approx(0.1849)
+    assert refs_fallback[2]["coreMetric"] == pytest.approx(0.2146)
+    assert refs_fallback[3]["coreMetric"] == pytest.approx(0.2565)
+    assert len(refs_fallback[0]["tasks"]) == 22
+    assert refs_fallback[0]["tasks"]["arc_easy"] == pytest.approx(0.216611, abs=1e-5)
+
+    # 2. Verify CSV override when custom openai-community-gpt2.csv exists
+    custom_bundle_dir = tmp_path / "custom_eval_bundle"
+    custom_bundle_dir.mkdir(parents=True)
+    (custom_bundle_dir / "openai-community-gpt2.csv").write_text(
+        "Task, Accuracy, Centered\n"
+        "arc_easy, 0.412500, 0.217000\n"
+        "CORE, , 0.114200\n",
+        encoding="utf-8",
+    )
+    refs_csv = load_gpt2_core_references([custom_bundle_dir])
+    assert refs_csv[0]["coreMetric"] == pytest.approx(0.1142)
+    assert refs_csv[0]["tasks"]["arc_easy"] == pytest.approx(0.2170)
+
+    # 3. Create 12 synthetic runs across d16, d12, and d8 to verify smart first-visit selection
+    runs_root = tmp_path / "many_runs"
+    specs = [
+        ("llm_235m_d16_unified_carnot_60k", 1024, 16, True, "constant", 40000, 60000, 0.858),
+        ("llm_235m_d16_unified_solidified_26k", 1024, 16, False, "wsd_linear", 26000, 26000, 0.876),
+        ("llm_235m_d16_wsd_baseline_24k", 1024, 16, False, "wsd_power", 24000, 24000, 0.921),
+        ("llm_110m_d12_unified_carnot_60k", 768, 12, True, "constant", 42000, 60000, 0.892),
+        ("llm_110m_d12_unified_solidified_26k", 768, 12, False, "wsd_linear", 26000, 26000, 0.908),
+        ("llm_110m_d12_wsd_baseline_24k", 768, 12, False, "wsd_power", 24000, 24000, 0.937),
+        ("llm_47m_unified_k3_solidified_7k", 512, 8, False, "wsd_linear", 7000, 7000, 1.024),
+        ("llm_47m_unified_k2_solidified_7k", 512, 8, False, "wsd_linear", 7000, 7000, 1.028),
+        ("llm_47m_wsd_baseline_6k", 512, 8, False, "wsd_power", 6000, 6000, 1.074),
+        ("llm_47m_ablation_a_6k", 512, 8, True, "constant", 6000, 6000, 1.089),
+        ("llm_47m_ablation_b_6k", 512, 8, True, "constant", 6000, 6000, 1.097),
+        ("llm_47m_ablation_c_6k", 512, 8, True, "constant", 6000, 6000, 1.105),
+    ]
+    for name, dm, nl, carnot, sched, step, max_s, bpb in specs:
+        rdir = runs_root / name
+        rdir.mkdir(parents=True)
+        PolyglotLLMConfig(
+            model=LLMModelConfig(d_model=dm, n_heads=8, n_layers=nl, n_loops=2, d_ff=dm * 3),
+            optim=OptimConfig(scheduler=sched),
+            training=LLMTrainingConfig(
+                output_dir=str(rdir),
+                max_steps=max_s,
+                carnot_control=carnot,
+                ema_shadow_decay=0.99 if carnot else 0.0,
+            ),
+        ).save_yaml(rdir / "config.yaml")
+        (rdir / "metrics.jsonl").write_text(
+            json.dumps(
+                {
+                    "type": "eval",
+                    "step": step,
+                    "val_bpb": bpb,
+                    "val_loss": bpb * 3.1,
+                    "core_metric": 0.145 if dm == 1024 else 0.08,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    html_out = tmp_path / "many.html"
+    bundle = generate_llm_reports(root=runs_root, html_path=html_out, markdown_path=None)
+    assert len(bundle.runs) == 12
+    vis_names = {r.name for r in bundle.runs if r.default_visible}
+    assert 6 <= len(vis_names) <= 10
+    assert "llm_235m_d16_unified_carnot_60k" in vis_names
+    assert "llm_235m_d16_wsd_baseline_24k" in vis_names
+    assert "llm_110m_d12_unified_carnot_60k" in vis_names
+    assert "llm_110m_d12_wsd_baseline_24k" in vis_names
+    assert "llm_47m_unified_k3_solidified_7k" in vis_names
+    assert "llm_47m_wsd_baseline_6k" in vis_names
+    assert "llm_47m_ablation_c_6k" not in vis_names
+
+    # 4. Validate embedded <script> JS syntax via `node --check` when node is available
+    html_text = html_out.read_text(encoding="utf-8")
+    m = re.search(r"<script>([\s\S]*?)</script>", html_text)
+    assert m is not None
+    js_path = tmp_path / "dashboard_check.js"
+    js_path.write_text(m.group(1), encoding="utf-8")
+    if shutil.which("node"):
+        proc = subprocess.run(
+            ["node", "--check", str(js_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+
 
 

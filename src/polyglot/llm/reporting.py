@@ -3,10 +3,12 @@
 Scans `checkpoints_llm/*` (or explicit run directories), parses `config.yaml` and
 deduplicated `metrics.jsonl` telemetry, and generates:
   1. `reports/llm_comparison.html` — zero-dependency standalone dark/light interactive
-     dashboard with feature-badged Run Cards, synced SVG hover crosshairs, X-axis toggles
-     (Steps, Tokens in M, Training PFLOPs), `★` anchor delta mode, DCLM 22-task `CORE`
-     breakdown table (with GPT-2 124M `0.2565` reference), and interactive 16-prompt
-     Canary Completion Evolution Timelines & Step Snapshot Slider.
+     dashboard with sticky module navigation tabs (`Overview & Curves`, `22-Task CORE Matrix`,
+     `Canary Head-to-Head`, `Canary Timelines`, `Step Snapshot`, `All-in-One`), full
+     `localStorage` state persistence, smart run-selection presets, 2D drag-box / cursor-wheel /
+     Shift+drag chart zoom & pan with perceptual run colors and high-contrast gold `★` anchor,
+     4-tier OpenAI GPT-2 `CORE` reference benchmarks (`124M`, `355M`, `774M`, `1.5B`), and
+     responsive zero-horizontal-scroll canary completion cards.
   2. `reports/llm_comparison.md` — clean GitHub-Flavored Markdown leaderboard, run config
      summary, `CORE` task matrix, validation trajectory, and side-by-side canary completions.
 """
@@ -14,6 +16,7 @@ deduplicated `metrics.jsonl` telemetry, and generates:
 from __future__ import annotations
 
 from collections.abc import Sequence
+import csv
 from dataclasses import dataclass, field
 import datetime as dt
 import json
@@ -25,7 +28,210 @@ from typing import Any
 
 from polyglot.llm.config import PolyglotLLMConfig, default_llm_canaries
 
-GPT2_124M_CORE_REF: float = 0.2565
+# Official DCLM 22-task centered CORE scores for OpenAI GPT-2 family
+GPT2_124M_CORE_REF: float = 0.1139
+GPT2_MEDIUM_CORE_REF: float = 0.1849
+GPT2_LARGE_CORE_REF: float = 0.2146
+GPT2_XL_CORE_REF: float = 0.2565
+
+DEFAULT_EVAL_BUNDLE_DIR = Path("/home/th/m/trio/triowork/eval_bundle")
+
+# Standalone embedded 22-task centered CORE scores from `openai-community-gpt2*.csv`
+_EMBEDDED_GPT2_CORE_REFS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "gpt2_124m",
+        "label": "GPT-2 124M",
+        "short": "124M",
+        "paramsM": 124,
+        "csvFile": "openai-community-gpt2.csv",
+        "coreMetric": GPT2_124M_CORE_REF,
+        "tasks": {
+            "hellaswag_zeroshot": 0.078006,
+            "jeopardy": 0.001889,
+            "bigbench_qa_wikidata": 0.282663,
+            "arc_easy": 0.216611,
+            "arc_challenge": -0.037543,
+            "copa": 0.200000,
+            "commonsense_qa": 0.030508,
+            "piqa": 0.245919,
+            "openbook_qa": 0.037333,
+            "lambada_openai": 0.322919,
+            "hellaswag": 0.077209,
+            "winograd": 0.157509,
+            "winogrande": -0.027624,
+            "bigbench_dyck_languages": 0.155000,
+            "agi_eval_lsat_ar": 0.032609,
+            "bigbench_cs_algorithms": 0.419697,
+            "bigbench_operators": 0.085714,
+            "bigbench_repeat_copy_logic": 0.031250,
+            "squad": 0.058278,
+            "coqa": 0.133659,
+            "boolq": -0.178175,
+            "bigbench_language_identification": 0.182178,
+        },
+    },
+    {
+        "id": "gpt2_355m",
+        "label": "GPT-2 Med 355M",
+        "short": "355M",
+        "paramsM": 355,
+        "csvFile": "openai-community-gpt2-medium.csv",
+        "coreMetric": GPT2_MEDIUM_CORE_REF,
+        "tasks": {
+            "hellaswag_zeroshot": 0.186667,
+            "jeopardy": 0.044000,
+            "bigbench_qa_wikidata": 0.428000,
+            "arc_easy": 0.306667,
+            "arc_challenge": 0.016000,
+            "copa": 0.320000,
+            "commonsense_qa": -0.005000,
+            "piqa": 0.340000,
+            "openbook_qa": 0.077333,
+            "lambada_openai": 0.426000,
+            "hellaswag": 0.193333,
+            "winograd": 0.311355,
+            "winogrande": 0.042000,
+            "bigbench_dyck_languages": 0.170000,
+            "agi_eval_lsat_ar": 0.038043,
+            "bigbench_cs_algorithms": 0.456000,
+            "bigbench_operators": 0.100000,
+            "bigbench_repeat_copy_logic": 0.062500,
+            "squad": 0.169000,
+            "coqa": 0.227000,
+            "boolq": -0.036842,
+            "bigbench_language_identification": 0.195820,
+        },
+    },
+    {
+        "id": "gpt2_774m",
+        "label": "GPT-2 Large 774M",
+        "short": "774M",
+        "paramsM": 774,
+        "csvFile": "openai-community-gpt2-large.csv",
+        "coreMetric": GPT2_LARGE_CORE_REF,
+        "tasks": {
+            "hellaswag_zeroshot": 0.253333,
+            "jeopardy": 0.045000,
+            "bigbench_qa_wikidata": 0.480000,
+            "arc_easy": 0.380000,
+            "arc_challenge": 0.018667,
+            "copa": 0.340000,
+            "commonsense_qa": 0.087500,
+            "piqa": 0.396000,
+            "openbook_qa": 0.090667,
+            "lambada_openai": 0.488000,
+            "hellaswag": 0.258667,
+            "winograd": 0.377289,
+            "winogrande": 0.082000,
+            "bigbench_dyck_languages": 0.225000,
+            "agi_eval_lsat_ar": 0.070652,
+            "bigbench_cs_algorithms": 0.440000,
+            "bigbench_operators": 0.114286,
+            "bigbench_repeat_copy_logic": 0.062500,
+            "squad": 0.235000,
+            "coqa": 0.230000,
+            "boolq": -0.139474,
+            "bigbench_language_identification": 0.187019,
+        },
+    },
+    {
+        "id": "gpt2_1500m",
+        "label": "GPT-2 XL 1.5B",
+        "short": "1.5B",
+        "paramsM": 1558,
+        "csvFile": "openai-community-gpt2-xl.csv",
+        "coreMetric": GPT2_XL_CORE_REF,
+        "tasks": {
+            "hellaswag_zeroshot": 0.336000,
+            "jeopardy": 0.092000,
+            "bigbench_qa_wikidata": 0.531000,
+            "arc_easy": 0.460000,
+            "arc_challenge": 0.065333,
+            "copa": 0.340000,
+            "commonsense_qa": 0.033750,
+            "piqa": 0.450000,
+            "openbook_qa": 0.128000,
+            "lambada_openai": 0.523000,
+            "hellaswag": 0.349333,
+            "winograd": 0.428571,
+            "winogrande": 0.138000,
+            "bigbench_dyck_languages": 0.247000,
+            "agi_eval_lsat_ar": 0.092391,
+            "bigbench_cs_algorithms": 0.417000,
+            "bigbench_operators": 0.157143,
+            "bigbench_repeat_copy_logic": 0.093750,
+            "squad": 0.309000,
+            "coqa": 0.280000,
+            "boolq": -0.002632,
+            "bigbench_language_identification": 0.174917,
+        },
+    },
+)
+
+
+def load_gpt2_core_references(
+    eval_bundle_dirs: Sequence[str | Path] | None = None,
+    *,
+    include_default_dir: bool = True,
+) -> list[dict[str, Any]]:
+    """Load 22-task centered DCLM `CORE` benchmarks for GPT-2 (124M, 355M, 774M, 1.5B).
+
+    Reads `openai-community-gpt2*.csv` from `eval_bundle_dirs` (or
+    `/home/th/m/trio/triowork/eval_bundle`) when present on disk, and falls back
+    seamlessly to `_EMBEDDED_GPT2_CORE_REFS` so `reporting.py` remains 100% standalone.
+    """
+    candidates: list[Path] = []
+    if eval_bundle_dirs:
+        for d in eval_bundle_dirs:
+            if d:
+                p = Path(d)
+                if p not in candidates:
+                    candidates.append(p)
+    if include_default_dir and DEFAULT_EVAL_BUNDLE_DIR not in candidates:
+        candidates.append(DEFAULT_EVAL_BUNDLE_DIR)
+
+    refs: list[dict[str, Any]] = []
+    for base_spec in _EMBEDDED_GPT2_CORE_REFS:
+        entry: dict[str, Any] = {
+            "id": str(base_spec["id"]),
+            "label": str(base_spec["label"]),
+            "short": str(base_spec["short"]),
+            "paramsM": int(base_spec["paramsM"]),
+            "coreMetric": float(base_spec["coreMetric"]),
+            "tasks": dict(base_spec["tasks"]),
+        }
+        csv_name = str(base_spec["csvFile"])
+        for cdir in candidates:
+            csv_path = cdir / csv_name
+            try:
+                if not csv_path.is_file():
+                    continue
+                parsed_tasks: dict[str, float] = {}
+                parsed_core: float | None = None
+                with csv_path.open("r", encoding="utf-8", errors="ignore") as fh:
+                    reader = csv.reader(fh)
+                    for row in reader:
+                        if len(row) < 3:
+                            continue
+                        t_name = row[0].strip()
+                        if not t_name or t_name.lower() == "task":
+                            continue
+                        val = _opt_float(row[2].strip())
+                        if val is None:
+                            continue
+                        if t_name.upper() == "CORE":
+                            parsed_core = round(val, 4)
+                        else:
+                            parsed_tasks[t_name] = round(val, 6)
+                if parsed_tasks:
+                    entry["tasks"].update(parsed_tasks)
+                if parsed_core is not None:
+                    entry["coreMetric"] = parsed_core
+                break
+            except OSError:
+                continue
+        refs.append(entry)
+    return refs
 
 
 @dataclass(frozen=True)
@@ -112,6 +318,12 @@ class LLMRunSummary:
     best_canary_pct: float | None = None
     best_canary_step: int | None = None
     is_active: bool = False
+    est_params: int = 0
+    scale_bracket: str = "d8"
+    has_carnot: bool = False
+    is_unified: bool = False
+    is_wsd_baseline: bool = False
+    default_visible: bool = True
     feature_tags: list[dict[str, str]] = field(default_factory=list)
     train_points: dict[int, LLMTrainPoint] = field(default_factory=dict)
     evals: dict[int, LLMEvalPoint] = field(default_factory=dict)
@@ -126,6 +338,7 @@ class LLMComparisonBundle:
     runs: list[LLMRunSummary]
     all_eval_steps: list[int]
     core_tasks: list[str]
+    gpt2_refs: list[dict[str, Any]] = field(default_factory=load_gpt2_core_references)
 
 
 def discover_llm_run_dirs(root: str | Path = "checkpoints_llm") -> list[Path]:
@@ -347,6 +560,90 @@ def _estimate_model_params(cfg: PolyglotLLMConfig | None) -> int:
     ffn = (3 * d * m.d_ff) if m.ffn_type == "swiglu" else (2 * d * m.d_ff)
     emb = m.vocab_size * d * (1 if m.tie_embeddings else 2)
     return emb + m.n_layers * (attn + ffn + 2 * d) + d
+
+
+def _classify_run_regimes(
+    name: str,
+    cfg: PolyglotLLMConfig | None,
+    est_params: int,
+) -> tuple[str, bool, bool, bool]:
+    """Classify `(scale_bracket, has_carnot, is_unified, is_wsd_baseline)` for preset filtering."""
+    low = name.lower()
+    if (
+        "d16" in low
+        or "235m" in low
+        or est_params >= 175_000_000
+        or (cfg is not None and cfg.model.d_model >= 960)
+    ):
+        scale = "d16"
+    elif (
+        "d12" in low
+        or "110m" in low
+        or 90_000_000 <= est_params < 175_000_000
+        or (cfg is not None and cfg.model.d_model >= 700)
+    ):
+        scale = "d12"
+    else:
+        scale = "d8"
+
+    has_carnot = bool(cfg is not None and cfg.training.carnot_control) or ("carnot" in low)
+    is_unified = ("unified" in low) or bool(
+        cfg is not None
+        and cfg.model.n_loops > 1
+        and cfg.model.ffn_type == "relu_sq"
+        and (
+            cfg.training.carnot_control
+            or cfg.training.ema_shadow_decay > 0.0
+            or cfg.training.homeostatic_muon_norm != 0.0
+        )
+    )
+    is_wsd = (
+        ("wsd" in low)
+        or ("baseline" in low)
+        or bool(
+            cfg is not None
+            and not has_carnot
+            and not is_unified
+            and ("wsd" in cfg.optim.scheduler or cfg.optim.scheduler == "constant")
+        )
+    )
+    return scale, has_carnot, is_unified, is_wsd
+
+
+def _assign_default_visibility(runs: list[LLMRunSummary]) -> None:
+    """Select ~8-10 flagship, active, and WSD baseline runs on first visit when 10+ runs exist."""
+    if len(runs) < 10:
+        for r in runs:
+            r.default_visible = True
+        return
+
+    selected: set[str] = {r.name for r in runs if r.is_active}
+    for bracket in ("d16", "d12", "d8"):
+        b_runs = [r for r in runs if r.scale_bracket == bracket]
+        if not b_runs:
+            continue
+        ranked = sorted(
+            b_runs,
+            key=lambda x: (
+                x.best_val_bpb if x.best_val_bpb is not None else 999.0,
+                -x.latest_step,
+                x.name,
+            ),
+        )
+        for top_r in ranked[:2]:
+            selected.add(top_r.name)
+        explicit_base = [r for r in ranked if "baseline" in r.name.lower()]
+        wsd_candidates = explicit_base or [
+            r for r in ranked if r.is_wsd_baseline and not r.has_carnot
+        ]
+        if wsd_candidates:
+            selected.add(wsd_candidates[0].name)
+
+    if not selected and runs:
+        selected.add(runs[0].name)
+
+    for r in runs:
+        r.default_visible = r.name in selected
 
 
 def _normalize_eval_samples(
@@ -751,6 +1048,10 @@ def _parse_single_llm_run(
         except OSError:
             is_active = False
 
+    scale_bracket, has_carnot, is_unified, is_wsd = _classify_run_regimes(
+        run_dir.name, cfg, est_params
+    )
+
     return LLMRunSummary(
         name=run_dir.name,
         run_dir=run_dir,
@@ -773,6 +1074,11 @@ def _parse_single_llm_run(
         best_canary_pct=best_canary,
         best_canary_step=best_canary_step,
         is_active=is_active,
+        est_params=est_params,
+        scale_bracket=scale_bracket,
+        has_carnot=has_carnot,
+        is_unified=is_unified,
+        is_wsd_baseline=is_wsd,
         feature_tags=extract_llm_feature_tags(cfg, final_lr_muon=final_lr_m),
         train_points=train_by_step,
         evals=eval_by_step,
@@ -813,14 +1119,19 @@ def build_llm_comparison_bundle(
         )
         for rdir in resolved_dirs
     ]
+    _assign_default_visibility(runs)
 
     all_eval_steps_set: set[int] = set()
     core_tasks_set: set[str] = set()
+    bundle_dirs: list[str] = []
     for run in runs:
         all_eval_steps_set.update(run.evals.keys())
         for ev in run.evals.values():
             core_tasks_set.update(ev.core_centered.keys())
+        if run.config is not None and run.config.data.eval_bundle_dir:
+            bundle_dirs.append(run.config.data.eval_bundle_dir)
 
+    gpt2_refs = load_gpt2_core_references(bundle_dirs)
     now_str = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     return LLMComparisonBundle(
         generated_at=now_str,
@@ -828,6 +1139,7 @@ def build_llm_comparison_bundle(
         runs=runs,
         all_eval_steps=sorted(all_eval_steps_set),
         core_tasks=sorted(core_tasks_set),
+        gpt2_refs=gpt2_refs,
     )
 
 
@@ -923,7 +1235,13 @@ def render_llm_markdown_report(bundle: LLMComparisonBundle) -> str:
     if bundle.core_tasks:
         lines.extend(
             [
-                f"## 3. DCLM 22-Task `CORE` Centered Accuracy Breakdown *(GPT-2 124M ref: `{GPT2_124M_CORE_REF:.4f}`)*",
+                (
+                    "## 3. DCLM 22-Task `CORE` Centered Accuracy Breakdown "
+                    f"*(OpenAI GPT-2 124M: `{GPT2_124M_CORE_REF:.4f}` · "
+                    f"Medium 355M: `{GPT2_MEDIUM_CORE_REF:.4f}` · "
+                    f"Large 774M: `{GPT2_LARGE_CORE_REF:.4f}` · "
+                    f"XL 1.5B: `{GPT2_XL_CORE_REF:.4f}`)*"
+                ),
                 "",
             ]
         )
@@ -1099,15 +1417,26 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
                 "bestCanaryPct": r.best_canary_pct,
                 "bestCanaryStep": r.best_canary_step,
                 "isActive": r.is_active,
+                "estParams": r.est_params,
+                "scaleBracket": r.scale_bracket,
+                "hasCarnot": r.has_carnot,
+                "isUnified": r.is_unified,
+                "isWsdBaseline": r.is_wsd_baseline,
+                "defaultVisible": r.default_visible,
                 "featureTags": r.feature_tags,
                 "trainPoints": train_list,
                 "evals": evals_dict,
             }
         )
 
+    gpt2_refs = bundle.gpt2_refs or load_gpt2_core_references()
     return {
         "generatedAt": bundle.generated_at,
         "gpt2CoreRef": GPT2_124M_CORE_REF,
+        "gpt2MediumCoreRef": GPT2_MEDIUM_CORE_REF,
+        "gpt2LargeCoreRef": GPT2_LARGE_CORE_REF,
+        "gpt2XlCoreRef": GPT2_XL_CORE_REF,
+        "gpt2CoreRefs": gpt2_refs,
         "prompts": prompts_json,
         "runs": runs_json,
         "allEvalSteps": bundle.all_eval_steps,
@@ -1115,7 +1444,7 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
     }
 
 
-_LLM_HTML_TEMPLATE = """<!DOCTYPE html>
+_LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -1126,38 +1455,92 @@ _LLM_HTML_TEMPLATE = """<!DOCTYPE html>
       --bg: #0b0f17;
       --surface: #121826;
       --surface-2: #1a2234;
+      --surface-3: #202a40;
       --border: #263147;
       --text: #e6edf7;
       --muted: #93a3bd;
       --accent: #38bdf8;
-      --star: #ffe600;
+      --run-0: #38bdf8;
+      --run-1: #10b981;
+      --run-2: #a855f7;
+      --run-3: #f43f5e;
+      --run-4: #f97316;
+      --run-5: #22d3ee;
+      --run-6: #84cc16;
+      --run-7: #ec4899;
+      --run-8: #3b82f6;
+      --run-9: #2dd4bf;
+      --run-10: #818cf8;
+      --run-11: #fb7185;
+      --run-12: #c084fc;
+      --run-13: #4ade80;
+      --run-14: #f59e0b;
+      --run-15: #e879f9;
+      --run-16: #06b6d4;
+      --run-17: #e2e8f0;
+      --run-18: #fb923c;
+      --run-19: #a3e635;
+      --run-star: #facc15;
+      --star-bg: rgba(250, 204, 21, 0.11);
+      --star-border: rgba(250, 204, 21, 0.42);
       --good-bg: rgba(16, 185, 129, 0.16);
       --good-fg: #34d399;
       --warn-bg: rgba(245, 158, 11, 0.18);
       --warn-fg: #fbbf24;
+      --bad-bg: rgba(244, 63, 94, 0.15);
+      --bad-fg: #fb7185;
       --info-bg: rgba(56, 189, 248, 0.16);
       --info-fg: #7dd3fc;
       --violet-bg: rgba(168, 85, 247, 0.16);
       --violet-fg: #d8b4fe;
+      --ref-bg: rgba(99, 102, 241, 0.08);
+      --ref-hdr: rgba(99, 102, 241, 0.15);
       --code-bg: #0f1522;
     }
     html.light {
       --bg: #f6f8fc;
       --surface: #ffffff;
       --surface-2: #eef2f9;
+      --surface-3: #e4ebf6;
       --border: #d7e0ee;
       --text: #0f172a;
       --muted: #52627a;
       --accent: #0284c7;
-      --star: #ca8a04;
+      --run-0: #0284c7;
+      --run-1: #059669;
+      --run-2: #7c3aed;
+      --run-3: #e11d48;
+      --run-4: #ea580c;
+      --run-5: #0891b2;
+      --run-6: #65a30d;
+      --run-7: #db2777;
+      --run-8: #2563eb;
+      --run-9: #0d9488;
+      --run-10: #4f46e5;
+      --run-11: #be123c;
+      --run-12: #9333ea;
+      --run-13: #16a34a;
+      --run-14: #d97706;
+      --run-15: #c026d3;
+      --run-16: #0e7490;
+      --run-17: #334155;
+      --run-18: #c2410c;
+      --run-19: #4d7c0f;
+      --run-star: #ca8a04;
+      --star-bg: rgba(202, 138, 4, 0.09);
+      --star-border: rgba(202, 138, 4, 0.45);
       --good-bg: rgba(5, 150, 105, 0.12);
       --good-fg: #047857;
       --warn-bg: rgba(217, 119, 6, 0.14);
       --warn-fg: #b45309;
+      --bad-bg: rgba(225, 29, 72, 0.11);
+      --bad-fg: #be123c;
       --info-bg: rgba(2, 132, 199, 0.12);
       --info-fg: #0369a1;
       --violet-bg: rgba(124, 58, 237, 0.12);
       --violet-fg: #6d28d9;
+      --ref-bg: rgba(79, 70, 229, 0.05);
+      --ref-hdr: rgba(79, 70, 229, 0.11);
       --code-bg: #f1f5f9;
     }
     * { box-sizing: border-box; }
@@ -1169,12 +1552,12 @@ _LLM_HTML_TEMPLATE = """<!DOCTYPE html>
       font-size: 13.5px;
       line-height: 1.5;
     }
-    .wrap { max-width: 1460px; margin: 0 auto; padding: 20px 24px 52px; }
+    .wrap { max-width: 1480px; margin: 0 auto; padding: 18px 22px 54px; }
     header {
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start;
-      gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 16px;
+      gap: 12px; padding-bottom: 13px; border-bottom: 1px solid var(--border); margin-bottom: 14px;
     }
-    h1 { font-size: 20px; font-weight: 700; margin: 0 0 4px 0; }
+    h1 { font-size: 20px; font-weight: 700; margin: 0 0 3px 0; letter-spacing: -0.01em; }
     h2 { font-size: 14.5px; font-weight: 650; margin: 0; }
     .sub { color: var(--muted); font-size: 12px; }
     code, .mono {
@@ -1189,99 +1572,276 @@ _LLM_HTML_TEMPLATE = """<!DOCTYPE html>
       background: var(--surface); color: var(--text); border: 1px solid var(--border);
       border-radius: 7px; padding: 5px 10px; font-size: 12px;
     }
-    button { cursor: pointer; transition: background 0.12s, border-color 0.12s; }
-    button:hover { background: var(--surface-2); }
+    input[type="search"] { background: var(--code-bg); min-width: 220px; }
+    button { cursor: pointer; transition: background 0.12s, border-color 0.12s, opacity 0.12s; }
+    button:hover:not(:disabled) { background: var(--surface-2); }
+    button:disabled { opacity: 0.45; cursor: default; }
     button.active {
       background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600;
     }
+    .mini-btn { padding: 3px 8px; font-size: 11px; border-radius: 6px; }
     .toolbar {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-      gap: 10px; background: var(--surface); border: 1px solid var(--border);
-      border-radius: 11px; padding: 10px 14px; margin-bottom: 14px;
+      gap: 9px 12px; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 11px; padding: 10px 14px; margin-bottom: 12px;
     }
-    .btn-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .btn-group { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+    .module-nav {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 11px;
+      padding: 8px 10px; margin-bottom: 14px;
+      position: sticky; top: 8px; z-index: 30;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.22);
+    }
+    .module-nav button {
+      font-size: 12.5px; font-weight: 600; padding: 6px 12px; border-radius: 8px;
+    }
     .run-pill {
       display: inline-flex; align-items: center; gap: 6px; border-radius: 999px;
-      padding: 4px 11px; font-weight: 600; background: var(--surface-2);
+      padding: 4px 10px; font-size: 12px; font-weight: 560;
+      border: 1.5px solid var(--border); background: var(--surface-2);
     }
-    .run-pill.off { opacity: 0.42; background: transparent; border-style: dashed; }
-    .run-dot { display: inline-block; width: 9px; height: 9px; border-radius: 999px; }
+    .run-pill.off {
+      opacity: 0.44; background: transparent; border-style: dashed; color: var(--muted);
+    }
+    .run-pill:hover { opacity: 1; }
+    .run-dot { display: inline-block; width: 9px; height: 9px; border-radius: 999px; flex-shrink: 0; }
+    .scale-tag {
+      font-size: 10px; font-weight: 650; padding: 0 5px; border-radius: 4px;
+      background: var(--code-bg); color: var(--muted); border: 1px solid var(--border);
+    }
     .cards-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
-      gap: 13px; margin-bottom: 16px;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 12px; margin-bottom: 14px;
     }
     .card {
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: 11px; padding: 14px 16px;
+      border-radius: 11px; padding: 13px 15px;
     }
+    .card.is-star-card { border-color: var(--star-border); }
     .progress-track {
       height: 6px; background: var(--surface-2); border-radius: 999px;
-      overflow: hidden; margin: 9px 0;
+      overflow: hidden; margin: 8px 0;
     }
     .progress-bar { height: 100%; border-radius: 999px; }
     .stat-grid {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 8px;
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px;
     }
-    .stat-box { background: var(--surface-2); border-radius: 7px; padding: 6px 8px; }
+    .stat-box { background: var(--surface-2); border-radius: 7px; padding: 5px 8px; }
     .stat-label { color: var(--muted); font-size: 10.5px; display: block; }
-    .stat-val { font-weight: 650; font-size: 12px; font-variant-numeric: tabular-nums; }
-    .feat-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    .stat-val { font-weight: 650; font-size: 11.8px; font-variant-numeric: tabular-nums; }
+    .feat-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
     .feat-pill {
-      font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 5px; cursor: help;
+      font-size: 10.5px; font-weight: 600; padding: 1.5px 6.5px; border-radius: 5px;
+      border: 1px solid transparent; cursor: help;
     }
-    .feat-pill.good { background: var(--good-bg); color: var(--good-fg); }
-    .feat-pill.warn { background: var(--warn-bg); color: var(--warn-fg); }
-    .feat-pill.info { background: var(--info-bg); color: var(--info-fg); }
-    .feat-pill.violet { background: var(--violet-bg); color: var(--violet-fg); }
-    .feat-pill.muted { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+    .feat-pill.good { background: var(--good-bg); color: var(--good-fg); border-color: rgba(52, 211, 153, 0.25); }
+    .feat-pill.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: rgba(251, 191, 36, 0.28); }
+    .feat-pill.info { background: var(--info-bg); color: var(--info-fg); border-color: rgba(125, 211, 252, 0.22); }
+    .feat-pill.violet { background: var(--violet-bg); color: var(--violet-fg); border-color: rgba(216, 180, 254, 0.25); }
+    .feat-pill.muted { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
     .live-badge {
+      display: inline-flex; align-items: center; gap: 3px;
       font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
       background: var(--good-bg); color: var(--good-fg);
     }
     .charts-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(450px, 1fr));
-      gap: 14px; margin-bottom: 18px;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
+      gap: 13px; margin-bottom: 14px;
     }
     .chart-head {
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      gap: 8px; margin-bottom: 8px;
+      gap: 6px; margin-bottom: 7px;
     }
-    .chart-svg { width: 100%; height: auto; display: block; cursor: crosshair; user-select: none; }
+    .chart-gesture-hint { font-size: 11px; color: var(--muted); }
+    .chart-svg {
+      width: 100%; height: auto; display: block;
+      cursor: crosshair; user-select: none; -webkit-user-select: none; touch-action: none;
+    }
+    .chart-svg.is-panning { cursor: grabbing; }
+    .zoom-reset-btn.is-zoomed {
+      border-color: var(--accent); color: var(--accent);
+      background: var(--info-bg); font-weight: 600;
+    }
     .hover-bar {
       background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
-      padding: 8px 13px; margin-bottom: 13px; min-height: 34px;
-      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+      padding: 8px 13px; margin-bottom: 12px; min-height: 35px;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 12px;
     }
     .section-box {
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: 11px; margin-bottom: 18px; overflow: hidden;
+      border-radius: 11px; margin-bottom: 16px; overflow: hidden;
     }
     .section-head {
-      padding: 11px 15px; background: var(--surface-2); border-bottom: 1px solid var(--border);
+      padding: 10px 14px; background: var(--surface-2); border-bottom: 1px solid var(--border);
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
     }
-    .table-scroll { width: 100%; overflow-x: auto; }
+    .table-scroll { width: 100%; max-height: 76vh; overflow: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-    th, td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
-    th { font-size: 11.5px; font-weight: 600; color: var(--muted); background: var(--surface-2); }
+    th, td {
+      padding: 7px 11px; border-bottom: 1px solid var(--border);
+      text-align: left; vertical-align: top;
+    }
+    th {
+      font-size: 11.5px; font-weight: 600; color: var(--muted); background: var(--surface-2);
+      position: sticky; top: 0; z-index: 3; box-shadow: 0 1px 0 var(--border);
+    }
     tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(56, 189, 248, 0.035); }
+    .sticky-col {
+      position: sticky; left: 0; z-index: 2;
+      background: var(--surface);
+      box-shadow: 1px 0 0 var(--border);
+    }
+    thead th.sticky-col {
+      position: sticky; left: 0; top: 0; z-index: 5;
+      background: var(--surface-2);
+      box-shadow: 1px 1px 0 var(--border);
+    }
+    tr:hover td.sticky-col { background: var(--surface-2); }
+    .ref-col-hdr { background: var(--ref-hdr) !important; color: var(--text) !important; }
+    .ref-col-td { background: var(--ref-bg); }
+    .sortable-th { cursor: pointer; user-select: none; white-space: nowrap; }
+    .sortable-th:hover { color: var(--text); }
     .badge-hit {
-      display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10.5px;
-      font-weight: 650; background: var(--good-bg); color: var(--good-fg); margin-right: 5px;
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 1px 6.5px; border-radius: 999px; font-size: 10.5px;
+      font-weight: 650; background: var(--good-bg); color: var(--good-fg); white-space: nowrap;
     }
     .badge-miss {
-      display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10.5px;
-      font-weight: 650; background: var(--warn-bg); color: var(--warn-fg); margin-right: 5px;
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 1px 6.5px; border-radius: 999px; font-size: 10.5px;
+      font-weight: 650; background: var(--surface-3); color: var(--muted); white-space: nowrap;
+    }
+    .badge-warn-pill {
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 1px 6.5px; border-radius: 999px; font-size: 10.5px;
+      font-weight: 650; background: var(--warn-bg); color: var(--warn-fg); white-space: nowrap;
     }
     .delta-good { color: var(--good-fg); font-weight: 650; }
     .delta-bad { color: var(--warn-fg); }
-    .slider-bar {
-      display: flex; align-items: center; gap: 12px; padding: 10px 15px;
-      border-bottom: 1px solid var(--border); background: var(--surface);
+    .star-btn {
+      padding: 1px 6px; border-color: transparent; background: transparent;
+      color: var(--muted); font-size: 12px; border-radius: 5px;
     }
-    .slider-bar input[type="range"] { flex: 1; accent-color: var(--accent); }
-    .star-btn { padding: 1px 6px; border-color: transparent; background: transparent; color: var(--muted); }
-    .star-btn.on { color: var(--star); border-color: rgba(255, 230, 0, 0.4); background: rgba(255, 230, 0, 0.12); }
+    .star-btn.on {
+      color: var(--run-star); border-color: var(--star-border); background: var(--star-bg);
+    }
+    .slider-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px;
+      padding: 10px 14px; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 11px; margin-bottom: 12px;
+    }
+    .slider-bar input[type="range"] { flex: 1; min-width: 180px; accent-color: var(--accent); }
+
+    /* Zero-Horizontal-Scroll Prompt Cards (Tabs 3, 4, 5) */
+    .prompt-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 11px; margin-bottom: 13px; overflow: hidden;
+    }
+    .prompt-card-head {
+      padding: 10px 14px; background: var(--surface-2); border-bottom: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px;
+    }
+    .prompt-card-title {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-weight: 650; font-size: 13.5px;
+    }
+    .prompt-text-line {
+      margin-top: 4px; font-size: 13px; color: var(--text);
+      overflow-wrap: anywhere; word-break: break-word;
+    }
+    .target-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 11px; padding: 1px 7px; border-radius: 5px;
+      background: var(--code-bg); border: 1px solid var(--border); color: var(--info-fg);
+    }
+    .cat-badge {
+      font-size: 10.5px; font-weight: 650; padding: 1px 7px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+    }
+    .cat-factual { background: var(--info-bg); color: var(--info-fg); border-color: rgba(56, 189, 248, 0.3); }
+    .cat-reasoning { background: var(--violet-bg); color: var(--violet-fg); border-color: rgba(168, 85, 247, 0.3); }
+    .cat-math { background: var(--good-bg); color: var(--good-fg); border-color: rgba(16, 185, 129, 0.3); }
+    .cat-code { background: var(--warn-bg); color: var(--warn-fg); border-color: rgba(245, 158, 11, 0.3); }
+    .cat-syntax { background: rgba(34, 211, 238, 0.14); color: #22d3ee; border-color: rgba(34, 211, 238, 0.3); }
+    html.light .cat-syntax { color: #0e7490; }
+    .cat-lexical { background: var(--bad-bg); color: var(--bad-fg); border-color: rgba(244, 63, 94, 0.3); }
+
+    .run-comp-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+      gap: 8px;
+      padding: 10px 13px;
+    }
+    .run-comp-item {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      min-width: 0;
+    }
+    .run-comp-item.is-star {
+      border-color: var(--star-border);
+      background: linear-gradient(0deg, var(--star-bg), var(--star-bg)), var(--code-bg);
+    }
+    .run-comp-meta {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 6px; margin-bottom: 5px; font-size: 11.8px;
+    }
+    .run-comp-name {
+      display: inline-flex; align-items: center; gap: 5px; font-weight: 650; min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .run-comp-body {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px; line-height: 1.48; color: var(--text);
+      white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+    }
+    mark.kw-hit {
+      background: var(--good-bg); color: var(--good-fg);
+      border-bottom: 1.5px solid var(--good-fg);
+      padding: 0 2px; border-radius: 3px; font-weight: 650;
+    }
+
+    /* Timeline No-Scroll Run Rows & Wrapping Transition Chips (Tab 4) */
+    .timeline-run-list { display: flex; flex-direction: column; }
+    .timeline-run-row {
+      padding: 9px 13px; border-bottom: 1px solid var(--border);
+    }
+    .timeline-run-row:last-child { border-bottom: none; }
+    .timeline-run-row.is-star {
+      background: var(--star-bg);
+    }
+    .timeline-run-hdr {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 6px; margin-bottom: 6px;
+    }
+    .timeline-steps-wrap {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+      gap: 7px;
+    }
+    .step-chip-card {
+      background: var(--code-bg); border: 1px solid var(--border);
+      border-radius: 7px; padding: 6px 9px; min-width: 0;
+    }
+    .step-chip-card.pass-card { border-color: rgba(16, 185, 129, 0.34); }
+    .step-chip-top {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 6px; font-size: 11px; margin-bottom: 3px; color: var(--muted);
+    }
+    .prompt-pills-bar {
+      display: flex; flex-wrap: wrap; gap: 5px; align-items: center;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 11px; padding: 8px 12px; margin-bottom: 12px;
+    }
+    .core-ref-banner {
+      padding: 8px 14px; background: var(--ref-bg); border-bottom: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 8px; font-size: 12px;
+    }
+    .heat-beat-gpt2 { background: rgba(16, 185, 129, 0.09); }
+    .heat-top-task { background: rgba(16, 185, 129, 0.18); font-weight: 700; color: var(--good-fg); }
   </style>
 </head>
 <body>
@@ -1296,144 +1856,476 @@ _LLM_HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
       </div>
       <div class="btn-group">
-        <button type="button" id="toggle-cards-btn">Hide Cards</button>
-        <button type="button" id="theme-btn">Light / Dark</button>
+        <button type="button" id="reset-view-btn" title="Clear saved localStorage view state and restore smart defaults">↺ Reset View</button>
+        <button type="button" id="theme-btn" title="Switch Light / Dark theme (persisted)">Light / Dark</button>
       </div>
     </header>
 
-    <div class="toolbar">
+    <div class="toolbar" id="run-filter-bar" style="flex-direction:column;align-items:stretch;gap:8px;">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+        <div class="btn-group" id="run-preset-group">
+          <span class="sub" style="font-weight:600;margin-right:2px;">Run Presets:</span>
+          <button type="button" data-rpreset="flagships" title="Live runs + best runs per scale bracket (d16/d12/d8) + matched WSD baselines">★ Key Flagships &amp; Active</button>
+          <button type="button" data-rpreset="all" id="show-all-runs-btn"></button>
+          <button type="button" data-rpreset="live" title="Currently active training runs">Live Only</button>
+          <button type="button" data-rpreset="d16" title="d16 (235M) scale bracket">d16 (235M)</button>
+          <button type="button" data-rpreset="d12" title="d12 (110M) scale bracket">d12 (110M)</button>
+          <button type="button" data-rpreset="d8" title="d8 (<100M: 47M & 64M) scale bracket">d8 (&lt;100M)</button>
+          <button type="button" data-rpreset="carnot" title="Runs with Carnot thermal control or Unified Law-14 recipe">Carnot / Unified</button>
+          <button type="button" data-rpreset="wsd" title="WSD & unlooped baseline runs across scale brackets">WSD Baselines</button>
+          <button type="button" data-rpreset="invert" title="Invert current run selection">Invert</button>
+        </div>
+        <div class="btn-group">
+          <label class="sub" for="anchor-select">★ Reference:</label>
+          <select id="anchor-select" class="mono"></select>
+          <button type="button" id="toggle-pills-drawer" class="mini-btn" title="Expand or collapse individual run pills">Pills ▴</button>
+        </div>
+      </div>
       <div class="btn-group" id="run-pills"></div>
-      <div class="btn-group">
-        <label class="sub" for="anchor-select">★ Δ Anchor:</label>
-        <select id="anchor-select" class="mono"></select>
-        <button type="button" id="show-all-runs-btn">Show All</button>
-      </div>
     </div>
 
-    <div class="cards-grid" id="run-cards"></div>
+    <nav class="module-nav" id="module-tabs">
+      <button type="button" data-mod="overview" class="active">1. Overview &amp; Curves</button>
+      <button type="button" data-mod="core">2. 22-Task CORE Matrix</button>
+      <button type="button" data-mod="head2head">3. Canary Head-to-Head</button>
+      <button type="button" data-mod="timeline">4. Canary Timelines</button>
+      <button type="button" data-mod="snapshot">5. Step Snapshot</button>
+      <button type="button" data-mod="all">All-in-One</button>
+    </nav>
 
-    <div class="section-box">
-      <div class="section-head">
-        <h2>Run Leaderboard <span class="sub" id="lb-anchor-lbl"></span></h2>
-      </div>
-      <div class="table-scroll">
-        <table id="leaderboard-table"></table>
-      </div>
-    </div>
-
-    <div class="toolbar">
-      <div class="btn-group" id="xaxis-btns">
-        <span class="sub" style="font-weight:600;">X-Axis:</span>
-        <button type="button" data-x="step" class="active">Steps</button>
-        <button type="button" data-x="tokens">Tokens (M)</button>
-        <button type="button" data-x="pflops">Training PFLOPs</button>
-      </div>
-      <div class="btn-group" id="delta-btns">
-        <span class="sub" style="font-weight:600;">Curve Mode:</span>
-        <button type="button" data-mode="raw" class="active">Raw Metric</button>
-        <button type="button" data-mode="delta">Δ vs ★ Anchor</button>
-      </div>
-      <div class="btn-group" id="telem-btns">
-        <span class="sub" style="font-weight:600;">Chart 4 Telemetry:</span>
-        <button type="button" data-telem="lrMuon" class="active">lr_muon</button>
-        <button type="button" data-telem="carnotC">carnot_c</button>
-        <button type="button" data-telem="muonFrob">||W||_F</button>
-        <button type="button" data-telem="thermalGap">Thermal Gap</button>
-      </div>
-    </div>
-
-    <div class="hover-bar mono" id="hover-bar">
-      <span class="sub">Hover over any SVG chart to inspect synchronized run metrics and ★ anchor deltas.</span>
-    </div>
-
-    <div class="charts-grid">
-      <div class="card">
-        <div class="chart-head">
-          <h2>1. Validation Bits-Per-Byte (val_bpb ↓)</h2>
-          <span class="sub mono">Lower is better</span>
-        </div>
-        <div id="chart-bpb"></div>
-      </div>
-      <div class="card">
-        <div class="chart-head">
-          <h2>2. Validation Token NLL (val_loss ↓)</h2>
-          <span class="sub mono">Lower is better</span>
-        </div>
-        <div id="chart-nll"></div>
-      </div>
-      <div class="card">
-        <div class="chart-head">
-          <h2>3. Canary Mastery % &amp; DCLM CORE (↑)</h2>
-          <div class="btn-group" id="cap-btns">
-            <button type="button" data-cap="both" class="active">Both</button>
-            <button type="button" data-cap="canary">Canary %</button>
-            <button type="button" data-cap="core">CORE (×100%)</button>
+    <!-- TAB 1: OVERVIEW & CURVES -->
+    <section id="sec-overview">
+      <div class="section-box">
+        <div class="section-head">
+          <div>
+            <h2>Run Leaderboard <span class="sub" id="lb-anchor-lbl" style="font-weight:400;"></span></h2>
+          </div>
+          <div class="btn-group">
+            <span class="sub">Click column headers to sort &middot; ★ sets gold reference &middot; Alt+Click pill to solo</span>
+            <button type="button" id="toggle-cards-btn" class="mini-btn">Show Cards</button>
           </div>
         </div>
-        <div id="chart-cap"></div>
-      </div>
-      <div class="card">
-        <div class="chart-head">
-          <h2 id="chart-telem-title">4. Optimizer &amp; Carnot Telemetry (lr_muon)</h2>
-          <span class="sub mono">Live trajectory</span>
+        <div class="table-scroll" style="max-height:none;">
+          <table id="leaderboard-table"></table>
         </div>
-        <div id="chart-telem"></div>
       </div>
-    </div>
 
-    <div class="section-box" id="core-section" style="display:none;">
-      <div class="section-head">
-        <h2>DCLM 22-Task CORE Centered Accuracy Breakdown</h2>
-        <span class="sub mono">GPT-2 124M Reference: CORE ≈ 0.2565 (25.65%)</span>
-      </div>
-      <div class="table-scroll">
-        <table id="core-table"></table>
-      </div>
-    </div>
+      <div class="cards-grid" id="run-cards"></div>
 
-    <div class="section-box">
-      <div class="section-head">
-        <div class="btn-group">
-          <h2>16-Prompt Raw Base-Model Canary Completions</h2>
-          <div class="btn-group" id="canary-view-btns" style="margin-left:8px;">
-            <button type="button" data-cview="snapshot" class="active">Step Snapshot Slider</button>
-            <button type="button" data-cview="timeline">Per-Prompt Evolution Timelines</button>
+      <div class="toolbar">
+        <div class="btn-group" id="xaxis-btns">
+          <span class="sub" style="font-weight:600;">X-Axis:</span>
+          <button type="button" data-x="step" class="active">Steps</button>
+          <button type="button" data-x="tokens">Tokens (M)</button>
+          <button type="button" data-x="flops">Training PFLOPs</button>
+        </div>
+        <div class="btn-group" id="curve-mode-btns">
+          <span class="sub" style="font-weight:600;">Curve:</span>
+          <button type="button" data-cmode="bpb" class="active">val_bpb</button>
+          <button type="button" data-cmode="nll">val_loss</button>
+          <button type="button" data-cmode="delta" title="Plot Δ val_bpb relative to ★ reference run">Δ vs ★</button>
+        </div>
+        <div class="btn-group" id="xwin-btns">
+          <span class="sub" style="font-weight:600;">X-Window:</span>
+          <button type="button" data-xwin="full" class="active">Full</button>
+          <button type="button" data-xwin="6k" title="Zoom into early steps (≤ 6k)">Early ≤ 6k</button>
+          <button type="button" data-xwin="26k" title="Zoom into ≤ 26k horizon">≤ 26k</button>
+          <button type="button" data-xwin="cont20k" title="Zoom into continual pretraining regime (≥ 20k steps)">Continual ≥ 20k</button>
+          <button type="button" data-xwin="live" title="Fit X-axis to currently active runs">Live Tip</button>
+        </div>
+        <div class="btn-group" id="ycap-btns">
+          <span class="sub" style="font-weight:600;">Y-Cap:</span>
+          <button type="button" data-ycap="full" class="active">Full Range</button>
+          <button type="button" data-ycap="mid">Mid (≤ 1.20 bpb)</button>
+          <button type="button" data-ycap="endgame">Endgame (≤ 0.95 bpb)</button>
+        </div>
+        <div class="btn-group" style="margin-left:auto;">
+          <button type="button" id="wheel-zoom-btn" class="mini-btn active" title="Toggle smooth mouse-wheel zoom around cursor">🖱 Wheel Zoom</button>
+          <button type="button" id="reset-zoom-btn" class="mini-btn zoom-reset-btn" title="Reset X and Y chart zoom (or double-click any chart)">↺ Reset Zoom</button>
+        </div>
+      </div>
+
+      <div class="hover-bar mono" id="hover-bar">
+        <span class="sub">Drag on any chart to 2D-box or X-range zoom &middot; Wheel to zoom around cursor &middot; Shift+Drag to pan &middot; Double-click to reset.</span>
+      </div>
+
+      <div class="charts-grid">
+        <div class="card">
+          <div class="chart-head">
+            <h2 id="chart-bpb-title">1. Validation Bits-Per-Byte (val_bpb ↓)</h2>
+            <span class="chart-gesture-hint mono" id="bpb-zoom-badge">Drag / Wheel to zoom</span>
+          </div>
+          <div id="chart-bpb"></div>
+        </div>
+        <div class="card">
+          <div class="chart-head">
+            <h2>2. DCLM CORE &amp; Canary Mastery % (↑)</h2>
+            <div class="btn-group">
+              <div class="btn-group" id="cap-btns">
+                <button type="button" data-cap="both" class="mini-btn active">Both</button>
+                <button type="button" data-cap="core" class="mini-btn">CORE (×100%)</button>
+                <button type="button" data-cap="canary" class="mini-btn">Canary %</button>
+              </div>
+              <button type="button" id="chart-gpt2-lines-btn" class="mini-btn active" title="Show OpenAI GPT-2 reference lines on CORE chart">GPT-2 Refs</button>
+            </div>
+          </div>
+          <div id="chart-cap"></div>
+        </div>
+      </div>
+
+      <div class="section-box" style="margin-bottom:16px;">
+        <div class="section-head">
+          <div class="btn-group">
+            <h2>Optimizer, Carnot &amp; Companion NLL Telemetry</h2>
+            <span class="sub mono" id="telem-zoom-badge">(Synced X-zoom &amp; crosshair)</span>
+          </div>
+          <div class="btn-group">
+            <div class="btn-group" id="telem-btns">
+              <button type="button" data-telem="lrMuon" class="mini-btn active">lr_muon</button>
+              <button type="button" data-telem="carnotC" class="mini-btn">carnot_c</button>
+              <button type="button" data-telem="muonFrob" class="mini-btn">||W||_F</button>
+              <button type="button" data-telem="thermalGap" class="mini-btn">Thermal Gap</button>
+              <button type="button" data-telem="loss" class="mini-btn">Train Loss</button>
+              <button type="button" data-telem="tokPerSec" class="mini-btn">tok/s</button>
+            </div>
+            <button type="button" id="toggle-telem-btn" class="mini-btn">Hide Telemetry ▴</button>
           </div>
         </div>
-        <div class="btn-group">
-          <select id="cat-filter"></select>
-          <input type="search" id="prompt-search" placeholder="Search prompt, completion, expected..." />
+        <div class="charts-grid" id="telem-charts-wrap" style="padding:12px 13px;margin-bottom:0;">
+          <div class="card" style="padding:11px 13px;">
+            <div class="chart-head">
+              <h2 id="chart-telem-title">3. Optimizer &amp; Carnot Telemetry (lr_muon)</h2>
+              <span class="sub mono">Synced X-zoom</span>
+            </div>
+            <div id="chart-telem"></div>
+          </div>
+          <div class="card" style="padding:11px 13px;">
+            <div class="chart-head">
+              <h2 id="chart-nll-title">4. Validation Token NLL (val_loss ↓)</h2>
+              <span class="sub mono">Lower is better</span>
+            </div>
+            <div id="chart-nll"></div>
+          </div>
         </div>
       </div>
+    </section>
+
+    <!-- TAB 2: 22-TASK CORE MATRIX -->
+    <section id="sec-core" style="display:none;">
+      <div class="section-box">
+        <div class="section-head">
+          <div>
+            <h2>DCLM 22-Task CORE Centered Accuracy Matrix</h2>
+          </div>
+          <div class="btn-group">
+            <div class="btn-group" id="core-layout-btns">
+              <span class="sub" style="font-weight:600;">Layout:</span>
+              <button type="button" data-clayout="top" class="mini-btn active" title="Show ★ reference + live runs + top CORE runs (fits without horizontal scroll)">Top / Pinned Runs</button>
+              <button type="button" data-clayout="all_cols" class="mini-btn" title="Show all currently visible runs as columns">All Selected</button>
+              <button type="button" data-clayout="transposed" class="mini-btn" title="Flip Runs & GPT-2 References as rows × 22 compact task columns">Transposed (Runs as Rows)</button>
+            </div>
+            <button type="button" id="core-gpt2-btn" class="mini-btn active" title="Show/hide OpenAI GPT-2 124M / 355M / 774M / 1.5B reference benchmarks">GPT-2 Tiers (4)</button>
+            <div class="btn-group" id="core-valmode-btns">
+              <button type="button" data-cvmode="raw" class="mini-btn active">Scores</button>
+              <button type="button" data-cvmode="delta" class="mini-btn" title="Show per-task centered delta relative to ★ reference run">Δ vs ★</button>
+            </div>
+            <select id="core-sort-select" class="mono" title="Sort 22 DCLM tasks">
+              <option value="default">Sort: Task Name</option>
+              <option value="star_desc">Sort: ★ Score (High→Low)</option>
+              <option value="star_asc">Sort: ★ Score (Low→High)</option>
+              <option value="vs_gpt2">Sort: ★ Edge vs GPT-2 124M</option>
+              <option value="spread_desc">Sort: Max Run Spread</option>
+            </select>
+          </div>
+        </div>
+        <div class="core-ref-banner mono" id="core-ref-banner"></div>
+        <div class="table-scroll">
+          <table id="core-table"></table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SHARED CANARY FILTER & LAYOUT BAR (TABS 3, 4, 5) -->
+    <div class="toolbar" id="canary-filter-bar" style="display:none;">
+      <div class="btn-group" id="canary-cat-btns"></div>
+      <div class="btn-group" id="canary-status-btns">
+        <span class="sub" style="font-weight:600;">Status:</span>
+        <button type="button" data-cstatus="all" class="mini-btn active">All</button>
+        <button type="button" data-cstatus="differs" class="mini-btn" title="Only prompts where visible runs disagree on pass/fail or text">Differs</button>
+        <button type="button" data-cstatus="pass" class="mini-btn" title="Prompts where at least one visible run passes">✓ Pass</button>
+        <button type="button" data-cstatus="fail" class="mini-btn" title="Prompts where at least one visible run still fails">· Fail</button>
+      </div>
+      <div class="btn-group" id="canary-layout-btns">
+        <span class="sub" style="font-weight:600;">Layout:</span>
+        <button type="button" data-clayout-mode="cards" class="mini-btn active" title="Responsive 2-column stacked cards inside each prompt — zero horizontal scroll!">Stacked Cards (No Scroll)</button>
+        <button type="button" data-clayout-mode="table" class="mini-btn" title="Compact matrix table with sticky prompt/step column">Compact Matrix</button>
+      </div>
+      <div>
+        <input type="search" id="prompt-search" placeholder="Search prompt, target, completion..." />
+      </div>
+    </div>
+
+    <!-- TAB 3: CANARY HEAD-TO-HEAD -->
+    <section id="sec-head2head" style="display:none;">
+      <div class="toolbar" style="padding:8px 14px;">
+        <div class="sub">
+          Side-by-side 16-prompt base-model completion comparison (<strong id="h2h-count-lbl"></strong>) &middot;
+          <code>★</code> reference pinned first, followed by leaderboard rank.
+        </div>
+        <div class="btn-group" id="h2h-ckpt-btns">
+          <span class="sub" style="font-weight:600;">Checkpoint:</span>
+          <button type="button" data-hckpt="best" class="mini-btn active" title="Use each run's best-val_bpb evaluation step (with completions)">Best-BPB Step</button>
+          <button type="button" data-hckpt="latest" class="mini-btn" title="Use each run's latest evaluation step">Latest Step</button>
+        </div>
+      </div>
+      <div id="head2head-container"></div>
+    </section>
+
+    <!-- TAB 4: CANARY TIMELINES -->
+    <section id="sec-timeline" style="display:none;">
+      <div class="toolbar" style="padding:8px 14px;">
+        <div class="btn-group" id="timeline-mode-btns">
+          <span class="sub" style="font-weight:600;">Step Density:</span>
+          <button type="button" data-tmode="transitions" class="mini-btn active" title="Collapse consecutive eval steps where completion & pass/fail did not change">Transitions only (compact)</button>
+          <button type="button" data-tmode="all" class="mini-btn" title="Show every logged evaluation step">All eval steps</button>
+        </div>
+        <div class="sub" id="timeline-summary-lbl">Per-prompt completion evolution across training milestones (zero horizontal scroll).</div>
+      </div>
+      <div class="prompt-pills-bar" id="timeline-prompt-pills"></div>
+      <div id="timeline-container"></div>
+    </section>
+
+    <!-- TAB 5: STEP SNAPSHOT -->
+    <section id="sec-snapshot" style="display:none;">
       <div class="slider-bar" id="snapshot-bar">
-        <span class="mono" style="font-weight:600;">Snapshot Step:</span>
+        <div class="btn-group">
+          <button type="button" id="snap-prev-btn" class="mini-btn" title="Previous eval step">◀</button>
+          <span class="mono" id="step-slider-lbl" style="font-weight:700;min-width:128px;text-align:center;">Latest Step</span>
+          <button type="button" id="snap-next-btn" class="mini-btn" title="Next eval step">▶</button>
+          <button type="button" id="snap-latest-btn" class="mini-btn active" title="Jump to each run's latest logged eval">Latest</button>
+        </div>
         <input type="range" id="step-slider" min="0" max="0" value="0" />
-        <span class="mono" id="step-slider-lbl" style="min-width:120px;text-align:right;">Latest</span>
+        <span class="sub mono" id="snap-range-lbl"></span>
       </div>
-      <div id="canary-container"></div>
-    </div>
+      <div class="hover-bar mono" id="snapshot-metrics-strip" style="margin-bottom:12px;"></div>
+      <div id="snapshot-container"></div>
+    </section>
   </div>
 
   <script>
     const DATA = __LLM_REPORT_DATA_JSON__;
-    const PALETTE = [
-      "#38bdf8", "#f59e0b", "#10b981", "#a855f7", "#f43f5e",
-      "#22d3ee", "#84cc16", "#f97316", "#ec4899", "#818cf8"
-    ];
+    const STORAGE_KEY = "polyglot_llm_report_state_v1";
 
-    const state = {
-      visibleRuns: new Set(DATA.runs.map(r => r.name)),
-      anchorRun: DATA.runs.length ? DATA.runs[0].name : "",
-      showCards: true,
-      xAxis: "step",
-      curveMode: "raw",
-      capMode: "both",
-      telemKey: "lrMuon",
-      canaryView: "snapshot",
-      sliderIdx: DATA.allEvalSteps.length, // length == "Latest"
-      catFilter: "all",
-      search: ""
-    };
+    const RUN_COLORS = [
+      "var(--run-0)", "var(--run-1)", "var(--run-2)", "var(--run-3)",
+      "var(--run-4)", "var(--run-5)", "var(--run-6)", "var(--run-7)",
+      "var(--run-8)", "var(--run-9)", "var(--run-10)", "var(--run-11)",
+      "var(--run-12)", "var(--run-13)", "var(--run-14)", "var(--run-15)",
+      "var(--run-16)", "var(--run-17)", "var(--run-18)", "var(--run-19)"
+    ];
+    const RUN_COLOR_RGB = [
+      [56, 189, 248],  [16, 185, 129],  [168, 85, 247],  [244, 63, 94],
+      [249, 115, 22],  [34, 211, 238],  [132, 204, 22],  [236, 72, 153],
+      [59, 130, 246],  [45, 212, 191],  [129, 140, 248], [251, 113, 133],
+      [192, 132, 252], [74, 222, 128],  [245, 158, 11],  [232, 121, 249],
+      [6, 182, 212],   [226, 232, 240], [251, 146, 60],  [163, 230, 53]
+    ];
+    const STAR_RUN_COLOR = "var(--run-star)";
+    const STAR_COLOR_RGB = [250, 204, 21];
+
+    DATA.runs.forEach((r, idx) => { r._idx = idx; });
+
+    function defaultVisibleNames() {
+      const pref = DATA.runs.filter(r => r.defaultVisible !== false).map(r => r.name);
+      return pref.length ? pref : DATA.runs.map(r => r.name);
+    }
+
+    function pickDefaultAnchor() {
+      if (!DATA.runs.length) return "";
+      const activeWithBpb = DATA.runs
+        .filter(r => r.isActive && r.bestValBpb != null)
+        .sort((a, b) => a.bestValBpb - b.bestValBpb);
+      if (activeWithBpb.length) return activeWithBpb[0].name;
+      const ranked = [...DATA.runs]
+        .filter(r => r.bestValBpb != null)
+        .sort((a, b) => a.bestValBpb - b.bestValBpb);
+      return ranked.length ? ranked[0].name : DATA.runs[0].name;
+    }
+
+    function buildDefaultState() {
+      return {
+        module: "overview",
+        theme: "dark",
+        visibleRuns: new Set(defaultVisibleNames()),
+        anchorRun: pickDefaultAnchor(),
+        showPillsDrawer: true,
+        showCards: DATA.runs.length <= 10,
+        showTelemetry: true,
+        sortBy: "bpb",
+        sortAsc: true,
+        xAxis: "step",
+        curveMode: "bpb",
+        xWinPreset: "full",
+        yCap: "full",
+        wheelZoom: true,
+        zoomState: {
+          zoomX: null,
+          zoomYBpb: null,
+          zoomYCap: null,
+          zoomYTelem: null,
+          zoomYNll: null
+        },
+        capMode: "both",
+        showGpt2ChartRefs: true,
+        telemKey: "lrMuon",
+        coreLayout: DATA.runs.length > 10 ? "top" : "all_cols",
+        showGpt2CoreRefs: true,
+        coreValMode: "raw",
+        coreTaskSort: "default",
+        canaryLayout: "cards",
+        catFilter: "all",
+        statusFilter: "all",
+        search: "",
+        h2hCkpt: "best",
+        timelineMode: "transitions",
+        timelinePromptId: "all",
+        snapshotStep: "latest"
+      };
+    }
+
+    const state = buildDefaultState();
+
+    function validRangePair(v) {
+      return Array.isArray(v) && v.length === 2 &&
+        Number.isFinite(v[0]) && Number.isFinite(v[1]) && v[1] > v[0];
+    }
+
+    function loadPersistedState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const s = JSON.parse(raw);
+        if (!s || typeof s !== "object") return;
+
+        if (["overview", "core", "head2head", "timeline", "snapshot", "all"].includes(s.module)) {
+          state.module = s.module;
+        }
+        if (s.theme === "light" || s.theme === "dark") state.theme = s.theme;
+        if (typeof s.anchorRun === "string" && DATA.runs.some(r => r.name === s.anchorRun)) {
+          state.anchorRun = s.anchorRun;
+        }
+        if (typeof s.showPillsDrawer === "boolean") state.showPillsDrawer = s.showPillsDrawer;
+        if (typeof s.showCards === "boolean") state.showCards = s.showCards;
+        if (typeof s.showTelemetry === "boolean") state.showTelemetry = s.showTelemetry;
+        if (["bpb", "delta", "loss", "core", "canary", "step", "speed", "params", "name"].includes(s.sortBy)) {
+          state.sortBy = s.sortBy;
+        }
+        if (typeof s.sortAsc === "boolean") state.sortAsc = s.sortAsc;
+        if (["step", "tokens", "flops"].includes(s.xAxis)) state.xAxis = s.xAxis;
+        if (["bpb", "nll", "delta"].includes(s.curveMode)) state.curveMode = s.curveMode;
+        if (["full", "6k", "26k", "cont20k", "live", "custom"].includes(s.xWinPreset)) state.xWinPreset = s.xWinPreset;
+        if (["full", "mid", "endgame"].includes(s.yCap)) state.yCap = s.yCap;
+        if (typeof s.wheelZoom === "boolean") state.wheelZoom = s.wheelZoom;
+        if (s.zoomState && typeof s.zoomState === "object") {
+          state.zoomState.zoomX = validRangePair(s.zoomState.zoomX) ? s.zoomState.zoomX : null;
+          state.zoomState.zoomYBpb = validRangePair(s.zoomState.zoomYBpb) ? s.zoomState.zoomYBpb : null;
+          state.zoomState.zoomYCap = validRangePair(s.zoomState.zoomYCap) ? s.zoomState.zoomYCap : null;
+          state.zoomState.zoomYTelem = validRangePair(s.zoomState.zoomYTelem) ? s.zoomState.zoomYTelem : null;
+          state.zoomState.zoomYNll = validRangePair(s.zoomState.zoomYNll) ? s.zoomState.zoomYNll : null;
+        }
+        if (["both", "core", "canary"].includes(s.capMode)) state.capMode = s.capMode;
+        if (typeof s.showGpt2ChartRefs === "boolean") state.showGpt2ChartRefs = s.showGpt2ChartRefs;
+        if (["lrMuon", "carnotC", "muonFrob", "thermalGap", "loss", "tokPerSec"].includes(s.telemKey)) {
+          state.telemKey = s.telemKey;
+        }
+        if (["top", "all_cols", "transposed"].includes(s.coreLayout)) state.coreLayout = s.coreLayout;
+        if (typeof s.showGpt2CoreRefs === "boolean") state.showGpt2CoreRefs = s.showGpt2CoreRefs;
+        if (["raw", "delta"].includes(s.coreValMode)) state.coreValMode = s.coreValMode;
+        if (["default", "star_desc", "star_asc", "vs_gpt2", "spread_desc"].includes(s.coreTaskSort)) {
+          state.coreTaskSort = s.coreTaskSort;
+        }
+        if (["cards", "table"].includes(s.canaryLayout)) state.canaryLayout = s.canaryLayout;
+        if (typeof s.catFilter === "string") state.catFilter = s.catFilter;
+        if (["all", "differs", "pass", "fail"].includes(s.statusFilter)) state.statusFilter = s.statusFilter;
+        if (typeof s.search === "string") state.search = s.search;
+        if (["best", "latest"].includes(s.h2hCkpt)) state.h2hCkpt = s.h2hCkpt;
+        if (["transitions", "all"].includes(s.timelineMode)) state.timelineMode = s.timelineMode;
+        if (typeof s.timelinePromptId === "string") {
+          if (s.timelinePromptId === "all" || DATA.prompts.some(p => p.id === s.timelinePromptId)) {
+            state.timelinePromptId = s.timelinePromptId;
+          }
+        }
+        if (s.snapshotStep === "latest" || typeof s.snapshotStep === "number") {
+          state.snapshotStep = s.snapshotStep;
+        }
+        if (s.runVisibility && typeof s.runVisibility === "object") {
+          const restored = new Set();
+          DATA.runs.forEach(r => {
+            if (typeof s.runVisibility[r.name] === "boolean") {
+              if (s.runVisibility[r.name]) restored.add(r.name);
+            } else if (r.defaultVisible !== false) {
+              restored.add(r.name);
+            }
+          });
+          if (restored.size > 0) state.visibleRuns = restored;
+        }
+      } catch (_err) {}
+    }
+
+    function savePersistedState() {
+      try {
+        const runVisibility = {};
+        DATA.runs.forEach(r => {
+          runVisibility[r.name] = state.visibleRuns.has(r.name);
+        });
+        const payload = {
+          module: state.module,
+          theme: state.theme,
+          anchorRun: state.anchorRun,
+          showPillsDrawer: state.showPillsDrawer,
+          showCards: state.showCards,
+          showTelemetry: state.showTelemetry,
+          sortBy: state.sortBy,
+          sortAsc: state.sortAsc,
+          xAxis: state.xAxis,
+          curveMode: state.curveMode,
+          xWinPreset: state.xWinPreset,
+          yCap: state.yCap,
+          wheelZoom: state.wheelZoom,
+          zoomState: state.zoomState,
+          capMode: state.capMode,
+          showGpt2ChartRefs: state.showGpt2ChartRefs,
+          telemKey: state.telemKey,
+          coreLayout: state.coreLayout,
+          showGpt2CoreRefs: state.showGpt2CoreRefs,
+          coreValMode: state.coreValMode,
+          coreTaskSort: state.coreTaskSort,
+          canaryLayout: state.canaryLayout,
+          catFilter: state.catFilter,
+          statusFilter: state.statusFilter,
+          search: state.search,
+          h2hCkpt: state.h2hCkpt,
+          timelineMode: state.timelineMode,
+          timelinePromptId: state.timelinePromptId,
+          snapshotStep: state.snapshotStep,
+          runVisibility
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch (_err) {}
+    }
+
+    function resetPersistedView() {
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_err) {}
+      const fresh = buildDefaultState();
+      Object.keys(fresh).forEach(k => { state[k] = fresh[k]; });
+      applyTheme();
+      syncControlsFromState();
+      renderAll();
+    }
+
+    function applyTheme() {
+      document.documentElement.classList.toggle("light", state.theme === "light");
+    }
 
     function esc(s) {
       return String(s ?? "")
@@ -1441,14 +2333,121 @@ _LLM_HTML_TEMPLATE = """<!DOCTYPE html>
         .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
-    function runColor(run, idx) {
-      if (run.name === state.anchorRun && DATA.runs.length > 1) return "var(--star)";
-      const i = idx != null ? idx : DATA.runs.findIndex(r => r.name === run.name);
-      return PALETTE[(i >= 0 ? i : 0) % PALETTE.length];
+    /* Perceptual Run Color Allocator with Dedicated High-Contrast Gold ★ Reference */
+    function hashRunNameSlot(name) {
+      let h = 2166136261;
+      for (let i = 0; i < name.length; i++) {
+        h ^= name.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return (h >>> 0) % RUN_COLORS.length;
+    }
+
+    function rgbPerceptualDist(a, b) {
+      const rmean = 0.5 * (a[0] + b[0]);
+      const dr = a[0] - b[0], dg = a[1] - b[1], db = a[2] - b[2];
+      return Math.sqrt(
+        (2.0 + rmean / 256.0) * dr * dr +
+        4.0 * dg * dg +
+        (2.0 + (255.0 - rmean) / 256.0) * db * db
+      );
+    }
+
+    let _cachedColorKey = "";
+    let _cachedColorSlots = {};
+
+    function getActiveRunColorSlots() {
+      const visList = DATA.runs.filter(r => state.visibleRuns.has(r.name));
+      const key = `${state.anchorRun || ""}::${visList.map(r => r.name).join("|")}`;
+      if (key === _cachedColorKey) return _cachedColorSlots;
+
+      const anchorVisible = Boolean(state.anchorRun && state.visibleRuns.has(state.anchorRun));
+      const thresh = visList.length <= 10 ? 115.0 : (visList.length <= 15 ? 82.0 : 52.0);
+      const starThresh = visList.length <= 12 ? 175.0 : (visList.length <= 16 ? 130.0 : 70.0);
+      const usedSlots = [];
+      const slotMap = {};
+
+      const orderedVis = visList
+        .filter(r => r.name !== state.anchorRun)
+        .sort((a, b) => {
+          if (Boolean(a.isActive) !== Boolean(b.isActive)) return a.isActive ? -1 : 1;
+          return (a.bestValBpb ?? 999) - (b.bestValBpb ?? 999);
+        });
+
+      orderedVis.forEach(r => {
+        const pref = hashRunNameSlot(r.name);
+        const farStar = !anchorVisible || rgbPerceptualDist(RUN_COLOR_RGB[pref], STAR_COLOR_RGB) >= starThresh;
+        const ok = farStar && !usedSlots.includes(pref) &&
+          usedSlots.every(u => rgbPerceptualDist(RUN_COLOR_RGB[pref], RUN_COLOR_RGB[u]) >= thresh);
+        let chosen = pref;
+        if (!ok) {
+          let bestScore = -1;
+          for (let s = 0; s < RUN_COLORS.length; s++) {
+            if (usedSlots.includes(s) && usedSlots.length < RUN_COLORS.length) continue;
+            const dStar = anchorVisible ? rgbPerceptualDist(RUN_COLOR_RGB[s], STAR_COLOR_RGB) : 9999.0;
+            if (anchorVisible && dStar < starThresh && usedSlots.length < RUN_COLORS.length - 3) continue;
+            let minD = dStar;
+            for (let k = 0; k < usedSlots.length; k++) {
+              const d = rgbPerceptualDist(RUN_COLOR_RGB[s], RUN_COLOR_RGB[usedSlots[k]]);
+              if (d < minD) minD = d;
+            }
+            if (minD > bestScore) {
+              bestScore = minD;
+              chosen = s;
+            }
+          }
+        }
+        usedSlots.push(chosen);
+        slotMap[r.name] = chosen;
+      });
+
+      DATA.runs.forEach(r => {
+        if (!Object.prototype.hasOwnProperty.call(slotMap, r.name)) {
+          slotMap[r.name] = hashRunNameSlot(r.name);
+        }
+      });
+      _cachedColorKey = key;
+      _cachedColorSlots = slotMap;
+      return slotMap;
+    }
+
+    function runColor(run) {
+      if (run && state.anchorRun && run.name === state.anchorRun) return STAR_RUN_COLOR;
+      const slots = getActiveRunColorSlots();
+      const s = Object.prototype.hasOwnProperty.call(slots, run.name) ? slots[run.name] : hashRunNameSlot(run.name);
+      return RUN_COLORS[s % RUN_COLORS.length];
     }
 
     function visibleRuns() {
       return DATA.runs.filter(r => state.visibleRuns.has(r.name));
+    }
+
+    function getAnchorRun() {
+      return DATA.runs.find(r => r.name === state.anchorRun) || visibleRuns()[0] || DATA.runs[0] || null;
+    }
+
+    function orderedVisibleRuns() {
+      const vis = visibleRuns();
+      return [...vis].sort((a, b) => {
+        const aStar = a.name === state.anchorRun ? 0 : 1;
+        const bStar = b.name === state.anchorRun ? 0 : 1;
+        if (aStar !== bStar) return aStar - bStar;
+        const dBpb = (a.bestValBpb ?? 999) - (b.bestValBpb ?? 999);
+        if (Math.abs(dBpb) > 1e-9) return dBpb;
+        return b.latestStep - a.latestStep;
+      });
+    }
+
+    function fmtParamsBadge(r) {
+      if (!r.estParams) return r.scaleBracket || "";
+      const m = r.estParams / 1e6;
+      return m >= 100 ? `${Math.round(m)}M` : `${m.toFixed(0)}M`;
+    }
+
+    function fmtTokens(tok) {
+      if (!tok || tok <= 0) return "—";
+      if (tok >= 1e9) return `${(tok / 1e9).toFixed(2)}B`;
+      return `${(tok / 1e6).toFixed(1)}M`;
     }
 
     function pointX(pt, run) {
@@ -1456,51 +2455,240 @@ _LLM_HTML_TEMPLATE = """<!DOCTYPE html>
         const tok = pt.tokens || (pt.step * (run.tokensPerStep || 0));
         return tok / 1e6;
       }
-      if (state.xAxis === "pflops") {
+      if (state.xAxis === "flops") {
         return (pt.flops || 0) / 1e15;
       }
       return pt.step;
     }
 
-    function fmtX(val) {
-      if (state.xAxis === "tokens") return `${val >= 100 ? val.toFixed(0) : val.toFixed(1)}M tok`;
-      if (state.xAxis === "pflops") return `${val.toFixed(3)} PF`;
+    function fmtX(val, spanX) {
+      if (state.xAxis === "tokens") {
+        if (val >= 1000) return `${(val / 1000).toFixed(spanX != null && spanX < 400 ? 2 : 1)}B tok`;
+        return `${val >= 100 ? val.toFixed(0) : val.toFixed(1)}M tok`;
+      }
+      if (state.xAxis === "flops") {
+        return `${val >= 10 ? val.toFixed(1) : val.toFixed(3)} PF`;
+      }
+      if (spanX != null && spanX < 5000) return `${Math.round(val).toLocaleString()}`;
       return val >= 1000 ? `${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k` : `${Math.round(val)}`;
+    }
+
+    /* Run Selection Presets */
+    function computePresetSet(preset) {
+      const all = DATA.runs;
+      if (preset === "all") return all.map(r => r.name);
+      if (preset === "flagships") return defaultVisibleNames();
+      if (preset === "live") {
+        const live = all.filter(r => r.isActive).map(r => r.name);
+        if (live.length) return live;
+        return [...all].sort((a, b) => b.latestStep - a.latestStep).slice(0, 2).map(r => r.name);
+      }
+      if (preset === "d16" || preset === "d12" || preset === "d8") {
+        const m = all.filter(r => r.scaleBracket === preset).map(r => r.name);
+        return m.length ? m : defaultVisibleNames();
+      }
+      if (preset === "carnot") {
+        const m = all.filter(r => r.hasCarnot || r.isUnified).map(r => r.name);
+        return m.length ? m : defaultVisibleNames();
+      }
+      if (preset === "wsd") {
+        const m = all.filter(r => r.isWsdBaseline && !r.hasCarnot).map(r => r.name);
+        return m.length ? m : defaultVisibleNames();
+      }
+      if (preset === "invert") {
+        const inv = all.filter(r => !state.visibleRuns.has(r.name)).map(r => r.name);
+        if (inv.length) return inv;
+        const anc = getAnchorRun();
+        return anc ? [anc.name] : [all[0].name];
+      }
+      return defaultVisibleNames();
+    }
+
+    function applyRunPreset(preset) {
+      const names = computePresetSet(preset);
+      if (!names.length) return;
+      state.visibleRuns = new Set(names);
+      savePersistedState();
+      renderAll();
+    }
+
+    function toggleRun(name, solo = false) {
+      if (solo) {
+        if (state.visibleRuns.size === 1 && state.visibleRuns.has(name)) {
+          state.visibleRuns = new Set(defaultVisibleNames());
+        } else {
+          state.visibleRuns = new Set([name]);
+        }
+      } else if (state.visibleRuns.has(name)) {
+        if (state.visibleRuns.size <= 1) return;
+        state.visibleRuns.delete(name);
+      } else {
+        state.visibleRuns.add(name);
+      }
+      savePersistedState();
+      renderAll();
     }
 
     function renderHeaderAndPills() {
       document.getElementById("gen-time").textContent = DATA.generatedAt;
       document.getElementById("run-count-lbl").textContent =
-        `${state.visibleRuns.size}/${DATA.runs.length} runs · ${DATA.prompts.length} canary prompts`;
-
-      const pills = document.getElementById("run-pills");
-      pills.innerHTML = DATA.runs.map((r, i) => {
-        const on = state.visibleRuns.has(r.name);
-        const col = runColor(r, i);
-        const star = r.name === state.anchorRun ? ' <span style="color:var(--star)">★</span>' : "";
-        const live = r.isActive ? ' <span class="live-badge">● LIVE</span>' : "";
-        return `<button type="button" class="run-pill ${on ? "" : "off"}" data-run="${esc(r.name)}" style="${on ? "border-color:" + col : ""}">
-          <span class="run-dot" style="background:${col}"></span>${esc(r.name)}${live}${star}
-        </button>`;
-      }).join("");
-      pills.querySelectorAll("button[data-run]").forEach(btn => {
-        btn.addEventListener("click", ev => {
-          const name = btn.dataset.run;
-          if (ev.altKey) {
-            state.visibleRuns = new Set([name]);
-          } else if (state.visibleRuns.has(name)) {
-            if (state.visibleRuns.size > 1) state.visibleRuns.delete(name);
-          } else {
-            state.visibleRuns.add(name);
-          }
-          renderAll();
-        });
-      });
+        `${state.visibleRuns.size}/${DATA.runs.length} runs · ${DATA.prompts.length} canary probes`;
+      document.getElementById("show-all-runs-btn").textContent = `All Runs (${DATA.runs.length})`;
 
       const sel = document.getElementById("anchor-select");
       sel.innerHTML = DATA.runs.map(r =>
-        `<option value="${esc(r.name)}" ${r.name === state.anchorRun ? "selected" : ""}>${esc(r.name)}</option>`
+        `<option value="${esc(r.name)}" ${r.name === state.anchorRun ? "selected" : ""}>★ ${esc(r.name)}</option>`
       ).join("");
+
+      const pills = document.getElementById("run-pills");
+      pills.style.display = state.showPillsDrawer ? "flex" : "none";
+      document.getElementById("toggle-pills-drawer").textContent =
+        state.showPillsDrawer
+          ? `Pills (${state.visibleRuns.size}/${DATA.runs.length}) ▴`
+          : `Pills (${state.visibleRuns.size}/${DATA.runs.length}) ▾`;
+
+      pills.innerHTML = DATA.runs.map(r => {
+        const on = state.visibleRuns.has(r.name);
+        const col = runColor(r);
+        const isStar = r.name === state.anchorRun;
+        const star = isStar ? ' <span style="color:var(--run-star)" title="★ Reference Run">★</span>' : "";
+        const live = r.isActive ? ' <span class="live-badge">● LIVE</span>' : "";
+        const pBadge = fmtParamsBadge(r) ? `<span class="scale-tag mono">${esc(fmtParamsBadge(r))}</span>` : "";
+        const dotStyle = on ? `background:${col};` : `background:transparent;border:1.5px solid ${col};`;
+        const bpbTip = r.bestValBpb != null ? `Best bpb=${r.bestValBpb.toFixed(4)} — ` : "";
+        return `<button type="button" class="run-pill ${on ? "on" : "off"}" data-run="${esc(r.name)}" style="${on ? "border-color:" + col : ""}" title="${bpbTip}Click to toggle · Alt+Click to solo">
+          <span class="run-dot" style="${dotStyle}"></span><span>${esc(r.name)}</span>${pBadge}${live}${star}
+        </button>`;
+      }).join("");
+
+      pills.querySelectorAll("button[data-run]").forEach(btn => {
+        btn.addEventListener("click", ev => toggleRun(btn.dataset.run, ev.altKey || ev.metaKey));
+      });
+
+      document.querySelectorAll("#run-preset-group button[data-rpreset]").forEach(btn => {
+        const p = btn.dataset.rpreset;
+        if (p === "invert") { btn.classList.remove("active"); return; }
+        const target = computePresetSet(p);
+        const match = target.length === state.visibleRuns.size && target.every(n => state.visibleRuns.has(n));
+        btn.classList.toggle("active", match);
+      });
+    }
+
+    function renderLeaderboard() {
+      const tbl = document.getElementById("leaderboard-table");
+      const anchor = getAnchorRun();
+      document.getElementById("lb-anchor-lbl").textContent =
+        anchor ? `(Δ measured vs ★ ${anchor.name}${anchor.bestValBpb != null ? " = " + anchor.bestValBpb.toFixed(4) + " bpb" : ""})` : "";
+
+      const vis = visibleRuns();
+      const rows = vis.map(r => {
+        const dBpb = (r.bestValBpb != null && anchor && anchor.bestValBpb != null)
+          ? (r.bestValBpb - anchor.bestValBpb)
+          : null;
+        return { r, dBpb };
+      });
+
+      rows.sort((a, b) => {
+        let cmp = 0;
+        const ra = a.r, rb = b.r;
+        if (state.sortBy === "bpb") cmp = (ra.bestValBpb ?? 999) - (rb.bestValBpb ?? 999);
+        else if (state.sortBy === "delta") cmp = (a.dBpb ?? 999) - (b.dBpb ?? 999);
+        else if (state.sortBy === "loss") cmp = (ra.bestValLoss ?? 999) - (rb.bestValLoss ?? 999);
+        else if (state.sortBy === "core") cmp = (rb.bestCoreMetric ?? -9) - (ra.bestCoreMetric ?? -9);
+        else if (state.sortBy === "canary") cmp = (rb.bestCanaryPct ?? -9) - (ra.bestCanaryPct ?? -9);
+        else if (state.sortBy === "step") cmp = rb.latestStep - ra.latestStep;
+        else if (state.sortBy === "speed") cmp = (rb.meanTokPerSec || 0) - (ra.meanTokPerSec || 0);
+        else if (state.sortBy === "params") cmp = (rb.estParams || 0) - (ra.estParams || 0);
+        else cmp = ra.name.localeCompare(rb.name);
+        return state.sortAsc ? cmp : -cmp;
+      });
+
+      const arrow = col => state.sortBy === col ? (state.sortAsc ? " ▴" : " ▾") : "";
+
+      const trs = rows.map(({ r, dBpb }) => {
+        const col = runColor(r);
+        const isAnc = Boolean(anchor && r.name === anchor.name);
+        const pct = Math.min(100, (100 * r.latestStep / Math.max(1, r.maxSteps))).toFixed(0);
+        let dHtml = "—";
+        if (isAnc) dHtml = '<span class="sub mono" style="color:var(--run-star);font-weight:600;">★ reference</span>';
+        else if (dBpb != null) {
+          const cls = dBpb < -0.0002 ? "delta-good" : (dBpb > 0.0002 ? "delta-bad" : "sub");
+          dHtml = `<span class="mono ${cls}">${dBpb >= 0 ? "+" : ""}${dBpb.toFixed(4)}</span>`;
+        }
+
+        let coreTierTag = "";
+        if (r.bestCoreMetric != null) {
+          if (r.bestCoreMetric >= DATA.gpt2XlCoreRef) coreTierTag = ' <span class="badge-hit" title="Surpasses GPT-2 XL 1.5B">≥1.5B</span>';
+          else if (r.bestCoreMetric >= DATA.gpt2LargeCoreRef) coreTierTag = ' <span class="badge-hit" title="Surpasses GPT-2 Large 774M">≥774M</span>';
+          else if (r.bestCoreMetric >= DATA.gpt2MediumCoreRef) coreTierTag = ' <span class="badge-hit" title="Surpasses GPT-2 Medium 355M">≥355M</span>';
+          else if (r.bestCoreMetric >= DATA.gpt2CoreRef) coreTierTag = ' <span class="badge-hit" title="Surpasses OpenAI GPT-2 124M (0.1139)">&gt;GPT2-124M</span>';
+        }
+
+        return `<tr>
+          <td style="white-space:nowrap;">
+            <button type="button" class="star-btn ${isAnc ? "on" : ""}" data-star="${esc(r.name)}" title="Set ${esc(r.name)} as ★ Reference">★</button>
+            <span class="run-dot" style="background:${col};margin:0 5px;"></span>
+            <strong>${esc(r.name)}</strong>
+            ${r.isActive ? ' <span class="live-badge">● LIVE</span>' : ""}
+          </td>
+          <td class="mono sub" style="font-size:11.5px;">
+            <span class="scale-tag">${esc(fmtParamsBadge(r))}</span> ${esc(r.archDesc)}
+          </td>
+          <td style="min-width:145px;">
+            <div class="mono" style="font-size:11.5px;">${r.latestStep.toLocaleString()}/${r.maxSteps.toLocaleString()} (${pct}%) &middot; ${fmtTokens(r.latestTokens)}</div>
+            <div class="progress-track" style="margin:4px 0 0 0;height:5px;"><div class="progress-bar" style="width:${pct}%;background:${col};"></div></div>
+          </td>
+          <td class="mono">${r.bestValBpb != null ? `<strong>${r.bestValBpb.toFixed(4)}</strong> <span class="sub">@${(r.bestValBpbStep / 1000).toFixed(r.bestValBpbStep % 1000 === 0 ? 0 : 1)}k</span>` : "—"}</td>
+          <td>${dHtml}</td>
+          <td class="mono">${r.bestValLoss != null ? r.bestValLoss.toFixed(4) : "—"}</td>
+          <td class="mono">${r.bestCoreMetric != null ? `<strong>${r.bestCoreMetric.toFixed(4)}</strong>${coreTierTag}` : "—"}</td>
+          <td class="mono">${r.bestCanaryPct != null ? r.bestCanaryPct.toFixed(1) + "%" : "—"}</td>
+          <td class="mono sub" style="white-space:nowrap;">${r.meanTokPerSec > 0 ? Math.round(r.meanTokPerSec / 1000) + "k/s (" + r.meanMfuPct.toFixed(1) + "%)" : "—"}</td>
+          <td style="white-space:nowrap;">
+            <button type="button" class="mini-btn" data-solo-run="${esc(r.name)}">Solo</button>
+            ${vis.length > 1 ? `<button type="button" class="mini-btn" data-hide-run="${esc(r.name)}">Hide</button>` : ""}
+          </td>
+        </tr>`;
+      }).join("");
+
+      tbl.innerHTML = `<thead><tr>
+        <th class="sortable-th" data-sort="name">Run${arrow("name")}</th>
+        <th class="sortable-th" data-sort="params">Architecture${arrow("params")}</th>
+        <th class="sortable-th" data-sort="step">Progress &amp; Tokens${arrow("step")}</th>
+        <th class="sortable-th" data-sort="bpb">Best val_bpb${arrow("bpb")}</th>
+        <th class="sortable-th" data-sort="delta">Δ bpb${arrow("delta")}</th>
+        <th class="sortable-th" data-sort="loss">Best val_loss${arrow("loss")}</th>
+        <th class="sortable-th" data-sort="core">Best CORE${arrow("core")}</th>
+        <th class="sortable-th" data-sort="canary">Canary %${arrow("canary")}</th>
+        <th class="sortable-th" data-sort="speed">Speed (MFU)${arrow("speed")}</th>
+        <th>Actions</th>
+      </tr></thead><tbody>${trs}</tbody>`;
+
+      tbl.querySelectorAll("th[data-sort]").forEach(th => {
+        th.addEventListener("click", () => {
+          const col = th.dataset.sort;
+          if (state.sortBy === col) state.sortAsc = !state.sortAsc;
+          else {
+            state.sortBy = col;
+            state.sortAsc = ["bpb", "delta", "loss", "name"].includes(col);
+          }
+          savePersistedState();
+          renderLeaderboard();
+        });
+      });
+      tbl.querySelectorAll("button[data-star]").forEach(b => {
+        b.addEventListener("click", () => {
+          state.anchorRun = b.dataset.star;
+          savePersistedState();
+          renderAll();
+        });
+      });
+      tbl.querySelectorAll("button[data-solo-run]").forEach(b => {
+        b.addEventListener("click", () => toggleRun(b.dataset.soloRun, true));
+      });
+      tbl.querySelectorAll("button[data-hide-run]").forEach(b => {
+        b.addEventListener("click", () => toggleRun(b.dataset.hideRun, false));
+      });
     }
 
     function renderCards() {
@@ -1511,8 +2699,10 @@ _LLM_HTML_TEMPLATE = """<!DOCTYPE html>
         return;
       }
       grid.style.display = "grid";
-      grid.innerHTML = visibleRuns().map(r => {
+      const runs = orderedVisibleRuns();
+      grid.innerHTML = runs.map(r => {
         const col = runColor(r);
+        const isStar = r.name === state.anchorRun;
         const pct = Math.min(100, (100 * r.latestStep / Math.max(1, r.maxSteps))).toFixed(1);
         const badges = (r.featureTags || []).map(t =>
           `<span class="feat-pill ${esc(t.tone || "muted")}" title="${esc(t.tip || t.label)}">${esc(t.label)}</span>`
@@ -1522,14 +2712,17 @@ _LLM_HTML_TEMPLATE = """<!DOCTYPE html>
         const core = r.bestCoreMetric != null ? `${r.bestCoreMetric.toFixed(4)} (${(r.bestCoreMetric * 100).toFixed(1)}%)` : "—";
         const can = r.bestCanaryPct != null ? `${r.bestCanaryPct.toFixed(1)}% (@${r.bestCanaryStep})` : "—";
         const spd = r.meanTokPerSec > 0 ? `${Math.round(r.meanTokPerSec).toLocaleString()} tok/s` : "—";
-        const mfu = r.meanMfuPct > 0 ? `${r.meanMfuPct.toFixed(1)}% MFU` : `${(r.latestTokens / 1e6).toFixed(1)}M tok`;
-        return `<div class="card">
+        const mfu = r.meanMfuPct > 0 ? `${r.meanMfuPct.toFixed(1)}% (${fmtTokens(r.latestTokens)})` : fmtTokens(r.latestTokens);
+        return `<div class="card ${isStar ? "is-star-card" : ""}">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <div style="font-weight:700;font-size:14.5px;">
-              <span class="run-dot" style="background:${col};margin-right:6px;"></span>${esc(r.name)}
+            <div style="font-weight:700;font-size:14px;min-width:0;overflow-wrap:anywhere;">
+              <span class="run-dot" style="background:${col};margin-right:6px;"></span>${isStar ? '<span style="color:var(--run-star)">★ </span>' : ""}${esc(r.name)}
               ${r.isActive ? '<span class="live-badge">● LIVE</span>' : ""}
             </div>
-            <span class="mono sub">${r.latestStep.toLocaleString()} / ${r.maxSteps.toLocaleString()} (${pct}%)</span>
+            <div class="btn-group" style="flex-shrink:0;">
+              <span class="mono sub">${r.latestStep.toLocaleString()}/${r.maxSteps.toLocaleString()}</span>
+              ${runs.length > 1 ? `<button type="button" class="mini-btn" data-card-hide="${esc(r.name)}">Hide</button>` : ""}
+            </div>
           </div>
           <div class="feat-tags">${badges}</div>
           <div class="mono sub" style="margin-top:5px;">${esc(r.archDesc)}</div>
@@ -1541,472 +2734,1784 @@ _LLM_HTML_TEMPLATE = """<!DOCTYPE html>
             <div class="stat-box"><span class="stat-label">Best CORE</span><span class="stat-val mono">${esc(core)}</span></div>
             <div class="stat-box"><span class="stat-label">Canary Mastery</span><span class="stat-val mono">${esc(can)}</span></div>
             <div class="stat-box"><span class="stat-label">Avg Throughput</span><span class="stat-val mono">${esc(spd)}</span></div>
-            <div class="stat-box"><span class="stat-label">MFU / Tokens</span><span class="stat-val mono">${esc(mfu)}</span></div>
+            <div class="stat-box"><span class="stat-label">MFU (Tokens)</span><span class="stat-val mono">${esc(mfu)}</span></div>
           </div>
         </div>`;
       }).join("");
-    }
-
-    function renderLeaderboard() {
-      const tbl = document.getElementById("leaderboard-table");
-      const anchor = DATA.runs.find(r => r.name === state.anchorRun) || DATA.runs[0];
-      document.getElementById("lb-anchor-lbl").textContent = anchor ? `(Δ vs ★ ${anchor.name})` : "";
-      const rows = [...visibleRuns()].sort((a, b) => (a.bestValBpb ?? 999) - (b.bestValBpb ?? 999));
-      const trs = rows.map(r => {
-        const col = runColor(r);
-        const isAnc = anchor && r.name === anchor.name;
-        let dBpb = "—";
-        if (isAnc) dBpb = '<span class="sub mono">★ anchor</span>';
-        else if (r.bestValBpb != null && anchor && anchor.bestValBpb != null) {
-          const d = r.bestValBpb - anchor.bestValBpb;
-          const cls = d < -0.0002 ? "delta-good" : (d > 0.0002 ? "delta-bad" : "sub");
-          dBpb = `<span class="mono ${cls}">${d >= 0 ? "+" : ""}${d.toFixed(4)}</span>`;
-        }
-        return `<tr>
-          <td style="white-space:nowrap;">
-            <button type="button" class="star-btn ${isAnc ? "on" : ""}" data-star="${esc(r.name)}" title="Set ★ anchor">★</button>
-            <span class="run-dot" style="background:${col};margin:0 5px;"></span><strong>${esc(r.name)}</strong>
-          </td>
-          <td class="mono sub">${esc(r.archDesc)}</td>
-          <td class="mono">${r.latestStep.toLocaleString()}/${r.maxSteps.toLocaleString()} (${(r.latestTokens / 1e6).toFixed(1)}M tok)</td>
-          <td class="mono"><strong>${r.bestValBpb != null ? r.bestValBpb.toFixed(4) : "—"}</strong></td>
-          <td>${dBpb}</td>
-          <td class="mono">${r.bestValLoss != null ? r.bestValLoss.toFixed(4) : "—"}</td>
-          <td class="mono">${r.bestCoreMetric != null ? r.bestCoreMetric.toFixed(4) : "—"}</td>
-          <td class="mono">${r.bestCanaryPct != null ? r.bestCanaryPct.toFixed(1) + "%" : "—"}</td>
-          <td class="mono sub">${r.meanTokPerSec > 0 ? Math.round(r.meanTokPerSec).toLocaleString() + " tok/s (" + r.meanMfuPct.toFixed(1) + "%)" : "—"}</td>
-        </tr>`;
-      }).join("");
-      tbl.innerHTML = `<thead><tr>
-        <th>Run</th><th>Architecture</th><th>Progress</th><th>Best val_bpb</th><th>Δ bpb</th>
-        <th>Best val_loss</th><th>Best CORE</th><th>Best Canary %</th><th>Throughput (MFU)</th>
-      </tr></thead><tbody>${trs}</tbody>`;
-      tbl.querySelectorAll("button[data-star]").forEach(b => {
-        b.addEventListener("click", () => { state.anchorRun = b.dataset.star; renderAll(); });
+      grid.querySelectorAll("button[data-card-hide]").forEach(btn => {
+        btn.addEventListener("click", () => toggleRun(btn.dataset.cardHide, false));
       });
     }
 
-    const chartCrosshairs = [];
+    /* Interactive 2D Box-Zoom / Cursor-Wheel / Shift+Drag Pan SVG Chart Engine */
+    const chartControllers = {};
 
-    function drawSvgChart(containerId, seriesList, opts = {}) {
+    function isChartZoomed() {
+      const z = state.zoomState;
+      return Boolean(z.zoomX || z.zoomYBpb || z.zoomYCap || z.zoomYTelem || z.zoomYNll);
+    }
+
+    function resetChartZoom() {
+      state.zoomState = { zoomX: null, zoomYBpb: null, zoomYCap: null, zoomYTelem: null, zoomYNll: null };
+      state.xWinPreset = "full";
+      savePersistedState();
+      syncControlsFromState();
+      renderCharts();
+    }
+
+    function computeXWindowDomain(preset) {
+      const runs = visibleRuns();
+      const allEvalPts = runs.flatMap(r => Object.values(r.evals).map(e => ({ step: e.step, x: pointX(e, r), active: r.isActive })));
+      if (!allEvalPts.length) return null;
+
+      let subset = [];
+      if (preset === "6k") subset = allEvalPts.filter(p => p.step <= 6200);
+      else if (preset === "26k") subset = allEvalPts.filter(p => p.step <= 26500);
+      else if (preset === "cont20k") subset = allEvalPts.filter(p => p.step >= 20000);
+      else if (preset === "live") {
+        const livePts = allEvalPts.filter(p => p.active);
+        subset = livePts.length ? livePts : allEvalPts;
+      }
+
+      if (!subset.length) {
+        if (state.xAxis === "step") {
+          if (preset === "6k") return [0, 6200];
+          if (preset === "26k") return [0, 26500];
+          if (preset === "cont20k") return [20000, Math.max(60000, ...allEvalPts.map(p => p.x))];
+        }
+        return null;
+      }
+      let minX = Math.min(...subset.map(p => p.x));
+      let maxX = Math.max(...subset.map(p => p.x));
+      if (preset !== "cont20k" && state.xAxis === "step") minX = Math.min(minX, 500);
+      if (maxX <= minX) maxX = minX + (state.xAxis === "step" ? 1000 : 1);
+      const pad = (maxX - minX) * 0.03;
+      return [minX, maxX + pad];
+    }
+
+    function applyXWinPreset(preset) {
+      state.zoomState.zoomYBpb = null;
+      state.zoomState.zoomYCap = null;
+      state.zoomState.zoomYTelem = null;
+      state.zoomState.zoomYNll = null;
+      if (preset === "full") {
+        state.zoomState.zoomX = null;
+        state.xWinPreset = "full";
+      } else {
+        state.zoomState.zoomX = computeXWindowDomain(preset);
+        state.xWinPreset = state.zoomState.zoomX ? preset : "full";
+      }
+      savePersistedState();
+      syncControlsFromState();
+      renderCharts();
+    }
+
+    function updateZoomIndicators() {
+      const z = state.zoomState;
+      const zoomed = isChartZoomed();
+      const resetBtn = document.getElementById("reset-zoom-btn");
+      if (resetBtn) {
+        resetBtn.classList.toggle("is-zoomed", zoomed);
+        resetBtn.textContent = z.zoomX
+          ? `↺ Reset Zoom (${fmtX(z.zoomX[0])}–${fmtX(z.zoomX[1])})`
+          : (zoomed ? "↺ Reset Y-Zoom" : "↺ Reset Zoom");
+      }
+      const bpbBadge = document.getElementById("bpb-zoom-badge");
+      if (bpbBadge) {
+        if (z.zoomYBpb) {
+          bpbBadge.textContent = `2D Zoom (Y: ${z.zoomYBpb[0].toFixed(3)}..${z.zoomYBpb[1].toFixed(3)}) · dblclick reset`;
+        } else if (z.zoomX) {
+          bpbBadge.textContent = `X: ${fmtX(z.zoomX[0])}..${fmtX(z.zoomX[1])} (Auto-Y) · Shift+Drag pan`;
+        } else {
+          bpbBadge.textContent = "Drag box/span or Wheel to zoom";
+        }
+      }
+    }
+
+    function interpSeriesAtX(sortedPts, targetX) {
+      if (!sortedPts || !sortedPts.length) return null;
+      if (targetX < sortedPts[0].x - 1e-9 || targetX > sortedPts[sortedPts.length - 1].x + 1e-9) {
+        return null;
+      }
+      for (let i = 0; i < sortedPts.length; i++) {
+        if (Math.abs(sortedPts[i].x - targetX) < 1e-9) return sortedPts[i].y;
+        if (i > 0 && sortedPts[i - 1].x <= targetX && sortedPts[i].x >= targetX) {
+          const span = sortedPts[i].x - sortedPts[i - 1].x;
+          if (span <= 1e-12) return sortedPts[i].y;
+          const t = (targetX - sortedPts[i - 1].x) / span;
+          return sortedPts[i - 1].y + t * (sortedPts[i].y - sortedPts[i - 1].y);
+        }
+      }
+      return null;
+    }
+
+    function syncChartsCrosshair(dataX, spanX) {
+      const tolX = Math.max(1e-6, spanX * 0.045);
+      Object.values(chartControllers).forEach(ctrl => ctrl.showCrosshair(dataX, tolX));
+      updateHoverBar(dataX, tolX);
+    }
+
+    function hideChartsCrosshair() {
+      Object.values(chartControllers).forEach(ctrl => ctrl.hideCrosshair());
+    }
+
+    function updateHoverBar(dataX, tolX) {
+      const bar = document.getElementById("hover-bar");
+      const runs = visibleRuns();
+      const anchor = getAnchorRun();
+      const entries = [];
+      runs.forEach(r => {
+        const evs = Object.values(r.evals || {});
+        if (!evs.length) return;
+        let best = null, bestD = Infinity;
+        evs.forEach(e => {
+          const d = Math.abs(pointX(e, r) - dataX);
+          if (d < bestD) { bestD = d; best = e; }
+        });
+        if (best && bestD <= tolX * 2.5) entries.push({ r, ev: best });
+      });
+      if (!entries.length) return;
+      entries.sort((a, b) => (a.ev.valBpb ?? 999) - (b.ev.valBpb ?? 999));
+
+      let ancBpb = null;
+      if (anchor) {
+        const aEntry = entries.find(x => x.r.name === anchor.name);
+        if (aEntry && aEntry.ev.valBpb != null) ancBpb = aEntry.ev.valBpb;
+      }
+
+      const parts = entries.map(({ r, ev }, idx) => {
+        const isStar = anchor && r.name === anchor.name;
+        const bits = [];
+        if (ev.valBpb != null) {
+          let dStr = "";
+          if (!isStar && ancBpb != null) {
+            const d = ev.valBpb - ancBpb;
+            const cls = d < -0.0002 ? "delta-good" : (d > 0.0002 ? "delta-bad" : "sub");
+            dStr = ` <span class="${cls}">(${d >= 0 ? "+" : ""}${d.toFixed(4)})</span>`;
+          }
+          bits.push(`bpb=${ev.valBpb.toFixed(4)}${dStr}`);
+        }
+        if (ev.valLoss != null) bits.push(`NLL=${ev.valLoss.toFixed(4)}`);
+        if (ev.coreMetric != null) bits.push(`CORE=${ev.coreMetric.toFixed(4)}`);
+        if (ev.canaryPct != null) bits.push(`Can=${ev.canaryPct.toFixed(0)}%`);
+        return `<span><span class="sub">#${idx + 1}</span> <span class="run-dot" style="background:${runColor(r)};margin:0 4px;"></span><strong>${isStar ? "★ " : ""}${esc(r.name)}</strong> <span class="sub">(@${ev.step})</span>: ${bits.join(" · ")}</span>`;
+      });
+      bar.innerHTML = `<span style="color:var(--accent);font-weight:700;">@ ${esc(fmtX(dataX))}:</span> ` + parts.join(" &middot; ");
+    }
+
+    function drawInteractiveSvgChart(containerId, seriesList, opts = {}) {
       const el = document.getElementById(containerId);
-      const W = 620, H = 250, padL = 56, padR = 18, padT = 16, padB = 34;
-      const plotW = W - padL - padR, plotH = H - padT - padB;
+      delete chartControllers[containerId];
+      if (!el) return;
 
+      const W = 640, H = 258, padL = 58, padR = 18, padT = 15, padB = 33;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
       const allPts = seriesList.flatMap(s => s.points);
       if (!allPts.length) {
         el.innerHTML = `<div class="sub" style="padding:32px;text-align:center;">No telemetry logged yet for this metric.</div>`;
         return;
       }
-      let minX = Math.min(...allPts.map(p => p.x));
-      let maxX = Math.max(...allPts.map(p => p.x));
-      if (maxX <= minX) { minX -= 1; maxX += 1; }
 
-      let ys = allPts.map(p => p.y);
-      if (opts.refLine != null) ys.push(opts.refLine);
-      let minY = Math.min(...ys), maxY = Math.max(...ys);
-      if (Math.abs(maxY - minY) < 1e-9) { minY -= 0.5; maxY += 0.5; }
-      else { const pad = 0.08 * (maxY - minY); minY -= pad; maxY += pad; }
+      let dataMinX = Math.min(...allPts.map(p => p.x));
+      let dataMaxX = Math.max(...allPts.map(p => p.x));
+      if (dataMaxX <= dataMinX) { dataMinX -= 1; dataMaxX += 1; }
 
-      const sx = x => padL + ((x - minX) / (maxX - minX)) * plotW;
-      const sy = y => padT + plotH - ((y - minY) / (maxY - minY)) * plotH;
+      const activeZoomX = state.zoomState.zoomX;
+      const activeZoomY = opts.getZoomY ? opts.getZoomY() : null;
+      let minX = activeZoomX ? activeZoomX[0] : dataMinX;
+      let maxX = activeZoomX ? activeZoomX[1] : dataMaxX;
+      if (maxX <= minX) { minX = dataMinX; maxX = dataMaxX; }
+
+      let minY, maxY;
+      if (validRangePair(activeZoomY)) {
+        minY = activeZoomY[0];
+        maxY = activeZoomY[1];
+      } else {
+        let visPts = allPts.filter(p => p.x >= minX - 1e-9 && p.x <= maxX + 1e-9);
+        if (!visPts.length) visPts = allPts;
+        if (opts.yCap != null) {
+          const capped = visPts.filter(p => p.y <= opts.yCap);
+          if (capped.length) visPts = capped;
+        }
+        const ys = visPts.map(p => p.y);
+        if (opts.refLines && opts.includeRefsInDomain) {
+          opts.refLines.forEach(rl => ys.push(rl.y));
+        }
+        minY = Math.min(...ys);
+        maxY = Math.max(...ys);
+        if (opts.yCap != null) maxY = Math.min(Math.max(maxY, minY + 0.01), opts.yCap);
+        const minSpan = opts.minSpanY || 0.008;
+        const span = Math.max(minSpan, maxY - minY);
+        minY -= span * 0.07;
+        maxY += span * 0.07;
+      }
+      if (maxY <= minY) maxY = minY + 0.02;
+
+      const spanX = maxX - minX;
+      const spanY = maxY - minY;
+      const sx = x => padL + ((x - minX) / spanX) * plotW;
+      const sy = y => padT + plotH - ((y - minY) / spanY) * plotH;
+      const clipId = `clip-${containerId}`;
 
       let gridHtml = "";
       for (let i = 0; i <= 4; i++) {
-        const yv = minY + (i / 4) * (maxY - minY);
+        const yv = minY + (i / 4) * spanY;
         const py = sy(yv).toFixed(1);
-        const lbl = opts.yFmt ? opts.yFmt(yv) : yv.toFixed(3);
+        const lbl = opts.yFmt ? opts.yFmt(yv, spanY) : yv.toFixed(3);
         gridHtml += `<line x1="${padL}" y1="${py}" x2="${W - padR}" y2="${py}" stroke="var(--border)" stroke-dasharray="3,3" stroke-width="1"/>`;
-        gridHtml += `<text x="${padL - 7}" y="${Number(py) + 4}" fill="var(--muted)" font-size="10.5" text-anchor="end" class="mono">${esc(lbl)}</text>`;
+        gridHtml += `<text x="${padL - 6}" y="${Number(py) + 3.8}" fill="var(--muted)" font-size="10.5" text-anchor="end" class="mono">${esc(lbl)}</text>`;
       }
-      for (let i = 0; i <= 4; i++) {
-        const xv = minX + (i / 4) * (maxX - minX);
+      for (let i = 0; i <= 5; i++) {
+        const xv = minX + (i / 5) * spanX;
         const px = sx(xv).toFixed(1);
-        gridHtml += `<text x="${px}" y="${H - 9}" fill="var(--muted)" font-size="10.5" text-anchor="middle" class="mono">${esc(fmtX(xv))}</text>`;
+        gridHtml += `<text x="${px}" y="${H - 9}" fill="var(--muted)" font-size="10.5" text-anchor="middle" class="mono">${esc(fmtX(xv, spanX))}</text>`;
       }
 
-      if (opts.refLine != null) {
-        const ry = sy(opts.refLine).toFixed(1);
-        gridHtml += `<line x1="${padL}" y1="${ry}" x2="${W - padR}" y2="${ry}" stroke="#fbbf24" stroke-dasharray="5,4" stroke-width="1.3"/>`;
-        gridHtml += `<text x="${W - padR - 4}" y="${Number(ry) - 5}" fill="#fbbf24" font-size="10" text-anchor="end" class="mono">${esc(opts.refLabel || "")}</text>`;
+      if (opts.refLines) {
+        opts.refLines.forEach(rl => {
+          if (rl.y < minY || rl.y > maxY) return;
+          const ry = sy(rl.y).toFixed(1);
+          const col = rl.color || "var(--run-star)";
+          gridHtml += `<line x1="${padL}" y1="${ry}" x2="${W - padR}" y2="${ry}" stroke="${col}" stroke-dasharray="5,4" stroke-opacity="0.72" stroke-width="1.15"/>`;
+          if (rl.label) {
+            gridHtml += `<text x="${W - padR - 4}" y="${Math.max(padT + 9, Number(ry) - 3.5)}" fill="${col}" font-size="9.8" text-anchor="end" class="mono">${esc(rl.label)}</text>`;
+          }
+        });
       }
+
+      const fullSpanX = Math.max(1e-9, dataMaxX - dataMinX);
+      const allY = allPts.map(p => p.y);
+      const fullSpanY = Math.max(1e-9, Math.max(...allY) - Math.min(...allY));
+      const zoomedNow = Boolean(activeZoomX || activeZoomY || opts.yCap != null);
+      let zoomRatio = 1.0;
+      if (zoomedNow) {
+        const rx = activeZoomX ? Math.min(1.0, spanX / fullSpanX) : 1.0;
+        const ry = (activeZoomY || opts.yCap != null) ? Math.min(1.0, spanY / fullSpanY) : 1.0;
+        zoomRatio = Math.max(0.05, Math.min(1.0, Math.min(rx, ry)));
+      }
+      const zScale = zoomedNow ? Math.pow(zoomRatio, 0.22) : 1.0;
+      const baseStrokeW = 1.48 * zScale;
+      const starStrokeW = 2.28 * zScale;
+      const baseDotR = 2.15 * zScale;
+      const starDotR = 2.75 * zScale;
+
+      const orderedSeries = [
+        ...seriesList.filter(s => !s.isStar),
+        ...seriesList.filter(s => s.isStar)
+      ];
 
       let pathsHtml = "";
-      seriesList.forEach(s => {
+      orderedSeries.forEach(s => {
         if (!s.points.length) return;
+        const sw = s.isStar ? starStrokeW : baseStrokeW;
         const d = s.points.map((p, idx) => `${idx === 0 ? "M" : "L"}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ");
-        const dash = s.dashed ? 'stroke-dasharray="5,4"' : "";
-        pathsHtml += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" ${dash}/>`;
-        s.points.forEach(p => {
-          pathsHtml += `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="${s.dashed ? 2.6 : 3.2}" fill="${s.color}"/>`;
-        });
+        const dash = s.dashed ? `stroke-dasharray="${(3.3 * sw).toFixed(1)},${(2.5 * sw).toFixed(1)}"` : "";
+        const halo = s.isStar
+          ? `<path d="${d}" fill="none" stroke="var(--surface)" stroke-width="${(sw + 1.5).toFixed(2)}" stroke-opacity="0.78" stroke-linejoin="round" stroke-linecap="round"/>`
+          : "";
+        const visPts = s.points.filter(p => p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY);
+        const showDots = visPts.length <= 28;
+        const dr = (s.isStar ? starDotR : baseDotR).toFixed(2);
+        const dots = showDots
+          ? visPts.map(p => `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="${dr}" fill="${s.color}"/>`).join("")
+          : "";
+        pathsHtml += `<g clip-path="url(#${clipId})">${halo}<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${sw.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round" ${dash}/>${dots}</g>`;
       });
 
+      const legendHtml = seriesList.slice(0, 14).map(s => `
+        <span style="display:inline-flex;align-items:center;gap:4px;margin-right:10px;font-size:11px;color:${s.isStar ? "var(--text);font-weight:650" : "var(--muted)"};">
+          <span style="display:inline-block;width:12px;height:${s.isStar ? "2.5px" : "1.8px"};background:${s.color};${s.dashed ? "border-top:2px dashed " + s.color + ";background:transparent;" : ""}"></span>
+          ${s.isStar ? "★ " : ""}${esc(s.name)}
+        </span>`).join("") + (seriesList.length > 14 ? `<span class="sub mono">+${seriesList.length - 14} more</span>` : "");
+
       el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="chart-svg">
+        <defs><clipPath id="${clipId}"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}"/></clipPath></defs>
+        <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent"/>
         ${gridHtml}
         ${pathsHtml}
-        <line class="xhair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--accent)" stroke-width="1.2" stroke-dasharray="3,3" visibility="hidden"/>
-        <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" class="hit-rect"/>
-      </svg>`;
+        <line class="xhair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--accent)" stroke-width="1.15" stroke-dasharray="3,3" style="display:none;pointer-events:none;"/>
+        <g class="xhair-dots" clip-path="url(#${clipId})" style="pointer-events:none;"></g>
+        <rect class="zoom-box" x="0" y="0" width="0" height="0" fill="rgba(56, 189, 248, 0.16)" stroke="var(--accent)" stroke-width="1.25" stroke-dasharray="4,2" style="display:none;pointer-events:none;"/>
+      </svg>
+      <div style="margin-top:5px;line-height:1.35;">${legendHtml}</div>`;
 
       const svg = el.querySelector("svg");
-      const xhair = el.querySelector(".xhair");
-      const ctrl = {
-        setX(targetX) {
-          if (targetX < minX || targetX > maxX) { xhair.setAttribute("visibility", "hidden"); return; }
+      const xhair = svg.querySelector(".xhair");
+      const xhairDots = svg.querySelector(".xhair-dots");
+      const zoomBox = svg.querySelector(".zoom-box");
+
+      const clientToSvg = (ev, fixedRect) => {
+        const rect = fixedRect || svg.getBoundingClientRect();
+        return {
+          x: ((ev.clientX - rect.left) / Math.max(1, rect.width)) * W,
+          y: ((ev.clientY - rect.top) / Math.max(1, rect.height)) * H
+        };
+      };
+      const clampX = px => Math.max(padL, Math.min(W - padR, px));
+      const clampY = py => Math.max(padT, Math.min(H - padB, py));
+      const pxToDataX = px => minX + ((clampX(px) - padL) / plotW) * spanX;
+      const pyToDataY = py => minY + (1 - (clampY(py) - padT) / plotH) * spanY;
+
+      chartControllers[containerId] = {
+        showCrosshair(targetX, tolX) {
+          if (targetX < minX || targetX > maxX) {
+            xhair.style.display = "none";
+            xhairDots.innerHTML = "";
+            return;
+          }
           const px = sx(targetX).toFixed(1);
           xhair.setAttribute("x1", px);
           xhair.setAttribute("x2", px);
-          xhair.setAttribute("visibility", "visible");
+          xhair.style.display = "block";
+          const dots = [];
+          orderedSeries.forEach(s => {
+            let best = null, bestD = Infinity;
+            s.points.forEach(p => {
+              const d = Math.abs(p.x - targetX);
+              if (d < bestD && d <= tolX * 2.2) { bestD = d; best = p; }
+            });
+            if (best && best.y >= minY && best.y <= maxY) {
+              dots.push(`<circle cx="${sx(best.x).toFixed(1)}" cy="${sy(best.y).toFixed(1)}" r="${s.isStar ? 3.8 : 3.1}" fill="${s.color}" stroke="var(--surface)" stroke-width="1.2"/>`);
+            }
+          });
+          xhairDots.innerHTML = dots.join("");
         },
-        hide() { xhair.setAttribute("visibility", "hidden"); }
+        hideCrosshair() {
+          xhair.style.display = "none";
+          xhairDots.innerHTML = "";
+        }
       };
-      chartCrosshairs.push(ctrl);
 
-      svg.querySelector(".hit-rect").addEventListener("mousemove", ev => {
+      let dragSess = null;
+
+      svg.addEventListener("mousemove", ev => {
+        if (dragSess) return;
+        const pt = clientToSvg(ev);
+        if (pt.x < padL - 4 || pt.x > W - padR + 4 || pt.y < padT - 4 || pt.y > H - padB + 4) {
+          hideChartsCrosshair();
+          return;
+        }
+        syncChartsCrosshair(pxToDataX(pt.x), spanX);
+      });
+      svg.addEventListener("mouseleave", () => { if (!dragSess) hideChartsCrosshair(); });
+      svg.addEventListener("dblclick", ev => { ev.preventDefault(); resetChartZoom(); });
+
+      svg.addEventListener("mousedown", ev => {
+        if (ev.button !== 0 && ev.button !== 1) return;
         const rect = svg.getBoundingClientRect();
-        const relX = ((ev.clientX - rect.left) / rect.width) * W;
-        const dataX = minX + Math.max(0, Math.min(1, (relX - padL) / plotW)) * (maxX - minX);
-        chartCrosshairs.forEach(c => c.setX(dataX));
-        updateHoverBar(dataX);
-      });
-      svg.querySelector(".hit-rect").addEventListener("mouseleave", () => {
-        chartCrosshairs.forEach(c => c.hide());
-      });
-    }
+        const pt = clientToSvg(ev, rect);
+        if (pt.x < padL || pt.x > W - padR || pt.y < padT || pt.y > H - padB) return;
+        ev.preventDefault();
 
-    function interpAnchorAtStep(anchor, step, field) {
-      if (!anchor || !anchor.evals) return null;
-      const ev = anchor.evals[String(step)];
-      if (ev && ev[field] != null) return ev[field];
-      return null;
-    }
+        const isPan = (ev.shiftKey || ev.button === 1) && (state.zoomState.zoomX || activeZoomY);
+        dragSess = {
+          isPan, rect,
+          rawStartX: pt.x, rawStartY: pt.y,
+          startX: clampX(pt.x), startY: clampY(pt.y),
+          curX: clampX(pt.x), curY: clampY(pt.y),
+          initMinX: minX, initMaxX: maxX,
+          initMinY: minY, initMaxY: maxY
+        };
+        if (isPan) {
+          svg.classList.add("is-panning");
+          document.body.style.cursor = "grabbing";
+        }
 
-    function updateHoverBar(dataX) {
-      const bar = document.getElementById("hover-bar");
-      const runs = visibleRuns();
-      const parts = [];
-      runs.forEach(r => {
-        const evs = Object.values(r.evals || {});
-        if (!evs.length) return;
-        let best = evs[0], bestD = Math.abs(pointX(evs[0], r) - dataX);
-        evs.forEach(e => {
-          const d = Math.abs(pointX(e, r) - dataX);
-          if (d < bestD) { bestD = d; best = e; }
-        });
-        const bits = [];
-        if (best.valBpb != null) bits.push(`bpb=${best.valBpb.toFixed(4)}`);
-        if (best.valLoss != null) bits.push(`NLL=${best.valLoss.toFixed(4)}`);
-        if (best.coreMetric != null) bits.push(`CORE=${best.coreMetric.toFixed(4)}`);
-        if (best.canaryPct != null) bits.push(`Can=${best.canaryPct.toFixed(0)}%`);
-        if (best.carnotC != null) bits.push(`c=${best.carnotC.toFixed(2)}`);
-        parts.push(`<span><span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span><strong>${esc(r.name)}</strong> (@${best.step}): ${bits.join(" · ")}</span>`);
+        const onMove = moveEv => {
+          if (!dragSess) return;
+          const cur = clientToSvg(moveEv, dragSess.rect);
+          dragSess.curX = clampX(cur.x);
+          dragSess.curY = clampY(cur.y);
+
+          if (dragSess.isPan) {
+            const dxData = -((cur.x - dragSess.rawStartX) / plotW) * spanX;
+            const dyData = ((cur.y - dragSess.rawStartY) / plotH) * spanY;
+            if (state.zoomState.zoomX) {
+              let nx0 = dragSess.initMinX + dxData;
+              let nx1 = dragSess.initMaxX + dxData;
+              if (nx0 < dataMinX) { nx1 += (dataMinX - nx0); nx0 = dataMinX; }
+              if (nx1 > dataMaxX * 1.02) { const over = nx1 - dataMaxX * 1.02; nx0 -= over; nx1 -= over; }
+              state.zoomState.zoomX = [Math.max(0, nx0), nx1];
+              state.xWinPreset = "custom";
+            }
+            if (activeZoomY && opts.setZoomY) {
+              opts.setZoomY([dragSess.initMinY + dyData, dragSess.initMaxY + dyData]);
+            }
+            renderCharts();
+            return;
+          }
+
+          const dx = Math.abs(dragSess.curX - dragSess.startX);
+          const dy = Math.abs(dragSess.curY - dragSess.startY);
+          if (dx < 6 && dy < 12) { zoomBox.style.display = "none"; return; }
+          hideChartsCrosshair();
+          const is2D = dy >= 16 && dx >= 8;
+          zoomBox.setAttribute("x", Math.min(dragSess.startX, dragSess.curX).toFixed(1));
+          zoomBox.setAttribute("y", (is2D ? Math.min(dragSess.startY, dragSess.curY) : padT).toFixed(1));
+          zoomBox.setAttribute("width", Math.max(2, dx).toFixed(1));
+          zoomBox.setAttribute("height", (is2D ? Math.max(2, dy) : plotH).toFixed(1));
+          zoomBox.style.display = "block";
+        };
+
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          svg.classList.remove("is-panning");
+          document.body.style.cursor = "";
+          zoomBox.style.display = "none";
+          if (!dragSess) return;
+          const sess = dragSess;
+          dragSess = null;
+          if (sess.isPan) {
+            savePersistedState();
+            syncControlsFromState();
+            return;
+          }
+          const dx = Math.abs(sess.curX - sess.startX);
+          const dy = Math.abs(sess.curY - sess.startY);
+          if (dx < 8) return;
+
+          const x0 = pxToDataX(Math.min(sess.startX, sess.curX));
+          const x1 = pxToDataX(Math.max(sess.startX, sess.curX));
+          const minSpanX = Math.max(1e-4, fullSpanX * 0.015);
+          if (x1 - x0 > 0) {
+            const cx = 0.5 * (x0 + x1);
+            const half = Math.max(0.5 * (x1 - x0), 0.5 * minSpanX);
+            state.zoomState.zoomX = [Math.max(dataMinX, cx - half), cx + half];
+            state.xWinPreset = "custom";
+          }
+          if (dy >= 16 && opts.setZoomY) {
+            const y0 = pyToDataY(Math.max(sess.startY, sess.curY));
+            const y1 = pyToDataY(Math.min(sess.startY, sess.curY));
+            if (y1 > y0) opts.setZoomY([y0, y1]);
+          } else {
+            state.zoomState.zoomYBpb = null;
+            state.zoomState.zoomYCap = null;
+            state.zoomState.zoomYTelem = null;
+            state.zoomState.zoomYNll = null;
+          }
+          savePersistedState();
+          syncControlsFromState();
+          renderCharts();
+        };
+
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
       });
-      if (parts.length) {
-        bar.innerHTML = `<span style="color:var(--accent);font-weight:700;">@ ${esc(fmtX(dataX))}:</span> ` + parts.join(" &middot; ");
-      }
+
+      svg.addEventListener("wheel", ev => {
+        if (!state.wheelZoom && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) return;
+        const pt = clientToSvg(ev);
+        if (pt.x < padL || pt.x > W - padR || pt.y < padT || pt.y > H - padB) return;
+        ev.preventDefault();
+
+        if (ev.shiftKey && !ev.ctrlKey && !ev.metaKey && state.zoomState.zoomX) {
+          const panStep = (ev.deltaY > 0 ? 0.16 : -0.16) * spanX;
+          let nx0 = minX + panStep, nx1 = maxX + panStep;
+          if (nx0 < dataMinX) { nx1 += (dataMinX - nx0); nx0 = dataMinX; }
+          if (nx1 > dataMaxX) { nx0 -= (nx1 - dataMaxX); nx1 = dataMaxX; }
+          state.zoomState.zoomX = [Math.max(dataMinX, nx0), Math.min(dataMaxX, nx1)];
+          state.xWinPreset = "custom";
+          savePersistedState();
+          syncControlsFromState();
+          renderCharts();
+          return;
+        }
+
+        const factor = ev.deltaY < 0 ? 0.80 : 1.25;
+        const cursorX = pxToDataX(pt.x);
+        const cursorY = pyToDataY(pt.y);
+        const relX = (clampX(pt.x) - padL) / plotW;
+        const relY = 1 - (clampY(pt.y) - padT) / plotH;
+        const newSpanX = spanX * factor;
+
+        if (factor > 1 && newSpanX >= fullSpanX * 0.98) {
+          state.zoomState = { zoomX: null, zoomYBpb: null, zoomYCap: null, zoomYTelem: null, zoomYNll: null };
+          state.xWinPreset = "full";
+        } else {
+          const minSpanX = Math.max(1e-4, fullSpanX * 0.015);
+          const clampedSpanX = Math.max(minSpanX, Math.min(fullSpanX, newSpanX));
+          let nx0 = cursorX - relX * clampedSpanX;
+          let nx1 = nx0 + clampedSpanX;
+          if (nx0 < dataMinX) { nx1 += (dataMinX - nx0); nx0 = dataMinX; }
+          if (nx1 > dataMaxX) { nx0 -= (nx1 - dataMaxX); nx1 = dataMaxX; }
+          state.zoomState.zoomX = [Math.max(dataMinX, nx0), Math.min(dataMaxX, nx1)];
+          state.xWinPreset = "custom";
+
+          if ((activeZoomY || ev.altKey) && opts.setZoomY) {
+            const newSpanY = Math.max(opts.minSpanY || 0.005, spanY * factor);
+            const ny0 = cursorY - relY * newSpanY;
+            opts.setZoomY([ny0, ny0 + newSpanY]);
+          }
+        }
+        savePersistedState();
+        syncControlsFromState();
+        renderCharts();
+        syncChartsCrosshair(cursorX, state.zoomState.zoomX ? (state.zoomState.zoomX[1] - state.zoomState.zoomX[0]) : fullSpanX);
+      }, { passive: false });
     }
 
     function renderCharts() {
-      chartCrosshairs.length = 0;
       const runs = visibleRuns();
-      const anchor = DATA.runs.find(r => r.name === state.anchorRun) || runs[0];
-      const isDelta = state.curveMode === "delta" && anchor;
+      const anchor = getAnchorRun();
+      const cmode = state.curveMode;
+      const isDelta = cmode === "delta" && anchor != null;
+      const metricField = cmode === "nll" ? "valLoss" : "valBpb";
 
-      // Chart 1: val_bpb
-      const bpbSeries = runs.map(r => {
-        const pts = Object.values(r.evals).filter(e => e.valBpb != null).map(e => {
-          let y = e.valBpb;
+      updateZoomIndicators();
+
+      const anchorSortedBpb = anchor
+        ? Object.values(anchor.evals).filter(e => e.valBpb != null)
+            .map(e => ({ x: pointX(e, anchor), y: e.valBpb })).sort((a, b) => a.x - b.x)
+        : [];
+      const anchorSortedNll = anchor
+        ? Object.values(anchor.evals).filter(e => e.valLoss != null)
+            .map(e => ({ x: pointX(e, anchor), y: e.valLoss })).sort((a, b) => a.x - b.x)
+        : [];
+
+      // Chart 1: Primary BPB / NLL / Delta Curve
+      const title1 = isDelta
+        ? `1. Δ Validation BPB vs. ★ ${anchor.name} (< 0 beats ★)`
+        : (cmode === "nll" ? "1. Validation Token NLL (val_loss ↓)" : "1. Validation Bits-Per-Byte (val_bpb ↓)");
+      document.getElementById("chart-bpb-title").textContent = title1;
+
+      let yCapPrimary = null;
+      if (!isDelta) {
+        if (cmode === "nll") {
+          yCapPrimary = state.yCap === "endgame" ? 2.85 : (state.yCap === "mid" ? 3.55 : null);
+        } else {
+          yCapPrimary = state.yCap === "endgame" ? 0.95 : (state.yCap === "mid" ? 1.20 : null);
+        }
+      }
+
+      const primarySeries = runs.map(r => {
+        const isStar = Boolean(anchor && r.name === anchor.name);
+        const evs = Object.values(r.evals).filter(e => e[metricField] != null).sort((a, b) => a.step - b.step);
+        const pts = evs.map(e => {
+          const x = pointX(e, r);
+          let y = e[metricField];
           if (isDelta) {
-            const ay = interpAnchorAtStep(anchor, e.step, "valBpb");
+            const ay = interpSeriesAtX(anchorSortedBpb, x);
             if (ay == null) return null;
-            y = y - ay;
+            y = e.valBpb - ay;
           }
-          return { x: pointX(e, r), y };
+          return { x, y, step: e.step };
         }).filter(Boolean);
-        return { name: r.name, color: runColor(r), points: pts };
-      });
-      drawSvgChart("chart-bpb", bpbSeries, {
-        yFmt: v => isDelta ? (v >= 0 ? "+" : "") + v.toFixed(4) : v.toFixed(3),
-        refLine: isDelta ? 0.0 : null
+        return { name: r.name, color: runColor(r), isStar, dashed: isDelta && isStar, points: pts };
       });
 
-      // Chart 2: val_loss
-      const nllSeries = runs.map(r => {
-        const pts = Object.values(r.evals).filter(e => e.valLoss != null).map(e => {
-          let y = e.valLoss;
-          if (isDelta) {
-            const ay = interpAnchorAtStep(anchor, e.step, "valLoss");
-            if (ay == null) return null;
-            y = y - ay;
-          }
-          return { x: pointX(e, r), y };
-        }).filter(Boolean);
-        return { name: r.name, color: runColor(r), points: pts };
-      });
-      drawSvgChart("chart-nll", nllSeries, {
-        yFmt: v => isDelta ? (v >= 0 ? "+" : "") + v.toFixed(4) : v.toFixed(3),
-        refLine: isDelta ? 0.0 : null
+      drawInteractiveSvgChart("chart-bpb", primarySeries, {
+        yCap: yCapPrimary,
+        minSpanY: isDelta ? 0.004 : 0.008,
+        yFmt: (v, sp) => isDelta ? `${v >= 0 ? "+" : ""}${v.toFixed(sp < 0.04 ? 4 : 3)}` : v.toFixed(sp < 0.08 ? 4 : 3),
+        refLines: isDelta ? [{ y: 0.0, label: `★ ${anchor.name}`, color: "var(--run-star)" }] : [],
+        getZoomY: () => state.zoomState.zoomYBpb,
+        setZoomY: v => { state.zoomState.zoomYBpb = v; }
       });
 
-      // Chart 3: Canary Mastery % & DCLM CORE (scaled x100% on shared [0, 100%] scale)
+      // Chart 2: DCLM CORE & Canary Mastery %
       const capSeries = [];
       runs.forEach(r => {
         const col = runColor(r);
+        const isStar = Boolean(anchor && r.name === anchor.name);
+        const evs = Object.values(r.evals).sort((a, b) => a.step - b.step);
         if (state.capMode === "both" || state.capMode === "canary") {
-          const cPts = Object.values(r.evals).filter(e => e.canaryPct != null).map(e => ({
-            x: pointX(e, r), y: e.canaryPct
-          }));
-          if (cPts.length) capSeries.push({ name: r.name + " Canary", color: col, points: cPts, dashed: false });
+          const cPts = evs.filter(e => e.canaryPct != null).map(e => ({ x: pointX(e, r), y: e.canaryPct, step: e.step }));
+          if (cPts.length) capSeries.push({ name: state.capMode === "both" ? `${r.name} Canary` : r.name, color: col, isStar, dashed: false, points: cPts });
         }
         if (state.capMode === "both" || state.capMode === "core") {
-          const corePts = Object.values(r.evals).filter(e => e.coreMetric != null).map(e => ({
-            x: pointX(e, r), y: e.coreMetric * 100.0
-          }));
-          if (corePts.length) capSeries.push({ name: r.name + " CORE", color: col, points: corePts, dashed: state.capMode === "both" });
+          const corePts = evs.filter(e => e.coreMetric != null).map(e => ({ x: pointX(e, r), y: e.coreMetric * 100.0, step: e.step }));
+          if (corePts.length) capSeries.push({ name: state.capMode === "both" ? `${r.name} CORE` : r.name, color: col, isStar, dashed: state.capMode === "both", points: corePts });
         }
       });
-      const showCoreRef = (state.capMode === "both" || state.capMode === "core") &&
-        runs.some(r => Object.values(r.evals).some(e => e.coreMetric != null));
-      drawSvgChart("chart-cap", capSeries, {
-        yFmt: v => v.toFixed(1) + "%",
-        refLine: showCoreRef ? DATA.gpt2CoreRef * 100.0 : null,
-        refLabel: `GPT-2 124M CORE (${DATA.gpt2CoreRef.toFixed(4)})`
+
+      const hasCorePts = runs.some(r => Object.values(r.evals).some(e => e.coreMetric != null));
+      const showRefs = state.showGpt2ChartRefs && (state.capMode === "both" || state.capMode === "core") && hasCorePts;
+      const gpt2ChartLines = showRefs ? [
+        { y: DATA.gpt2CoreRef * 100.0, label: `GPT-2 124M (${(DATA.gpt2CoreRef * 100).toFixed(2)}%)`, color: "#38bdf8" },
+        { y: DATA.gpt2MediumCoreRef * 100.0, label: `GPT-2 355M (${(DATA.gpt2MediumCoreRef * 100).toFixed(2)}%)`, color: "#a855f7" },
+        { y: DATA.gpt2LargeCoreRef * 100.0, label: `GPT-2 774M (${(DATA.gpt2LargeCoreRef * 100).toFixed(2)}%)`, color: "#f59e0b" },
+        { y: DATA.gpt2XlCoreRef * 100.0, label: `GPT-2 1.5B (${(DATA.gpt2XlCoreRef * 100).toFixed(2)}%)`, color: "#f43f5e" }
+      ] : [];
+
+      drawInteractiveSvgChart("chart-cap", capSeries, {
+        minSpanY: 1.5,
+        yFmt: (v, sp) => `${v.toFixed(sp < 5 ? 2 : 1)}%`,
+        refLines: gpt2ChartLines,
+        includeRefsInDomain: state.capMode === "core" && showRefs,
+        getZoomY: () => state.zoomState.zoomYCap,
+        setZoomY: v => { state.zoomState.zoomYCap = v; }
       });
 
-      // Chart 4: Optimizer & Carnot Telemetry
+      // Secondary Telemetry Row (Charts 3 & 4)
+      const telemWrap = document.getElementById("telem-charts-wrap");
+      document.getElementById("toggle-telem-btn").textContent =
+        state.showTelemetry ? "Hide Telemetry ▴" : "Show Telemetry ▾";
+      if (!state.showTelemetry) {
+        telemWrap.style.display = "none";
+        return;
+      }
+      telemWrap.style.display = "grid";
+
       const tLabels = {
         lrMuon: "lr_muon",
         carnotC: "carnot_c",
         muonFrob: "||W||_F (Muon Frobenius)",
-        thermalGap: "Carnot Thermal Gap (L_live - L_EMA)"
+        thermalGap: "Carnot Thermal Gap (L_live - L_EMA)",
+        loss: "Training Step Loss",
+        tokPerSec: "Throughput (tok/s)"
       };
       document.getElementById("chart-telem-title").textContent =
-        `4. Optimizer & Carnot Telemetry (${tLabels[state.telemKey] || state.telemKey})`;
+        `3. Optimizer & Carnot Telemetry (${tLabels[state.telemKey] || state.telemKey})`;
+
       const telemSeries = runs.map(r => {
-        const src = (r.trainPoints && r.trainPoints.length && state.telemKey !== "thermalGap")
-          ? r.trainPoints
-          : Object.values(r.evals);
-        let pts = src.filter(p => p[state.telemKey] != null).map(p => ({
-          x: pointX(p, r), y: p[state.telemKey]
-        }));
+        const isStar = Boolean(anchor && r.name === anchor.name);
+        const preferTrain = state.telemKey !== "thermalGap" && r.trainPoints && r.trainPoints.length;
+        let src = preferTrain ? r.trainPoints : Object.values(r.evals);
+        let pts = src.filter(p => p[state.telemKey] != null).map(p => ({ x: pointX(p, r), y: p[state.telemKey], step: p.step }));
         if (!pts.length) {
-          pts = Object.values(r.evals).filter(p => p[state.telemKey] != null).map(p => ({
-            x: pointX(p, r), y: p[state.telemKey]
-          }));
+          pts = Object.values(r.evals).filter(p => p[state.telemKey] != null).map(p => ({ x: pointX(p, r), y: p[state.telemKey], step: p.step }));
         }
-        return { name: r.name, color: runColor(r), points: pts };
+        // Downsample dense train telemetry cleanly if > 450 points for instant SVG responsiveness
+        if (pts.length > 450) {
+          const stride = Math.ceil(pts.length / 400);
+          pts = pts.filter((_, idx) => idx % stride === 0 || idx === pts.length - 1);
+        }
+        return { name: r.name, color: runColor(r), isStar, points: pts };
       });
-      drawSvgChart("chart-telem", telemSeries, {
-        yFmt: v => state.telemKey === "lrMuon" ? v.toExponential(2) : v.toFixed(3)
+
+      drawInteractiveSvgChart("chart-telem", telemSeries, {
+        minSpanY: 1e-5,
+        yFmt: v => state.telemKey === "lrMuon" ? v.toExponential(2) : (state.telemKey === "tokPerSec" ? `${Math.round(v / 1000)}k` : v.toFixed(3)),
+        getZoomY: () => state.zoomState.zoomYTelem,
+        setZoomY: v => { state.zoomState.zoomYTelem = v; }
       });
+
+      // Chart 4: Companion Validation Token NLL
+      document.getElementById("chart-nll-title").textContent = isDelta
+        ? `4. Δ Validation Token NLL vs. ★ ${anchor.name}`
+        : "4. Validation Token NLL (val_loss ↓)";
+      const yCapNll = !isDelta ? (state.yCap === "endgame" ? 2.85 : (state.yCap === "mid" ? 3.55 : null)) : null;
+      const nllSeries = runs.map(r => {
+        const isStar = Boolean(anchor && r.name === anchor.name);
+        const evs = Object.values(r.evals).filter(e => e.valLoss != null).sort((a, b) => a.step - b.step);
+        const pts = evs.map(e => {
+          const x = pointX(e, r);
+          let y = e.valLoss;
+          if (isDelta) {
+            const ay = interpSeriesAtX(anchorSortedNll, x);
+            if (ay == null) return null;
+            y = y - ay;
+          }
+          return { x, y, step: e.step };
+        }).filter(Boolean);
+        return { name: r.name, color: runColor(r), isStar, dashed: isDelta && isStar, points: pts };
+      });
+      drawInteractiveSvgChart("chart-nll", nllSeries, {
+        yCap: yCapNll,
+        minSpanY: isDelta ? 0.01 : 0.02,
+        yFmt: (v, sp) => isDelta ? `${v >= 0 ? "+" : ""}${v.toFixed(3)}` : v.toFixed(sp < 0.15 ? 3 : 2),
+        refLines: isDelta ? [{ y: 0.0, label: `★ ${anchor.name}`, color: "var(--run-star)" }] : [],
+        getZoomY: () => state.zoomState.zoomYNll,
+        setZoomY: v => { state.zoomState.zoomYNll = v; }
+      });
+    }
+
+    /* TAB 2: 22-Task DCLM CORE Matrix with 4 GPT-2 Tiers, Sticky Column & Transposed Mode */
+    function getBestCoreEval(run) {
+      const evs = Object.values(run.evals || {}).filter(e => e.coreCentered && Object.keys(e.coreCentered).length);
+      if (!evs.length) return null;
+      return [...evs].sort((a, b) => (b.coreMetric ?? -9) - (a.coreMetric ?? -9))[0];
+    }
+
+    function shortTaskLabel(t) {
+      return t
+        .replace(/^bigbench_/, "bb_")
+        .replace(/^agi_eval_/, "agi_")
+        .replace(/_zeroshot$/, "_0s")
+        .replace(/_language_identification$/, "_lang_id")
+        .replace(/_repeat_copy_logic$/, "_repeat_copy");
     }
 
     function renderCoreTable() {
-      const sec = document.getElementById("core-section");
-      if (!DATA.coreTasks || !DATA.coreTasks.length) {
-        sec.style.display = "none";
+      const tbl = document.getElementById("core-table");
+      const banner = document.getElementById("core-ref-banner");
+      const gpt2Refs = Array.isArray(DATA.gpt2CoreRefs) ? DATA.gpt2CoreRefs : [];
+      const gpt2Small = gpt2Refs[0] || { label: "GPT-2 124M", coreMetric: DATA.gpt2CoreRef, tasks: {} };
+
+      const visOrdered = orderedVisibleRuns();
+      const beat124Count = visOrdered.filter(r => (r.bestCoreMetric ?? -9) >= DATA.gpt2CoreRef).length;
+      banner.innerHTML = `
+        <div>
+          <strong>OpenAI GPT-2 Reference Ladder:</strong>
+          124M = <strong>${DATA.gpt2CoreRef.toFixed(4)}</strong> &middot;
+          Medium 355M = <strong>${DATA.gpt2MediumCoreRef.toFixed(4)}</strong> &middot;
+          Large 774M = <strong>${DATA.gpt2LargeCoreRef.toFixed(4)}</strong> &middot;
+          XL 1.5B = <strong>${DATA.gpt2XlCoreRef.toFixed(4)}</strong>
+        </div>
+        <div>
+          <span class="badge-hit">${beat124Count}/${visOrdered.length} visible runs ≥ GPT-2 124M</span>
+        </div>`;
+
+      const allTasks = (DATA.coreTasks && DATA.coreTasks.length)
+        ? [...DATA.coreTasks]
+        : Object.keys(gpt2Small.tasks || {}).sort();
+
+      if (!allTasks.length) {
+        tbl.innerHTML = `<tbody><tr><td class="sub" style="padding:18px;">No DCLM CORE tasks logged yet.</td></tr></tbody>`;
         return;
       }
-      sec.style.display = "block";
-      const runs = visibleRuns();
-      const latestCore = runs.map(r => {
-        const evs = Object.values(r.evals).filter(e => e.coreCentered && Object.keys(e.coreCentered).length);
-        const bestEv = evs.sort((a, b) => (b.coreMetric ?? -9) - (a.coreMetric ?? -9))[0] || null;
-        return { r, ev: bestEv };
+
+      const anchor = getAnchorRun();
+      const anchorEv = anchor ? getBestCoreEval(anchor) : null;
+      const anchorMap = (anchorEv && anchorEv.coreCentered) ? anchorEv.coreCentered : {};
+
+      let activeRunCols = visOrdered.map(r => ({ r, ev: getBestCoreEval(r) }));
+      if (state.coreLayout === "top" && activeRunCols.length > 8) {
+        const pinned = [];
+        const seen = new Set();
+        const pushUnique = item => {
+          if (item && !seen.has(item.r.name)) { seen.add(item.r.name); pinned.push(item); }
+        };
+        pushUnique(activeRunCols.find(x => anchor && x.r.name === anchor.name));
+        activeRunCols.filter(x => x.r.isActive).forEach(pushUnique);
+        [...activeRunCols]
+          .sort((a, b) => ((b.ev && b.ev.coreMetric) ?? -9) - ((a.ev && a.ev.coreMetric) ?? -9))
+          .slice(0, 8)
+          .forEach(item => { if (pinned.length < 8) pushUnique(item); });
+        activeRunCols = pinned;
+      }
+
+      // Sort tasks
+      const sortedTasks = [...allTasks].sort((ta, tb) => {
+        if (state.coreTaskSort === "star_desc") {
+          return (anchorMap[tb] ?? -9) - (anchorMap[ta] ?? -9);
+        }
+        if (state.coreTaskSort === "star_asc") {
+          return (anchorMap[ta] ?? 9) - (anchorMap[tb] ?? 9);
+        }
+        if (state.coreTaskSort === "vs_gpt2") {
+          const da = (anchorMap[ta] ?? -9) - (gpt2Small.tasks[ta] ?? 0);
+          const db = (anchorMap[tb] ?? -9) - (gpt2Small.tasks[tb] ?? 0);
+          return db - da;
+        }
+        if (state.coreTaskSort === "spread_desc") {
+          const spread = t => {
+            const vs = visOrdered.map(r => { const e = getBestCoreEval(r); return e && e.coreCentered ? e.coreCentered[t] : null; }).filter(v => v != null);
+            return vs.length > 1 ? (Math.max(...vs) - Math.min(...vs)) : 0;
+          };
+          return spread(tb) - spread(ta);
+        }
+        return ta.localeCompare(tb);
       });
-      const hdr = latestCore.map(({ r, ev }) =>
-        `<th><span class="run-dot" style="background:${runColor(r)};margin-right:5px;"></span>${esc(r.name)}${ev ? ` <span class="sub mono">@${ev.step}</span>` : ""}</th>`
-      ).join("");
-      const overallRow = `<tr><td><strong>Overall CORE Centered Mean</strong> <span class="sub mono">(GPT-2 124M = ${DATA.gpt2CoreRef})</span></td>` +
-        latestCore.map(({ ev }) => `<td class="mono"><strong>${ev && ev.coreMetric != null ? ev.coreMetric.toFixed(4) : "—"}</strong></td>`).join("") +
-        `</tr>`;
-      const taskRows = DATA.coreTasks.map(task => {
-        const vals = latestCore.map(({ ev }) => (ev && ev.coreCentered && ev.coreCentered[task] != null) ? ev.coreCentered[task] : null);
-        const finite = vals.filter(v => v != null);
-        const top = finite.length ? Math.max(...finite) : null;
-        const tds = vals.map(v => {
-          if (v == null) return `<td class="sub mono">—</td>`;
-          const hi = top != null && finite.length > 1 && Math.abs(v - top) < 1e-9;
-          return `<td class="mono" style="${hi ? "color:var(--good-fg);font-weight:700;" : ""}">${v.toFixed(4)}</td>`;
-        }).join("");
-        return `<tr><td class="mono">${esc(task)}</td>${tds}</tr>`;
-      }).join("");
-      document.getElementById("core-table").innerHTML =
-        `<thead><tr><th>DCLM Benchmark Task</th>${hdr}</tr></thead><tbody>${overallRow}${taskRows}</tbody>`;
-    }
 
-    function initCanaryControls() {
-      const cats = Array.from(new Set(DATA.prompts.map(p => p.category)));
-      const sel = document.getElementById("cat-filter");
-      sel.innerHTML = `<option value="all">All Categories (${DATA.prompts.length})</option>` +
-        cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
-      const slider = document.getElementById("step-slider");
-      slider.max = String(DATA.allEvalSteps.length);
-      slider.value = String(state.sliderIdx);
-    }
+      const isDelta = state.coreValMode === "delta" && anchorEv != null;
+      const showRefs = state.showGpt2CoreRefs;
 
-    function filteredPrompts() {
-      const q = state.search.trim().toLowerCase();
-      return DATA.prompts.filter(p => {
-        if (state.catFilter !== "all" && p.category !== state.catFilter) return false;
-        if (!q) return true;
-        if (p.prompt.toLowerCase().includes(q) || p.id.toLowerCase().includes(q) || p.category.toLowerCase().includes(q)) return true;
-        if ((p.expected || []).some(e => e.toLowerCase().includes(q))) return true;
-        return visibleRuns().some(r => Object.values(r.evals).some(ev =>
-          ev.completions && String(ev.completions[p.id] || "").toLowerCase().includes(q)
-        ));
-      });
-    }
-
-    function pickEvalForSnapshot(run, targetStep) {
-      const evs = Object.values(run.evals).filter(e => e.completions && Object.keys(e.completions).length);
-      if (!evs.length) return null;
-      if (targetStep === "latest") return evs[evs.length - 1];
-      let chosen = null;
-      evs.forEach(e => { if (e.step <= targetStep) chosen = e; });
-      return chosen || evs[0];
-    }
-
-    function renderCanaries() {
-      const box = document.getElementById("canary-container");
-      const bar = document.getElementById("snapshot-bar");
-      const runs = visibleRuns();
-      const prompts = filteredPrompts();
-
-      const targetStep = state.sliderIdx >= DATA.allEvalSteps.length
-        ? "latest"
-        : DATA.allEvalSteps[state.sliderIdx];
-      document.getElementById("step-slider-lbl").textContent =
-        targetStep === "latest" ? "Latest Step" : `Step ${Number(targetStep).toLocaleString()}`;
-      bar.style.display = state.canaryView === "snapshot" ? "flex" : "none";
-
-      if (state.canaryView === "snapshot") {
-        const snapEvals = runs.map(r => ({ r, ev: pickEvalForSnapshot(r, targetStep) }));
-        const hdr = snapEvals.map(({ r, ev }) =>
-          `<th><span class="run-dot" style="background:${runColor(r)};margin-right:5px;"></span>${esc(r.name)}${ev ? ` <span class="sub mono">@${ev.step}</span>` : ""}</th>`
+      if (state.coreLayout === "transposed") {
+        // Runs (and optional GPT-2 refs) as rows × Overall CORE + 22 compact task columns
+        const taskThs = sortedTasks.map(t =>
+          `<th class="mono" title="${esc(t)}" style="font-size:10.5px;white-space:nowrap;">${esc(shortTaskLabel(t))}</th>`
         ).join("");
-        const rows = prompts.map(p => {
-          const exp = (p.expected || []).join(" | ");
-          const tds = snapEvals.map(({ ev }) => {
-            const comp = ev && ev.completions ? ev.completions[p.id] : null;
-            if (comp == null) return `<td class="sub">—</td>`;
-            const hit = ev.hits && ev.hits[p.id];
-            const b = hit ? `<span class="badge-hit">✓</span>` : `<span class="badge-miss">✗</span>`;
-            return `<td class="mono">${b}${esc(comp)}</td>`;
+
+        const runRowsHtml = visOrdered.map(r => {
+          const ev = getBestCoreEval(r);
+          const isStar = Boolean(anchor && r.name === anchor.name);
+          const cm = ev && ev.coreMetric != null ? ev.coreMetric : null;
+          const overallCell = cm != null
+            ? (isDelta && anchorEv && anchorEv.coreMetric != null && !isStar
+                ? `<span class="${cm - anchorEv.coreMetric >= 0 ? "delta-good" : "delta-bad"}">${cm - anchorEv.coreMetric >= 0 ? "+" : ""}${(cm - anchorEv.coreMetric).toFixed(4)}</span>`
+                : `<strong>${cm.toFixed(4)}</strong>`)
+            : "—";
+          const cells = sortedTasks.map(t => {
+            const v = ev && ev.coreCentered ? ev.coreCentered[t] : null;
+            if (v == null) return `<td class="sub mono">—</td>`;
+            const ref124 = gpt2Small.tasks ? gpt2Small.tasks[t] : null;
+            if (isDelta && !isStar) {
+              const av = anchorMap[t];
+              if (av == null) return `<td class="sub mono">—</td>`;
+              const d = v - av;
+              const cls = d > 0.005 ? "delta-good" : (d < -0.005 ? "delta-bad" : "sub");
+              return `<td class="mono ${cls}" title="${esc(r.name)} · ${esc(t)}: ${v.toFixed(4)} (Δ=${d >= 0 ? "+" : ""}${d.toFixed(4)})">${d >= 0 ? "+" : ""}${d.toFixed(3)}</td>`;
+            }
+            const beatCls = (ref124 != null && v >= ref124) ? "heat-beat-gpt2" : "";
+            return `<td class="mono ${beatCls}" title="${esc(r.name)} · ${esc(t)}: ${v.toFixed(4)}">${v.toFixed(3)}</td>`;
+          }).join("");
+
+          return `<tr>
+            <td class="sticky-col" style="white-space:nowrap;">
+              <span class="run-dot" style="background:${runColor(r)};margin-right:5px;"></span>
+              <strong>${isStar ? '<span style="color:var(--run-star)">★ </span>' : ""}${esc(r.name)}</strong>
+              ${ev ? `<span class="sub mono">@${ev.step}</span>` : ""}
+            </td>
+            <td class="mono ${cm != null && cm >= DATA.gpt2CoreRef ? "heat-beat-gpt2" : ""}">${overallCell}</td>
+            ${cells}
+          </tr>`;
+        }).join("");
+
+        const refRowsHtml = showRefs ? gpt2Refs.map(ref => {
+          const cells = sortedTasks.map(t => {
+            const v = ref.tasks ? ref.tasks[t] : null;
+            if (v == null) return `<td class="ref-col-td sub mono">—</td>`;
+            if (isDelta && anchorMap[t] != null) {
+              const d = v - anchorMap[t];
+              return `<td class="ref-col-td mono sub" title="${esc(ref.label)} · ${esc(t)}: ${v.toFixed(4)}">${d >= 0 ? "+" : ""}${d.toFixed(3)}</td>`;
+            }
+            return `<td class="ref-col-td mono" title="${esc(ref.label)} · ${esc(t)}: ${v.toFixed(4)}">${v.toFixed(3)}</td>`;
           }).join("");
           return `<tr>
-            <td><strong>${esc(p.id)}</strong><div class="sub">${esc(p.category)}</div></td>
-            <td class="mono">${esc(p.prompt)}<div class="sub">Expected: ${esc(exp || "—")}</div></td>
+            <td class="sticky-col ref-col-td" style="white-space:nowrap;"><strong>◆ ${esc(ref.label)}</strong> <span class="sub mono">(OpenAI)</span></td>
+            <td class="ref-col-td mono"><strong>${ref.coreMetric.toFixed(4)}</strong></td>
+            ${cells}
+          </tr>`;
+        }).join("") : "";
+
+        tbl.innerHTML = `<thead><tr>
+          <th class="sticky-col">Run / Reference Model</th>
+          <th>CORE Mean</th>
+          ${taskThs}
+        </tr></thead><tbody>${runRowsHtml}${refRowsHtml}</tbody>`;
+        return;
+      }
+
+      // Standard Orientation: Tasks as Rows (sticky Col 1) × Selected/Top Runs + 4 GPT-2 Reference Tiers
+      const runHdrs = activeRunCols.map(({ r, ev }) => {
+        const isStar = Boolean(anchor && r.name === anchor.name);
+        return `<th style="min-width:120px;">
+          <div><span class="run-dot" style="background:${runColor(r)};margin-right:5px;"></span>${isStar ? '<span style="color:var(--run-star)">★ </span>' : ""}${esc(r.name)}</div>
+          <div class="sub mono" style="font-weight:400;">${ev ? `@${ev.step.toLocaleString()} · ${fmtParamsBadge(r)}` : fmtParamsBadge(r)}</div>
+        </th>`;
+      }).join("");
+
+      const refHdrs = showRefs ? gpt2Refs.map(ref => `
+        <th class="ref-col-hdr" style="min-width:104px;">
+          <div>◆ ${esc(ref.label)}</div>
+          <div class="sub mono" style="font-weight:400;">OpenAI ref</div>
+        </th>`).join("") : "";
+
+      const overallRunTds = activeRunCols.map(({ r, ev }) => {
+        const cm = ev && ev.coreMetric != null ? ev.coreMetric : null;
+        if (cm == null) return `<td class="sub mono">—</td>`;
+        const isStar = Boolean(anchor && r.name === anchor.name);
+        if (isDelta && !isStar && anchorEv && anchorEv.coreMetric != null) {
+          const d = cm - anchorEv.coreMetric;
+          const cls = d >= 0 ? "delta-good" : "delta-bad";
+          return `<td class="mono ${cls}"><strong>${d >= 0 ? "+" : ""}${d.toFixed(4)}</strong></td>`;
+        }
+        const beat = cm >= DATA.gpt2CoreRef ? "heat-beat-gpt2" : "";
+        return `<td class="mono ${beat}"><strong>${cm.toFixed(4)}</strong></td>`;
+      }).join("");
+
+      const overallRefTds = showRefs ? gpt2Refs.map(ref => {
+        if (isDelta && anchorEv && anchorEv.coreMetric != null) {
+          const d = ref.coreMetric - anchorEv.coreMetric;
+          return `<td class="ref-col-td mono sub"><strong>${d >= 0 ? "+" : ""}${d.toFixed(4)}</strong></td>`;
+        }
+        return `<td class="ref-col-td mono"><strong>${ref.coreMetric.toFixed(4)}</strong></td>`;
+      }).join("") : "";
+
+      const beatCountTds = activeRunCols.map(({ ev }) => {
+        if (!ev || !ev.coreCentered) return `<td class="sub mono">—</td>`;
+        let wins = 0, tot = 0;
+        sortedTasks.forEach(t => {
+          if (ev.coreCentered[t] != null && gpt2Small.tasks && gpt2Small.tasks[t] != null) {
+            tot += 1;
+            if (ev.coreCentered[t] >= gpt2Small.tasks[t]) wins += 1;
+          }
+        });
+        return `<td class="mono sub">${tot ? `${wins}/${tot} tasks` : "—"}</td>`;
+      }).join("");
+
+      const beatCountRefTds = showRefs ? gpt2Refs.map((ref, idx) =>
+        `<td class="ref-col-td mono sub">${idx === 0 ? "baseline" : "tier +" + idx}</td>`
+      ).join("") : "";
+
+      const taskRows = sortedTasks.map(task => {
+        const vals = activeRunCols.map(({ ev }) => (ev && ev.coreCentered && ev.coreCentered[task] != null) ? ev.coreCentered[task] : null);
+        const finite = vals.filter(v => v != null);
+        const topRunVal = finite.length > 1 ? Math.max(...finite) : null;
+        const ref124 = gpt2Small.tasks ? gpt2Small.tasks[task] : null;
+
+        const runTds = activeRunCols.map(({ r }, idx) => {
+          const v = vals[idx];
+          if (v == null) return `<td class="sub mono">—</td>`;
+          const isStar = Boolean(anchor && r.name === anchor.name);
+          if (isDelta && !isStar) {
+            const av = anchorMap[task];
+            if (av == null) return `<td class="sub mono">—</td>`;
+            const d = v - av;
+            const cls = d > 0.005 ? "delta-good" : (d < -0.005 ? "delta-bad" : "sub");
+            return `<td class="mono ${cls}">${d >= 0 ? "+" : ""}${d.toFixed(4)}</td>`;
+          }
+          const isTop = topRunVal != null && Math.abs(v - topRunVal) < 1e-9;
+          const cls = isTop ? "heat-top-task" : ((ref124 != null && v >= ref124) ? "heat-beat-gpt2" : "");
+          return `<td class="mono ${cls}">${v.toFixed(4)}</td>`;
+        }).join("");
+
+        const refTds = showRefs ? gpt2Refs.map(ref => {
+          const rv = ref.tasks ? ref.tasks[task] : null;
+          if (rv == null) return `<td class="ref-col-td sub mono">—</td>`;
+          if (isDelta && anchorMap[task] != null) {
+            const d = rv - anchorMap[task];
+            return `<td class="ref-col-td mono sub">${d >= 0 ? "+" : ""}${d.toFixed(4)}</td>`;
+          }
+          return `<td class="ref-col-td mono">${rv.toFixed(4)}</td>`;
+        }).join("") : "";
+
+        return `<tr>
+          <td class="sticky-col mono" style="white-space:nowrap;font-weight:550;">${esc(task)}</td>
+          ${runTds}${refTds}
+        </tr>`;
+      }).join("");
+
+      tbl.innerHTML = `<thead><tr>
+        <th class="sticky-col">DCLM Benchmark Task (${sortedTasks.length})</th>
+        ${runHdrs}${refHdrs}
+      </tr></thead>
+      <tbody>
+        <tr><td class="sticky-col"><strong>Overall CORE Centered Mean</strong></td>${overallRunTds}${overallRefTds}</tr>
+        <tr><td class="sticky-col sub">Tasks ≥ OpenAI GPT-2 124M</td>${beatCountTds}${beatCountRefTds}</tr>
+        ${taskRows}
+      </tbody>`;
+    }
+
+    /* TABS 3, 4, 5: Zero-Horizontal-Scroll Canary Completion Cards & Timelines */
+    function catBadgeHtml(cat) {
+      const low = String(cat || "General").toLowerCase();
+      let cls = "";
+      if (low.includes("fact")) cls = "cat-factual";
+      else if (low.includes("reason")) cls = "cat-reasoning";
+      else if (low.includes("math")) cls = "cat-math";
+      else if (low.includes("code")) cls = "cat-code";
+      else if (low.includes("synt")) cls = "cat-syntax";
+      else if (low.includes("lex")) cls = "cat-lexical";
+      return `<span class="cat-badge ${cls}">${esc(cat || "General")}</span>`;
+    }
+
+    function escapeRegex(str) {
+      return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    function highlightExpectedHtml(text, expectedList) {
+      const raw = String(text ?? "");
+      if (!raw) return '<span class="sub">—</span>';
+      const needles = (expectedList || []).map(x => String(x || "").trim()).filter(Boolean);
+      if (!needles.length) return esc(raw);
+
+      const intervals = [];
+      needles.forEach(needle => {
+        let rx;
+        if (/^\d+$/.test(needle)) {
+          rx = new RegExp(`(?<![0-9])(?<!\\d\\.)${escapeRegex(needle)}(?![0-9])(?!\\.\\d)`, "g");
+        } else if (/^[a-zA-Z0-9]+$/.test(needle)) {
+          rx = new RegExp(`\\b${escapeRegex(needle)}\\b`, "gi");
+        } else {
+          rx = new RegExp(escapeRegex(needle), "gi");
+        }
+        let m;
+        while ((m = rx.exec(raw)) !== null) {
+          if (m[0].length > 0) intervals.push([m.index, m.index + m[0].length]);
+          if (rx.lastIndex === m.index) rx.lastIndex++;
+        }
+      });
+
+      if (!intervals.length) return esc(raw);
+      intervals.sort((a, b) => a[0] - b[0] || (b[1] - b[0]) - (a[1] - a[0]));
+      const merged = [intervals[0]];
+      for (let i = 1; i < intervals.length; i++) {
+        const prev = merged[merged.length - 1];
+        const cur = intervals[i];
+        if (cur[0] < prev[1]) {
+          if (cur[1] > prev[1]) prev[1] = cur[1];
+        } else {
+          merged.push(cur);
+        }
+      }
+
+      let out = "", cursor = 0;
+      merged.forEach(([s, e]) => {
+        if (s > cursor) out += esc(raw.slice(cursor, s));
+        out += `<mark class="kw-hit">${esc(raw.slice(s, e))}</mark>`;
+        cursor = e;
+      });
+      if (cursor < raw.length) out += esc(raw.slice(cursor));
+      return out;
+    }
+
+    function pickEvalWithCompletions(run, modeOrStep) {
+      const evs = Object.values(run.evals || {})
+        .filter(e => e.completions && Object.keys(e.completions).length > 0)
+        .sort((a, b) => a.step - b.step);
+      if (!evs.length) return null;
+      if (modeOrStep === "latest") return evs[evs.length - 1];
+      if (modeOrStep === "best") {
+        if (run.bestValBpbStep != null) {
+          const exact = evs.find(e => e.step === run.bestValBpbStep);
+          if (exact) return exact;
+        }
+        return [...evs].sort((a, b) => (a.valBpb ?? 999) - (b.valBpb ?? 999))[0] || evs[evs.length - 1];
+      }
+      if (typeof modeOrStep === "number") {
+        let chosen = null;
+        evs.forEach(e => { if (e.step <= modeOrStep) chosen = e; });
+        return chosen || evs[0];
+      }
+      return evs[evs.length - 1];
+    }
+
+    function promptMatchesFilters(prompt, runRecords) {
+      if (state.catFilter !== "all" && prompt.category !== state.catFilter) return false;
+      const q = state.search.trim().toLowerCase();
+      if (q) {
+        const hitMeta = prompt.id.toLowerCase().includes(q) ||
+          prompt.category.toLowerCase().includes(q) ||
+          prompt.prompt.toLowerCase().includes(q) ||
+          (prompt.expected || []).some(e => e.toLowerCase().includes(q));
+        const hitComp = runRecords.some(rec => String(rec.comp || "").toLowerCase().includes(q));
+        if (!hitMeta && !hitComp) return false;
+      }
+      const present = runRecords.filter(rec => rec.comp != null);
+      if (state.statusFilter === "pass") {
+        if (!present.some(rec => rec.hit)) return false;
+      } else if (state.statusFilter === "fail") {
+        if (!present.some(rec => !rec.hit)) return false;
+      } else if (state.statusFilter === "differs") {
+        if (present.length > 1) {
+          const hitsSet = new Set(present.map(rec => Boolean(rec.hit)));
+          const txtSet = new Set(present.map(rec => String(rec.comp || "").trim()));
+          if (hitsSet.size <= 1 && txtSet.size <= 1) return false;
+        }
+      }
+      return true;
+    }
+
+    function renderPromptComparisonSet(containerId, runEvals, showJumpBtn = true) {
+      const box = document.getElementById(containerId);
+      const anchor = getAnchorRun();
+
+      const matchingPrompts = [];
+      DATA.prompts.forEach(p => {
+        const recs = runEvals.map(({ r, ev }) => ({
+          r,
+          ev,
+          comp: ev && ev.completions && p.id in ev.completions ? ev.completions[p.id] : null,
+          hit: Boolean(ev && ev.hits && ev.hits[p.id])
+        }));
+        if (promptMatchesFilters(p, recs)) matchingPrompts.push({ p, recs });
+      });
+
+      if (containerId === "head2head-container") {
+        document.getElementById("h2h-count-lbl").textContent =
+          `${matchingPrompts.length}/${DATA.prompts.length} prompts × ${runEvals.length} runs`;
+      }
+
+      if (!matchingPrompts.length) {
+        box.innerHTML = `<div class="card sub" style="text-align:center;padding:24px;">No canary prompts match the active category / status / search filter.</div>`;
+        return;
+      }
+
+      if (state.canaryLayout === "cards") {
+        box.innerHTML = matchingPrompts.map(({ p, recs }) => {
+          const present = recs.filter(x => x.comp != null);
+          const passCnt = present.filter(x => x.hit).length;
+          const passCls = passCnt === present.length && present.length > 0
+            ? "badge-hit"
+            : (passCnt > 0 ? "badge-warn-pill" : "badge-miss");
+          const expStr = (p.expected || []).join(" | ") || "open completion";
+
+          const runCards = recs.map(({ r, ev, comp, hit }) => {
+            const isStar = Boolean(anchor && r.name === anchor.name);
+            const col = runColor(r);
+            const metaStep = ev ? `@${(ev.step / 1000).toFixed(ev.step % 1000 === 0 ? 0 : 1)}k` : "—";
+            const metaBpb = ev && ev.valBpb != null ? ` · ${ev.valBpb.toFixed(4)} bpb` : "";
+            const statusBadge = comp == null
+              ? `<span class="badge-miss">no eval</span>`
+              : (hit ? `<span class="badge-hit">✓ PASS</span>` : `<span class="badge-miss">· FAIL</span>`);
+            const bodyHtml = comp == null
+              ? `<span class="sub">Not logged at this checkpoint</span>`
+              : highlightExpectedHtml(comp, p.expected);
+            return `<div class="run-comp-item ${isStar ? "is-star" : ""}">
+              <div class="run-comp-meta">
+                <span class="run-comp-name">
+                  <span class="run-dot" style="background:${col};"></span>
+                  ${isStar ? '<span style="color:var(--run-star)" title="★ Reference">★</span>' : ""}
+                  <span>${esc(r.name)}</span>
+                  <span class="sub mono" style="font-weight:400;">(${esc(metaStep + metaBpb)})</span>
+                </span>
+                ${statusBadge}
+              </div>
+              <div class="run-comp-body">${bodyHtml}</div>
+            </div>`;
+          }).join("");
+
+          const jumpBtn = showJumpBtn
+            ? `<button type="button" class="mini-btn" data-jump-timeline="${esc(p.id)}" title="Inspect step-by-step completion timeline">Timeline →</button>`
+            : "";
+
+          return `<div class="prompt-card">
+            <div class="prompt-card-head">
+              <div style="min-width:0;flex:1;">
+                <div class="prompt-card-title">
+                  ${catBadgeHtml(p.category)}
+                  <span class="mono">${esc(p.id)}</span>
+                  <span class="target-pill mono">Target: ${esc(expStr)}</span>
+                  <span class="${passCls} mono">${passCnt}/${present.length} passing</span>
+                </div>
+                <div class="prompt-text-line mono">"${esc(p.prompt)}"</div>
+              </div>
+              ${jumpBtn}
+            </div>
+            <div class="run-comp-grid">${runCards}</div>
+          </div>`;
+        }).join("");
+      } else {
+        // Optional Compact Matrix mode with sticky left column
+        const hdr = runEvals.map(({ r, ev }) => {
+          const isStar = Boolean(anchor && r.name === anchor.name);
+          return `<th style="min-width:190px;">
+            <span class="run-dot" style="background:${runColor(r)};margin-right:5px;"></span>
+            ${isStar ? '<span style="color:var(--run-star)">★ </span>' : ""}${esc(r.name)}
+            ${ev ? `<div class="sub mono" style="font-weight:400;">@${ev.step.toLocaleString()}${ev.valBpb != null ? " · " + ev.valBpb.toFixed(4) : ""}</div>` : ""}
+          </th>`;
+        }).join("");
+
+        const rows = matchingPrompts.map(({ p, recs }) => {
+          const expStr = (p.expected || []).join(" | ") || "—";
+          const tds = recs.map(({ comp, hit }) => {
+            if (comp == null) return `<td class="sub">—</td>`;
+            const b = hit ? `<span class="badge-hit" style="margin-right:5px;">✓</span>` : `<span class="badge-miss" style="margin-right:5px;">·</span>`;
+            return `<td class="mono" style="min-width:200px;white-space:pre-wrap;overflow-wrap:anywhere;">${b}${highlightExpectedHtml(comp, p.expected)}</td>`;
+          }).join("");
+          return `<tr>
+            <td class="sticky-col" style="min-width:230px;max-width:290px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${esc(p.id)}</strong> ${catBadgeHtml(p.category)}
+              </div>
+              <div class="mono" style="margin-top:3px;overflow-wrap:anywhere;">"${esc(p.prompt)}"</div>
+              <div class="sub mono" style="margin-top:2px;">Target: ${esc(expStr)}</div>
+            </td>
             ${tds}
           </tr>`;
         }).join("");
-        box.innerHTML = `<div class="table-scroll"><table>
-          <thead><tr><th>Probe</th><th>Raw Prompt &amp; Expected</th>${hdr}</tr></thead>
+
+        box.innerHTML = `<div class="section-box"><div class="table-scroll"><table>
+          <thead><tr><th class="sticky-col">Canary Probe</th>${hdr}</tr></thead>
           <tbody>${rows}</tbody>
-        </table></div>`;
+        </table></div></div>`;
+      }
+
+      box.querySelectorAll("button[data-jump-timeline]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.module = "timeline";
+          state.timelinePromptId = btn.dataset.jumpTimeline;
+          savePersistedState();
+          syncControlsFromState();
+          renderVisibleModules();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        });
+      });
+    }
+
+    function renderHeadToHead() {
+      const runs = orderedVisibleRuns();
+      const runEvals = runs.map(r => ({ r, ev: pickEvalWithCompletions(r, state.h2hCkpt) }));
+      renderPromptComparisonSet("head2head-container", runEvals, true);
+    }
+
+    function renderTimelinePills(filteredBase) {
+      const bar = document.getElementById("timeline-prompt-pills");
+      if (state.timelinePromptId !== "all" && !filteredBase.some(p => p.id === state.timelinePromptId)) {
+        state.timelinePromptId = "all";
+      }
+      const curIdx = filteredBase.findIndex(p => p.id === state.timelinePromptId);
+      const navHtml = filteredBase.length > 1 ? `
+        <button type="button" class="mini-btn" data-tpnav="-1" title="Previous prompt">◀</button>
+        <button type="button" class="mini-btn" data-tpnav="1" title="Next prompt">▶</button>` : "";
+      const allBtn = `<button type="button" class="mini-btn ${state.timelinePromptId === "all" ? "active" : ""}" data-tpid="all">All (${filteredBase.length})</button>`;
+      const pBtns = filteredBase.map((p, idx) =>
+        `<button type="button" class="mini-btn mono ${state.timelinePromptId === p.id ? "active" : ""}" data-tpid="${esc(p.id)}" title="${esc(p.prompt)}">#${idx + 1} ${esc(p.id)}</button>`
+      ).join("");
+      bar.innerHTML = navHtml + allBtn + pBtns;
+
+      bar.querySelectorAll("button[data-tpid]").forEach(b => {
+        b.addEventListener("click", () => {
+          state.timelinePromptId = b.dataset.tpid;
+          savePersistedState();
+          renderTimelines();
+        });
+      });
+      bar.querySelectorAll("button[data-tpnav]").forEach(b => {
+        b.addEventListener("click", () => {
+          if (!filteredBase.length) return;
+          const d = Number(b.dataset.tpnav);
+          const next = curIdx < 0 ? (d > 0 ? 0 : filteredBase.length - 1) : (curIdx + d + filteredBase.length) % filteredBase.length;
+          state.timelinePromptId = filteredBase[next].id;
+          savePersistedState();
+          renderTimelines();
+        });
+      });
+    }
+
+    function buildRunPromptTimeline(run, promptId) {
+      const steps = Object.keys(run.evals || {}).map(Number).sort((a, b) => a - b);
+      const raw = [];
+      let passSteps = 0, firstPassStep = null;
+      steps.forEach(s => {
+        const ev = run.evals[String(s)];
+        if (!ev || !ev.completions || !(promptId in ev.completions)) return;
+        const comp = String(ev.completions[promptId] ?? "");
+        const hit = Boolean(ev.hits && ev.hits[promptId]);
+        if (hit) {
+          passSteps += 1;
+          if (firstPassStep == null) firstPassStep = s;
+        }
+        raw.push({
+          startStep: s,
+          endStep: s,
+          count: 1,
+          comp,
+          hit,
+          bpb: ev.valBpb
+        });
+      });
+
+      let items = raw;
+      if (state.timelineMode === "transitions" && raw.length > 1) {
+        const collapsed = [{ ...raw[0] }];
+        for (let i = 1; i < raw.length; i++) {
+          const prev = collapsed[collapsed.length - 1];
+          const cur = raw[i];
+          if (cur.hit === prev.hit && cur.comp.trim() === prev.comp.trim()) {
+            prev.endStep = cur.endStep;
+            prev.count += 1;
+            if (cur.bpb != null) prev.bpb = cur.bpb;
+          } else {
+            collapsed.push({ ...cur });
+          }
+        }
+        items = collapsed;
+      }
+      return { rawCount: raw.length, passSteps, firstPassStep, items };
+    }
+
+    function renderTimelines() {
+      const runs = orderedVisibleRuns();
+      const anchor = getAnchorRun();
+      const box = document.getElementById("timeline-container");
+
+      const matchingBase = DATA.prompts.filter(p => {
+        const latestRecs = runs.map(r => {
+          const ev = pickEvalWithCompletions(r, "latest");
+          const allComps = Object.values(r.evals || {})
+            .map(e => e.completions ? e.completions[p.id] : null).filter(Boolean).join(" ");
+          return {
+            comp: allComps || null,
+            hit: Boolean(ev && ev.hits && ev.hits[p.id])
+          };
+        });
+        return promptMatchesFilters(p, latestRecs);
+      });
+
+      renderTimelinePills(matchingBase);
+      const activePrompts = state.timelinePromptId === "all"
+        ? matchingBase
+        : matchingBase.filter(p => p.id === state.timelinePromptId);
+
+      if (!activePrompts.length) {
+        box.innerHTML = `<div class="card sub" style="text-align:center;padding:24px;">No canary timelines match the active filter.</div>`;
+        return;
+      }
+
+      if (state.canaryLayout === "cards") {
+        // Zero-horizontal-scroll stacked prompt cards with wrapping milestone transition chips per run
+        box.innerHTML = activePrompts.map(p => {
+          const expStr = (p.expected || []).join(" | ") || "open completion";
+          const runRows = runs.map(r => {
+            const isStar = Boolean(anchor && r.name === anchor.name);
+            const col = runColor(r);
+            const tl = buildRunPromptTimeline(r, p.id);
+            if (!tl.rawCount) {
+              return `<div class="timeline-run-row ${isStar ? "is-star" : ""}">
+                <div class="timeline-run-hdr">
+                  <span><span class="run-dot" style="background:${col};margin-right:6px;"></span><strong>${isStar ? "★ " : ""}${esc(r.name)}</strong></span>
+                  <span class="sub mono">No completions logged</span>
+                </div>
+              </div>`;
+            }
+            const summaryBadge = tl.firstPassStep != null
+              ? `<span class="badge-hit mono">1st ✓ @ ${(tl.firstPassStep / 1000).toFixed(tl.firstPassStep % 1000 === 0 ? 0 : 1)}k · ${tl.passSteps}/${tl.rawCount} evals</span>`
+              : `<span class="badge-miss mono">0/${tl.rawCount} passing</span>`;
+            const transNote = state.timelineMode === "transitions" && tl.rawCount > tl.items.length
+              ? `<span class="sub mono" style="margin-left:6px;">(${tl.items.length} transitions)</span>`
+              : "";
+
+            const chips = tl.items.map(it => {
+              const s0 = it.startStep >= 1000 ? `${(it.startStep / 1000).toFixed(it.startStep % 1000 === 0 ? 0 : 1)}k` : String(it.startStep);
+              const s1 = it.endStep >= 1000 ? `${(it.endStep / 1000).toFixed(it.endStep % 1000 === 0 ? 0 : 1)}k` : String(it.endStep);
+              const stepLbl = it.endStep > it.startStep ? `@${s0}–${s1} (${it.count}×)` : `@${s0}`;
+              const bpbLbl = it.bpb != null ? ` · ${it.bpb.toFixed(4)}` : "";
+              const badge = it.hit ? `<span class="badge-hit">✓ PASS</span>` : `<span class="badge-miss">· FAIL</span>`;
+              return `<div class="step-chip-card ${it.hit ? "pass-card" : ""}">
+                <div class="step-chip-top mono">
+                  <span><strong>${esc(stepLbl)}</strong>${esc(bpbLbl)}</span>
+                  ${badge}
+                </div>
+                <div class="run-comp-body">${highlightExpectedHtml(it.comp, p.expected)}</div>
+              </div>`;
+            }).join("");
+
+            return `<div class="timeline-run-row ${isStar ? "is-star" : ""}">
+              <div class="timeline-run-hdr">
+                <span style="font-weight:650;">
+                  <span class="run-dot" style="background:${col};margin-right:6px;"></span>
+                  ${isStar ? '<span style="color:var(--run-star)">★ </span>' : ""}${esc(r.name)}${transNote}
+                </span>
+                ${summaryBadge}
+              </div>
+              <div class="timeline-steps-wrap">${chips}</div>
+            </div>`;
+          }).join("");
+
+          return `<div class="prompt-card">
+            <div class="prompt-card-head">
+              <div>
+                <div class="prompt-card-title">
+                  ${catBadgeHtml(p.category)}
+                  <span class="mono">${esc(p.id)}</span>
+                  <span class="target-pill mono">Target: ${esc(expStr)}</span>
+                </div>
+                <div class="prompt-text-line mono">"${esc(p.prompt)}"</div>
+              </div>
+            </div>
+            <div class="timeline-run-list">${runRows}</div>
+          </div>`;
+        }).join("");
       } else {
-        // Per-prompt evolution timelines across all logged steps
-        box.innerHTML = prompts.map(p => {
-          const exp = (p.expected || []).join(" | ");
-          const hdr = runs.map(r => `<th><span class="run-dot" style="background:${runColor(r)};margin-right:5px;"></span>${esc(r.name)}</th>`).join("");
-          const stepRows = DATA.allEvalSteps.map(s => {
+        // Optional Compact Matrix timeline mode
+        box.innerHTML = activePrompts.map(p => {
+          const expStr = (p.expected || []).join(" | ") || "—";
+          const hdr = runs.map(r =>
+            `<th style="min-width:190px;"><span class="run-dot" style="background:${runColor(r)};margin-right:5px;"></span>${r.name === state.anchorRun ? "★ " : ""}${esc(r.name)}</th>`
+          ).join("");
+          const rawRows = [];
+          DATA.allEvalSteps.forEach(s => {
             const cells = runs.map(r => {
               const ev = r.evals[String(s)];
-              const comp = ev && ev.completions ? ev.completions[p.id] : null;
-              if (comp == null) return null;
-              const hit = ev.hits && ev.hits[p.id];
-              const b = hit ? `<span class="badge-hit">✓</span>` : `<span class="badge-miss">✗</span>`;
-              return `<td class="mono">${b}${esc(comp)}</td>`;
+              const comp = ev && ev.completions && (p.id in ev.completions) ? ev.completions[p.id] : null;
+              const hit = Boolean(ev && ev.hits && ev.hits[p.id]);
+              return { comp, hit };
             });
-            if (cells.every(c => c === null)) return "";
-            return `<tr><td class="mono sub">${s.toLocaleString()}</td>${cells.map(c => c || '<td class="sub">—</td>').join("")}</tr>`;
+            if (cells.every(c => c.comp == null)) return;
+            const sig = cells.map(c => `${c.hit ? 1 : 0}:${String(c.comp ?? "").trim()}`).join("\u0001");
+            rawRows.push({ startStep: s, endStep: s, count: 1, cells, sig });
+          });
+
+          let entries = rawRows;
+          if (state.timelineMode === "transitions" && rawRows.length > 1) {
+            entries = [{ ...rawRows[0] }];
+            for (let i = 1; i < rawRows.length; i++) {
+              const prev = entries[entries.length - 1];
+              if (rawRows[i].sig === prev.sig) {
+                prev.endStep = rawRows[i].endStep;
+                prev.count += 1;
+              } else {
+                entries.push({ ...rawRows[i] });
+              }
+            }
+          }
+
+          const trs = entries.map(ent => {
+            const stepStr = ent.endStep > ent.startStep
+              ? `${ent.startStep.toLocaleString()}..${ent.endStep.toLocaleString()} (${ent.count}×)`
+              : ent.startStep.toLocaleString();
+            const tds = ent.cells.map(c => {
+              if (c.comp == null) return `<td class="sub">—</td>`;
+              const b = c.hit ? `<span class="badge-hit" style="margin-right:5px;">✓</span>` : `<span class="badge-miss" style="margin-right:5px;">·</span>`;
+              return `<td class="mono" style="white-space:pre-wrap;overflow-wrap:anywhere;">${b}${highlightExpectedHtml(c.comp, p.expected)}</td>`;
+            }).join("");
+            return `<tr><td class="sticky-col mono sub" style="white-space:nowrap;">${esc(stepStr)}</td>${tds}</tr>`;
           }).join("");
-          return `<div style="border-top:1px solid var(--border);padding:12px 15px;">
-            <div style="margin-bottom:6px;">
-              <strong>${esc(p.id)}</strong> <span class="feat-pill info">${esc(p.category)}</span>
-              <span class="mono" style="margin-left:8px;">"${esc(p.prompt)}"</span>
-              <span class="sub mono" style="margin-left:8px;">(Expected: ${esc(exp || "—")})</span>
+
+          return `<div class="prompt-card">
+            <div class="prompt-card-head">
+              <div>
+                <div class="prompt-card-title">${catBadgeHtml(p.category)} <span class="mono">${esc(p.id)}</span> <span class="target-pill mono">Target: ${esc(expStr)}</span></div>
+                <div class="prompt-text-line mono">"${esc(p.prompt)}"</div>
+              </div>
             </div>
             <div class="table-scroll"><table>
-              <thead><tr><th style="width:90px;">Step</th>${hdr}</tr></thead>
-              <tbody>${stepRows || '<tr><td colspan="99" class="sub">No completions logged.</td></tr>'}</tbody>
+              <thead><tr><th class="sticky-col">Step</th>${hdr}</tr></thead>
+              <tbody>${trs || '<tr><td colspan="99" class="sub">No completions logged.</td></tr>'}</tbody>
             </table></div>
           </div>`;
         }).join("");
       }
     }
 
-    function renderAll() {
-      renderHeaderAndPills();
-      renderCards();
-      renderLeaderboard();
-      renderCharts();
-      renderCoreTable();
-      renderCanaries();
+    function activeEvalStepsUnion() {
+      const sSet = new Set();
+      visibleRuns().forEach(r => {
+        Object.values(r.evals || {}).forEach(e => {
+          if (e.completions && Object.keys(e.completions).length > 0) sSet.add(e.step);
+        });
+      });
+      const arr = Array.from(sSet).sort((a, b) => a - b);
+      return arr.length ? arr : DATA.allEvalSteps;
     }
 
-    document.getElementById("theme-btn").addEventListener("click", () => {
-      document.documentElement.classList.toggle("light");
-    });
-    document.getElementById("toggle-cards-btn").addEventListener("click", () => {
-      state.showCards = !state.showCards; renderCards();
-    });
-    document.getElementById("show-all-runs-btn").addEventListener("click", () => {
-      state.visibleRuns = new Set(DATA.runs.map(r => r.name)); renderAll();
-    });
-    document.getElementById("anchor-select").addEventListener("change", ev => {
-      state.anchorRun = ev.target.value; renderAll();
-    });
-    document.querySelectorAll("#xaxis-btns button").forEach(btn => {
-      btn.addEventListener("click", () => {
-        state.xAxis = btn.dataset.x;
-        document.querySelectorAll("#xaxis-btns button").forEach(b => b.classList.toggle("active", b === btn));
-        renderCharts();
-      });
-    });
-    document.querySelectorAll("#delta-btns button").forEach(btn => {
-      btn.addEventListener("click", () => {
-        state.curveMode = btn.dataset.mode;
-        document.querySelectorAll("#delta-btns button").forEach(b => b.classList.toggle("active", b === btn));
-        renderCharts();
-      });
-    });
-    document.querySelectorAll("#cap-btns button").forEach(btn => {
-      btn.addEventListener("click", () => {
-        state.capMode = btn.dataset.cap;
-        document.querySelectorAll("#cap-btns button").forEach(b => b.classList.toggle("active", b === btn));
-        renderCharts();
-      });
-    });
-    document.querySelectorAll("#telem-btns button").forEach(btn => {
-      btn.addEventListener("click", () => {
-        state.telemKey = btn.dataset.telem;
-        document.querySelectorAll("#telem-btns button").forEach(b => b.classList.toggle("active", b === btn));
-        renderCharts();
-      });
-    });
-    document.querySelectorAll("#canary-view-btns button").forEach(btn => {
-      btn.addEventListener("click", () => {
-        state.canaryView = btn.dataset.cview;
-        document.querySelectorAll("#canary-view-btns button").forEach(b => b.classList.toggle("active", b === btn));
-        renderCanaries();
-      });
-    });
-    document.getElementById("step-slider").addEventListener("input", ev => {
-      state.sliderIdx = Number(ev.target.value);
-      renderCanaries();
-    });
-    document.getElementById("cat-filter").addEventListener("change", ev => {
-      state.catFilter = ev.target.value;
-      renderCanaries();
-    });
-    document.getElementById("prompt-search").addEventListener("input", ev => {
-      state.search = ev.target.value;
-      renderCanaries();
-    });
+    function renderSnapshot() {
+      const steps = activeEvalStepsUnion();
+      const slider = document.getElementById("step-slider");
+      const maxIdx = steps.length; // index == steps.length means "latest"
+      slider.max = String(maxIdx);
 
-    initCanaryControls();
+      let curIdx = maxIdx;
+      if (typeof state.snapshotStep === "number" && steps.length) {
+        let bestI = 0, bestD = Infinity;
+        steps.forEach((s, idx) => {
+          const d = Math.abs(s - state.snapshotStep);
+          if (d < bestD) { bestD = d; bestI = idx; }
+        });
+        curIdx = bestI;
+      }
+      slider.value = String(curIdx);
+
+      const targetStep = curIdx >= steps.length ? "latest" : steps[curIdx];
+      document.getElementById("step-slider-lbl").textContent =
+        targetStep === "latest" ? "Latest Step" : `Step ${Number(targetStep).toLocaleString()}`;
+      document.getElementById("snap-prev-btn").disabled = curIdx <= 0;
+      document.getElementById("snap-next-btn").disabled = curIdx >= maxIdx;
+      document.getElementById("snap-latest-btn").classList.toggle("active", targetStep === "latest");
+      document.getElementById("snap-range-lbl").textContent = steps.length
+        ? `${steps[0].toLocaleString()} .. ${steps[steps.length - 1].toLocaleString()} (${steps.length} milestones)`
+        : "No steps";
+
+      const runs = orderedVisibleRuns();
+      const runEvals = runs.map(r => ({ r, ev: pickEvalWithCompletions(r, targetStep) }));
+
+      const strip = document.getElementById("snapshot-metrics-strip");
+      strip.innerHTML = runEvals.map(({ r, ev }) => {
+        const isStar = r.name === state.anchorRun;
+        if (!ev) return `<span><span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span><strong>${esc(r.name)}</strong>: <span class="sub">no eval</span></span>`;
+        const bits = [`@${ev.step.toLocaleString()}`];
+        if (ev.valBpb != null) bits.push(`bpb=${ev.valBpb.toFixed(4)}`);
+        if (ev.coreMetric != null) bits.push(`CORE=${ev.coreMetric.toFixed(4)}`);
+        if (ev.canaryPct != null) bits.push(`Can=${ev.canaryPct.toFixed(0)}%`);
+        return `<span><span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span><strong>${isStar ? "★ " : ""}${esc(r.name)}</strong>: ${bits.join(" · ")}</span>`;
+      }).join(" &middot; ");
+
+      renderPromptComparisonSet("snapshot-container", runEvals, true);
+    }
+
+    function initCategoryButtons() {
+      const cats = Array.from(new Set(DATA.prompts.map(p => p.category)));
+      const grp = document.getElementById("canary-cat-btns");
+      grp.innerHTML = `<span class="sub" style="font-weight:600;">Category:</span>` +
+        `<button type="button" data-ccat="all" class="mini-btn">All (${DATA.prompts.length})</button>` +
+        cats.map(c => {
+          const cnt = DATA.prompts.filter(p => p.category === c).length;
+          return `<button type="button" data-ccat="${esc(c)}" class="mini-btn">${esc(c)} (${cnt})</button>`;
+        }).join("");
+      grp.querySelectorAll("button[data-ccat]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.catFilter = btn.dataset.ccat;
+          savePersistedState();
+          syncControlsFromState();
+          renderVisibleModules();
+        });
+      });
+    }
+
+    function syncControlsFromState() {
+      document.querySelectorAll("#module-tabs button[data-mod]").forEach(b =>
+        b.classList.toggle("active", b.dataset.mod === state.module)
+      );
+      document.querySelectorAll("#xaxis-btns button[data-x]").forEach(b =>
+        b.classList.toggle("active", b.dataset.x === state.xAxis)
+      );
+      document.querySelectorAll("#curve-mode-btns button[data-cmode]").forEach(b =>
+        b.classList.toggle("active", b.dataset.cmode === state.curveMode)
+      );
+      document.querySelectorAll("#xwin-btns button[data-xwin]").forEach(b =>
+        b.classList.toggle("active", b.dataset.xwin === state.xWinPreset)
+      );
+      document.querySelectorAll("#ycap-btns button[data-ycap]").forEach(b =>
+        b.classList.toggle("active", b.dataset.ycap === state.yCap)
+      );
+      document.getElementById("wheel-zoom-btn").classList.toggle("active", Boolean(state.wheelZoom));
+      document.querySelectorAll("#cap-btns button[data-cap]").forEach(b =>
+        b.classList.toggle("active", b.dataset.cap === state.capMode)
+      );
+      document.getElementById("chart-gpt2-lines-btn").classList.toggle("active", Boolean(state.showGpt2ChartRefs));
+      document.querySelectorAll("#telem-btns button[data-telem]").forEach(b =>
+        b.classList.toggle("active", b.dataset.telem === state.telemKey)
+      );
+      document.querySelectorAll("#core-layout-btns button[data-clayout]").forEach(b =>
+        b.classList.toggle("active", b.dataset.clayout === state.coreLayout)
+      );
+      document.getElementById("core-gpt2-btn").classList.toggle("active", Boolean(state.showGpt2CoreRefs));
+      document.querySelectorAll("#core-valmode-btns button[data-cvmode]").forEach(b =>
+        b.classList.toggle("active", b.dataset.cvmode === state.coreValMode)
+      );
+      document.getElementById("core-sort-select").value = state.coreTaskSort;
+      document.querySelectorAll("#canary-cat-btns button[data-ccat]").forEach(b =>
+        b.classList.toggle("active", b.dataset.ccat === state.catFilter)
+      );
+      document.querySelectorAll("#canary-status-btns button[data-cstatus]").forEach(b =>
+        b.classList.toggle("active", b.dataset.cstatus === state.statusFilter)
+      );
+      document.querySelectorAll("#canary-layout-btns button[data-clayout-mode]").forEach(b =>
+        b.classList.toggle("active", b.dataset.clayoutMode === state.canaryLayout)
+      );
+      document.querySelectorAll("#h2h-ckpt-btns button[data-hckpt]").forEach(b =>
+        b.classList.toggle("active", b.dataset.hckpt === state.h2hCkpt)
+      );
+      document.querySelectorAll("#timeline-mode-btns button[data-tmode]").forEach(b =>
+        b.classList.toggle("active", b.dataset.tmode === state.timelineMode)
+      );
+      const sb = document.getElementById("prompt-search");
+      if (sb.value !== state.search) sb.value = state.search;
+      updateZoomIndicators();
+    }
+
+    function renderVisibleModules() {
+      const m = state.module;
+      const showOverview = m === "overview" || m === "all";
+      const showCore = m === "core" || m === "all";
+      const showH2H = m === "head2head" || m === "all";
+      const showTimeline = m === "timeline" || m === "all";
+      const showSnapshot = m === "snapshot" || m === "all";
+      const showCanaryFilter = showH2H || showTimeline || showSnapshot;
+
+      document.getElementById("sec-overview").style.display = showOverview ? "block" : "none";
+      document.getElementById("sec-core").style.display = showCore ? "block" : "none";
+      document.getElementById("canary-filter-bar").style.display = showCanaryFilter ? "flex" : "none";
+      document.getElementById("sec-head2head").style.display = showH2H ? "block" : "none";
+      document.getElementById("sec-timeline").style.display = showTimeline ? "block" : "none";
+      document.getElementById("sec-snapshot").style.display = showSnapshot ? "block" : "none";
+
+      if (showOverview) {
+        renderLeaderboard();
+        renderCards();
+        renderCharts();
+      }
+      if (showCore) renderCoreTable();
+      if (showH2H) renderHeadToHead();
+      if (showTimeline) renderTimelines();
+      if (showSnapshot) renderSnapshot();
+    }
+
+    function renderAll() {
+      renderHeaderAndPills();
+      renderVisibleModules();
+    }
+
+    function bindEvents() {
+      document.getElementById("theme-btn").addEventListener("click", () => {
+        state.theme = state.theme === "light" ? "dark" : "light";
+        applyTheme();
+        savePersistedState();
+      });
+      document.getElementById("reset-view-btn").addEventListener("click", resetPersistedView);
+
+      document.querySelectorAll("#run-preset-group button[data-rpreset]").forEach(btn => {
+        btn.addEventListener("click", () => applyRunPreset(btn.dataset.rpreset));
+      });
+      document.getElementById("anchor-select").addEventListener("change", ev => {
+        state.anchorRun = ev.target.value;
+        savePersistedState();
+        renderAll();
+      });
+      document.getElementById("toggle-pills-drawer").addEventListener("click", () => {
+        state.showPillsDrawer = !state.showPillsDrawer;
+        savePersistedState();
+        renderHeaderAndPills();
+      });
+      document.getElementById("toggle-cards-btn").addEventListener("click", () => {
+        state.showCards = !state.showCards;
+        savePersistedState();
+        renderCards();
+      });
+      document.getElementById("toggle-telem-btn").addEventListener("click", () => {
+        state.showTelemetry = !state.showTelemetry;
+        savePersistedState();
+        renderCharts();
+      });
+
+      document.querySelectorAll("#module-tabs button[data-mod]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.module = btn.dataset.mod;
+          savePersistedState();
+          syncControlsFromState();
+          renderVisibleModules();
+        });
+      });
+
+      document.querySelectorAll("#xaxis-btns button[data-x]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          if (state.xAxis !== btn.dataset.x) {
+            state.xAxis = btn.dataset.x;
+            state.zoomState = { zoomX: null, zoomYBpb: null, zoomYCap: null, zoomYTelem: null, zoomYNll: null };
+            state.xWinPreset = "full";
+          }
+          savePersistedState();
+          syncControlsFromState();
+          renderCharts();
+        });
+      });
+      document.querySelectorAll("#curve-mode-btns button[data-cmode]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.curveMode = btn.dataset.cmode;
+          state.zoomState.zoomYBpb = null;
+          state.zoomState.zoomYNll = null;
+          savePersistedState();
+          syncControlsFromState();
+          renderCharts();
+        });
+      });
+      document.querySelectorAll("#xwin-btns button[data-xwin]").forEach(btn => {
+        btn.addEventListener("click", () => applyXWinPreset(btn.dataset.xwin));
+      });
+      document.querySelectorAll("#ycap-btns button[data-ycap]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.yCap = btn.dataset.ycap;
+          state.zoomState.zoomYBpb = null;
+          state.zoomState.zoomYNll = null;
+          savePersistedState();
+          syncControlsFromState();
+          renderCharts();
+        });
+      });
+      document.getElementById("wheel-zoom-btn").addEventListener("click", () => {
+        state.wheelZoom = !state.wheelZoom;
+        savePersistedState();
+        syncControlsFromState();
+      });
+      document.getElementById("reset-zoom-btn").addEventListener("click", resetChartZoom);
+
+      window.addEventListener("keydown", ev => {
+        if (ev.key === "Escape" && isChartZoomed() && document.activeElement !== document.getElementById("prompt-search")) {
+          resetChartZoom();
+        }
+      });
+
+      document.querySelectorAll("#cap-btns button[data-cap]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.capMode = btn.dataset.cap;
+          state.zoomState.zoomYCap = null;
+          savePersistedState();
+          syncControlsFromState();
+          renderCharts();
+        });
+      });
+      document.getElementById("chart-gpt2-lines-btn").addEventListener("click", () => {
+        state.showGpt2ChartRefs = !state.showGpt2ChartRefs;
+        state.zoomState.zoomYCap = null;
+        savePersistedState();
+        syncControlsFromState();
+        renderCharts();
+      });
+      document.querySelectorAll("#telem-btns button[data-telem]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.telemKey = btn.dataset.telem;
+          state.zoomState.zoomYTelem = null;
+          savePersistedState();
+          syncControlsFromState();
+          renderCharts();
+        });
+      });
+
+      document.querySelectorAll("#core-layout-btns button[data-clayout]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.coreLayout = btn.dataset.clayout;
+          savePersistedState();
+          syncControlsFromState();
+          renderCoreTable();
+        });
+      });
+      document.getElementById("core-gpt2-btn").addEventListener("click", () => {
+        state.showGpt2CoreRefs = !state.showGpt2CoreRefs;
+        savePersistedState();
+        syncControlsFromState();
+        renderCoreTable();
+      });
+      document.querySelectorAll("#core-valmode-btns button[data-cvmode]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.coreValMode = btn.dataset.cvmode;
+          savePersistedState();
+          syncControlsFromState();
+          renderCoreTable();
+        });
+      });
+      document.getElementById("core-sort-select").addEventListener("change", ev => {
+        state.coreTaskSort = ev.target.value;
+        savePersistedState();
+        renderCoreTable();
+      });
+
+      document.querySelectorAll("#canary-status-btns button[data-cstatus]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.statusFilter = btn.dataset.cstatus;
+          savePersistedState();
+          syncControlsFromState();
+          renderVisibleModules();
+        });
+      });
+      document.querySelectorAll("#canary-layout-btns button[data-clayout-mode]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.canaryLayout = btn.dataset.clayoutMode;
+          savePersistedState();
+          syncControlsFromState();
+          renderVisibleModules();
+        });
+      });
+      document.getElementById("prompt-search").addEventListener("input", ev => {
+        state.search = ev.target.value;
+        savePersistedState();
+        renderVisibleModules();
+      });
+      document.querySelectorAll("#h2h-ckpt-btns button[data-hckpt]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.h2hCkpt = btn.dataset.hckpt;
+          savePersistedState();
+          syncControlsFromState();
+          renderHeadToHead();
+        });
+      });
+      document.querySelectorAll("#timeline-mode-btns button[data-tmode]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.timelineMode = btn.dataset.tmode;
+          savePersistedState();
+          syncControlsFromState();
+          renderTimelines();
+        });
+      });
+
+      const updateSnapByIdx = idx => {
+        const steps = activeEvalStepsUnion();
+        const clamped = Math.max(0, Math.min(steps.length, idx));
+        state.snapshotStep = clamped >= steps.length ? "latest" : steps[clamped];
+        savePersistedState();
+        renderSnapshot();
+      };
+      document.getElementById("step-slider").addEventListener("input", ev => updateSnapByIdx(Number(ev.target.value)));
+      document.getElementById("snap-prev-btn").addEventListener("click", () => {
+        updateSnapByIdx(Number(document.getElementById("step-slider").value) - 1);
+      });
+      document.getElementById("snap-next-btn").addEventListener("click", () => {
+        updateSnapByIdx(Number(document.getElementById("step-slider").value) + 1);
+      });
+      document.getElementById("snap-latest-btn").addEventListener("click", () => {
+        const steps = activeEvalStepsUnion();
+        updateSnapByIdx(steps.length);
+      });
+    }
+
+    initCategoryButtons();
+    loadPersistedState();
+    applyTheme();
+    syncControlsFromState();
+    bindEvents();
     renderAll();
   </script>
 </body>
