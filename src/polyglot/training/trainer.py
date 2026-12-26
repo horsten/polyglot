@@ -1248,6 +1248,121 @@ class Trainer:
             with torch.no_grad():
                 torch._foreach_copy_(self._ema_live_params, backup)
 
+    def _has_logged_eval_at_step(self, target_step: int) -> bool:
+        """Return True if `metrics.jsonl` already has an `"eval"` entry at `target_step`."""
+        if not self.metrics_log_path.is_file():
+            return False
+        try:
+            for raw_ln in self.metrics_log_path.read_text(
+                encoding="utf-8", errors="ignore"
+            ).splitlines():
+                if not raw_ln.strip():
+                    continue
+                row = json.loads(raw_ln)
+                if (
+                    isinstance(row, dict)
+                    and row.get("type") == "eval"
+                    and int(row.get("step", -1)) == target_step
+                ):
+                    return True
+        except Exception:
+            return False
+        return False
+
+    def _run_resume_baseline_eval(self) -> dict[str, Any]:
+        """Evaluate the resumed checkpoint at `start_step` under the continuation config's eval suite."""
+        if self.cfg.training.eval_every <= 0:
+            return {}
+
+        self.scheduler.step_optimizer(self.optimizer, self.start_step)
+        if self.cfg.training.carnot_control and self.start_step >= self.cfg.optim.warmup_steps:
+            base_m = self.scheduler.multiplier(self.start_step)
+            base_a = self.scheduler.adamw_multiplier(self.start_step)
+            self.optimizer.set_lr_multiplier(
+                base_m * self._carnot_muon_mult,
+                adamw_multiplier=base_a * self._carnot_adamw_mult,
+            )
+
+        val_live_nll: float | None = None
+        mon_live_nll: float | None = None
+        use_train_mon = (
+            self.cfg.training.carnot_control
+            and self._carnot_monitor_indices is not None
+        )
+        if self._ema_live_params:
+            val_live_nll = self._evaluate_val_nll_only()
+            if use_train_mon:
+                mon_live_nll = self._evaluate_split_nll_only("carnot_monitor")
+
+        with self._shadow_weights_context():
+            eval_metrics = self.evaluate_validation()
+            exact_shad_nll = float(
+                eval_metrics.pop("_exact_val_nll", eval_metrics["val_loss"])
+            )
+            val_loss = float(eval_metrics["val_loss"])
+            if val_live_nll is not None:
+                thermal_gap = val_live_nll - exact_shad_nll
+                eval_metrics["val_live_loss"] = round(val_live_nll, 4)
+                eval_metrics["thermal_gap"] = round(thermal_gap, 5)
+                if self.cfg.training.carnot_control:
+                    if use_train_mon and mon_live_nll is not None:
+                        mon_shad_nll = self._evaluate_split_nll_only("carnot_monitor")
+                        mon_gap = mon_live_nll - mon_shad_nll
+                        eval_metrics["carnot_mon_loss"] = round(mon_shad_nll, 4)
+                        eval_metrics["carnot_mon_live_loss"] = round(mon_live_nll, 4)
+                        eval_metrics["carnot_mon_gap"] = round(mon_gap, 5)
+                        ctrl_shad_nll = mon_shad_nll
+                    else:
+                        ctrl_shad_nll = exact_shad_nll
+                    if (
+                        not self._carnot_val_history
+                        or self._carnot_val_history[-1][0] != self.start_step
+                    ):
+                        self._carnot_val_history.append((self.start_step, ctrl_shad_nll))
+                    eval_metrics["carnot_state_c"] = round(self._carnot_state_c, 5)
+                    eval_metrics["carnot_muon_mult"] = round(self._carnot_muon_mult, 5)
+                    eval_metrics["carnot_adamw_mult"] = round(self._carnot_adamw_mult, 5)
+
+            bleu_parts = []
+            if "da_en_bleu" in eval_metrics:
+                bleu_parts.append(
+                    f"da->en BLEU={eval_metrics['da_en_bleu']:.1f} chrF++={eval_metrics['da_en_chrf2pp']:.1f}"
+                )
+            if "en_da_bleu" in eval_metrics:
+                bleu_parts.append(
+                    f"en->da BLEU={eval_metrics['en_da_bleu']:.1f} chrF++={eval_metrics['en_da_chrf2pp']:.1f}"
+                )
+            bleu_str = (" | " + " | ".join(bleu_parts)) if bleu_parts else ""
+            self.console.print(
+                f"[green]baseline eval step {self.start_step}[/green] | "
+                f"val_nll={val_loss:.4f} (ppl={eval_metrics['val_ppl']:.2f}){bleu_str}"
+            )
+
+            from polyglot.reporting import score_online_eval_mastery
+
+            cur_mastery_pct, cur_good_probes, cur_eval_cnt = score_online_eval_mastery(
+                eval_metrics
+            )
+            if cur_eval_cnt > 0:
+                eval_metrics["mastery_composite"] = cur_mastery_pct
+                eval_metrics["mastery_good_probes"] = cur_good_probes
+
+            self._in_critical_io = True
+            try:
+                self._log_metrics(
+                    {
+                        "type": "eval",
+                        "step": self.start_step,
+                        "baseline_eval": True,
+                        "epoch": self.epoch,
+                        **eval_metrics,
+                    }
+                )
+            finally:
+                self._in_critical_io = False
+            self.model.train()
+            return eval_metrics
+
     def train(self) -> dict[str, Any]:
         """Execute the async-pipelined training loop and return final evaluation metrics."""
         self._print_banner()
@@ -1294,6 +1409,14 @@ class Trainer:
             prev_sigterm = signal.signal(signal.SIGTERM, _handle_stop_signal)
 
         try:
+            if (
+                self.start_step > 0
+                and self.start_step < max_steps
+                and not self._has_logged_eval_at_step(self.start_step)
+            ):
+                last_eval_metrics = self._run_resume_baseline_eval()
+                window_t0 = time.perf_counter()
+
             for step in range(self.start_step, max_steps):
                 self.scheduler.step_optimizer(self.optimizer, step)
                 if self.cfg.training.carnot_control and step >= self.cfg.optim.warmup_steps:

@@ -1143,6 +1143,168 @@ class LLMTrainer:
         with self.metrics_log_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(stamped, ensure_ascii=False) + "\n")
 
+    def _has_logged_eval_at_step(self, target_step: int) -> bool:
+        """Return True if `metrics.jsonl` already has an `"eval"` entry at `target_step`."""
+        if not self.metrics_log_path.is_file():
+            return False
+        try:
+            for raw_ln in self.metrics_log_path.read_text(
+                encoding="utf-8", errors="ignore"
+            ).splitlines():
+                if not raw_ln.strip():
+                    continue
+                row = json.loads(raw_ln)
+                if (
+                    isinstance(row, dict)
+                    and row.get("type") == "eval"
+                    and int(row.get("step", -1)) == target_step
+                ):
+                    return True
+        except Exception:
+            return False
+        return False
+
+    def _run_resume_baseline_eval(self) -> dict[str, Any]:
+        """Evaluate the resumed checkpoint at `start_step` under the continuation config's eval suite."""
+        tcfg = self.cfg.training
+        run_bpb = tcfg.eval_every > 0
+        run_core = tcfg.core_every > 0
+        run_sample = tcfg.sample_every > 0 and bool(tcfg.canary_prompts)
+        if not (run_bpb or run_core or run_sample):
+            return {}
+
+        self.scheduler.step_optimizer(self.optimizer, self.start_step)
+        if tcfg.carnot_control and self.start_step >= self.cfg.optim.warmup_steps:
+            base_m = self.scheduler.multiplier(self.start_step)
+            base_a = self.scheduler.adamw_multiplier(self.start_step)
+            self.optimizer.set_lr_multiplier(
+                base_m * self._carnot_muon_mult,
+                adamw_multiplier=base_a * self._carnot_adamw_mult,
+            )
+
+        mon_batches = (
+            self.carnot_mon_batches
+            if self.carnot_mon_batches
+            else (self.val_batches if tcfg.carnot_control else [])
+        )
+        live_mon_loss: float | None = None
+        if run_bpb and mon_batches and self._ema_live_params:
+            self.model.eval()
+            live_mon_res = evaluate_nll_and_bpb(
+                self.model,
+                mon_batches,
+                self.token_bytes,
+                device=self.device,
+                precision=self.precision,  # type: ignore[arg-type]
+            )
+            live_mon_loss, _, _ = self._extract_loss_bpb(live_mon_res)
+
+        with self._shadow_weights_context():
+            self._refresh_homeostatic_norms()
+            lrs = self.optimizer.current_lrs()
+            eval_rec: dict[str, Any] = {
+                "type": "eval",
+                "step": self.start_step,
+                "baseline_eval": True,
+                "epoch": self.epoch,
+                "tokens_seen": self.tokens_seen,
+                "flops_so_far": round(self.flops_so_far, 1),
+                "lr_muon": lrs.get("muon", 0.0),
+                "lr_adamw": lrs.get("adamw", 0.0),
+                "muon_frob": round(self._last_muon_frob, 4),
+                "adamw_frob": round(self._last_adamw_frob, 4),
+                "loop_gains": [
+                    round(float(g), 5) for g in self.raw_model.loop_gain_profile()
+                ],
+                "tok_per_sec": round(self._last_tok_per_sec, 1),
+                "mfu_pct": round(self._last_mfu_pct, 2),
+            }
+
+            if run_bpb:
+                self.model.eval()
+                val_res = evaluate_nll_and_bpb(
+                    self.model,
+                    self.val_batches,
+                    self.token_bytes,
+                    device=self.device,
+                    precision=self.precision,  # type: ignore[arg-type]
+                )
+                val_nll, val_bpb, val_ppl = self._extract_loss_bpb(val_res)
+                eval_rec["val_loss"] = round(val_nll, 5)
+                eval_rec["val_bpb"] = round(val_bpb, 5)
+                eval_rec["val_ppl"] = round(val_ppl, 3)
+
+                if mon_batches:
+                    mon_res = evaluate_nll_and_bpb(
+                        self.model,
+                        mon_batches,
+                        self.token_bytes,
+                        device=self.device,
+                        precision=self.precision,  # type: ignore[arg-type]
+                    )
+                    mon_nll, mon_bpb, _ = self._extract_loss_bpb(mon_res)
+                    eff_live_nll = (
+                        live_mon_loss if live_mon_loss is not None else mon_nll
+                    )
+                    t_gap = eff_live_nll - mon_nll
+                    eval_rec["carnot_mon_loss"] = round(mon_nll, 5)
+                    eval_rec["carnot_mon_bpb"] = round(mon_bpb, 5)
+                    eval_rec["carnot_live_mon_loss"] = round(eff_live_nll, 5)
+                    eval_rec["carnot_thermal_gap"] = round(t_gap, 5)
+                    if tcfg.carnot_control:
+                        if (
+                            not self._carnot_val_history
+                            or self._carnot_val_history[-1][0] != self.start_step
+                        ):
+                            self._carnot_val_history.append((self.start_step, mon_nll))
+                        eval_rec["carnot_c"] = round(self._carnot_state_c, 5)
+                        eval_rec["carnot_muon_mult"] = round(self._carnot_muon_mult, 5)
+                        eval_rec["carnot_adamw_mult"] = round(
+                            self._carnot_adamw_mult, 5
+                        )
+                elif tcfg.carnot_control:
+                    eval_rec["carnot_c"] = round(self._carnot_state_c, 5)
+
+            if run_core:
+                bundle_path = Path(self.cfg.data.eval_bundle_dir)
+                if bundle_path.exists():
+                    self.raw_model.eval()
+                    core_res = evaluate_core_benchmark(
+                        self.raw_model,
+                        self.tokenizer,
+                        bundle_path,
+                        device=self.device,
+                        precision=self.precision,  # type: ignore[arg-type]
+                        max_per_task=tcfg.core_max_per_task,
+                    )
+                    cm_val, cm_centered = self._extract_core_result(core_res)
+                    eval_rec["core_metric"] = round(cm_val, 5)
+                    eval_rec["core_centered"] = cm_centered
+
+            if run_sample:
+                self.raw_model.eval()
+                raw_can = evaluate_canary_completions(
+                    self.raw_model,
+                    self.tokenizer,
+                    tcfg.canary_prompts,
+                    max_new_tokens=tcfg.sample_max_new_tokens,
+                    device=self.device,
+                    precision=self.precision,  # type: ignore[arg-type]
+                )
+                norm_can = self._normalize_canary_eval(raw_can)
+                eval_rec["canary_mastery_pct"] = norm_can["canary_mastery_pct"]
+                eval_rec["canary_category_scores"] = norm_can["canary_category_scores"]
+                eval_rec["samples"] = norm_can["samples"]
+
+            self._print_eval_summary(self.start_step, eval_rec)
+            self._in_critical_io = True
+            try:
+                self._log_metrics(eval_rec)
+            finally:
+                self._in_critical_io = False
+            self.model.train()
+            return {k: v for k, v in eval_rec.items() if k != "type"}
+
     def train(self) -> dict[str, Any]:
         """Run the Causal LLM training loop and return the latest evaluation metrics dict."""
         self._print_banner()
@@ -1196,6 +1358,14 @@ class LLMTrainer:
         gc.disable()
 
         try:
+            if (
+                self.start_step > 0
+                and self.start_step < max_steps
+                and not self._has_logged_eval_at_step(self.start_step)
+            ):
+                last_eval_metrics = self._run_resume_baseline_eval()
+                window_t0 = time.perf_counter()
+
             for step in range(self.start_step, max_steps):
                 self.scheduler.step_optimizer(self.optimizer, step)
                 if tcfg.carnot_control and step >= self.cfg.optim.warmup_steps:

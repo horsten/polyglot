@@ -222,6 +222,33 @@ def test_llm_trainer_end_to_end_physics_and_resume(tmp_path: Path) -> None:
     assert train_steps == [1, 2, 3, 4, 5, 6]
     assert eval_steps == [3, 6]
 
+    # Phase 3: Branch/continuation into a NEW output_dir (`step 6 -> 9`) must automatically run
+    # a baseline evaluation at `step = 6` under the continuation config before step 7 mutates weights!
+    branch_dir = tmp_path / "checkpoints_llm" / "tiny_carnot_branch_6_to_9"
+    cfg_branch = _make_cfg(max_steps=9)
+    cfg_branch.training.output_dir = str(branch_dir)
+    trainer_branch = LLMTrainer(
+        cfg_branch,
+        resume_from=run_dir / "latest.pt",
+        tokenizer=tokenizer,
+        train_shards=train_shards,
+        val_shard=val_shard,
+    )
+    trainer_branch.train()
+    branch_rows = [
+        json.loads(ln)
+        for ln in (branch_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    branch_evals = [r for r in branch_rows if r["type"] == "eval"]
+    assert [r["step"] for r in branch_evals] == [6, 9]
+    assert branch_evals[0].get("baseline_eval") is True
+    assert "val_bpb" in branch_evals[0] and "samples" in branch_evals[0]
+    # Baseline eval at step 6 must occur before train step 7 is logged
+    first_eval_idx = next(i for i, r in enumerate(branch_rows) if r["type"] == "eval")
+    first_train_idx = next(i for i, r in enumerate(branch_rows) if r["type"] == "train")
+    assert first_eval_idx < first_train_idx
+
 
 def test_generate_llm_reports_html_and_markdown(tmp_path: Path) -> None:
     """Verify standalone HTML/SVG dashboard and Markdown report over 2 synthetic LLM runs."""
