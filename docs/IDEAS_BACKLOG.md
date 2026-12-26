@@ -40,3 +40,24 @@ Living scratchpad of exploratory architectural, optimizer, and mechanistic ideas
   - **Status (`2026-12-24 19:05 +0100`) — COMPLETED (`PR-26`, `configs/probe_antiskip_60m_carnot_v3.yaml`, `0 → 60,000`)**:
     - **Slot-retention intuition confirmed on motivating probe**: Even `20,000` steps after $\lambda_{\text{skip}} \to 0$, `PR-26` preserved `"decks"` (`"I have three decks of cards." → "Jeg har tre dæk af kort."` vs. `"Jeg har tre kort."` on all five pure-MLE runs `PR-11/19/21/24`), matched `TEST` NLL (`1.3736` vs. `1.3738`), and lifted 56-probe Tiebreaker to `24.1%` vs. `22.3%` (`Homographs: 7% → 36%`).
     - **Analytic-calque trade-off falsified bulk BLEU (`36.25` vs. `36.88`, `da→en -0.58` $p = 0.0050^*$)**: Uniform target-side anti-skip expanded `en→da` `TEST` word count (`1.0028× → 1.0155×` ref, `+277` calque tokens like `"dæk af kort"` instead of `"spillekort / sæt kort"`) and lowered `Idioms` (`14% → 0%`), showing any future anti-omission penalty should be **source-coverage-conditioned** rather than uniform target lookahead unlikelihood.
+
+
+---
+
+### 3. Asymmetric Hybrid `SwiGLU-Encoder + ReLU²-Decoder` Seq2Seq Architecture
+- **Origin**: User hypothesis (`2026-12-26`) — cross-pollinating our Causal LLM discovery (`PR-54`: iso-parameter 2-matrix `ReLU²` strictly beats 3-matrix `SwiGLU` by `-14.0` mnats on a causal decoder) back into the Encoder-Decoder translator by using **`SwiGLU` in the bidirectional Encoder layers** and **`ReLU²` in the autoregressive Decoder layers**.
+- **Why This Directly Explains the `PR-43` (Seq2Seq Tie) vs. `PR-54` (Causal LLM Win) Puzzle**:
+  1. **Empirical Sign Cancellation in Symmetric `PR-43`**:
+     - On Decoder-Only Causal LLMs (`PR-54` vs. `PR-52`, iso-parameter `d_ff = 2688` `ReLU²` vs. `d_ff = 1792` `SwiGLU`), `ReLU²` **strictly won by `-14.0` millinats** (`1.0528` vs. `1.0570 bpb`) at `+6.7%` higher throughput.
+     - Yet when we applied iso-parameter `ReLU² (d_ff = 2688)` symmetrically to *both* Encoder and Decoder in `PR-43` (`60.31M` Seq2Seq), `TEST` NLL (`1.3192`) **merely tied** symmetric `SwiGLU` (`[1.3156, 1.3206]`, mean `1.3178`).
+     - That discrepancy strongly suggests **opposite-signed effects in the Encoder vs. Decoder** that cancelled out in symmetric `PR-43`!
+  2. **Mechanistic Division of Labor (Bilinear Conditioning vs. Sparse Associative Memory)**:
+     - **Bidirectional Encoder (`SwiGLU` Advantage)**: Sees the entire source sentence simultaneously; its FFN performs **continuous contextual feature mixing and polysemous disambiguation** (e.g., multiplicatively gating `"gift"` between `[+POISON]` and `[+MARRIED]` via bilinear `(x W_gate) ⊙ (x W_up)`). Replacing `SwiGLU` with sparse `ReLU²` in the Encoder sacrifices soft multiplicative gating where no autoregressive vocabulary lookup occurs.
+     - **Autoregressive Causal Decoder (`ReLU²` Advantage)**: Acts as a causal **Key-Value Associative Lexical/Idiomatic Memory Bank** (*Geva et al., 2021*) predicting target subwords sequentially. Exact-zero threshold sparsity (`~90%` true zeros in `max(0, z)²` vs. `SiLU`'s `-0.278` negative tail) suppresses lexical superposition cross-talk while `+50%` wider `d_ff_dec = 2688` (iso-param) adds `+896` associative key-value slots per decoder layer (or `d_ff_dec = 1792` saves `-33%` decoder FFN params/FLOPs).
+  3. **Inference Bandwidth Win-Win**:
+     - During Beam-4 translation, the **Encoder executes only once (`1×` parallel prefill)**, whereas the **Looped Decoder (`K* = 2 → 10L_eff`) executes sequentially at every Beam-4 step (`4 × L_tgt` autoregressive steps, `>85%` of total decode wall-time)**.
+     - Keeping `SwiGLU` in the Encoder + `ReLU²` in the Decoder preserves nearly **`100%` of `ReLU²`'s Beam-4 autoregressive decoding speedup** while retaining full bilinear gating on source conditioning!
+- **Minimal Clean Implementation & Two Controlled `60k` Ablations (For Next Translator Slot)**:
+  - Add optional `encoder_ffn_type: FFNType | None = None` / `decoder_ffn_type: FFNType | None = None` (plus optional `decoder_d_ff: int | None = None`) overrides to `ModelConfig` (`src/polyglot/config.py`, defaulting to `ffn_type` / `d_ff` for 100% backward compatibility).
+  - **Arm 3A (Iso-Parameter `60.31M` Hybrid)**: `Encoder = SwiGLU (d_ff = 1792)` + `Decoder = ReLU² (d_ff = 2688)`, `K_enc = 1, K_dec = 2` (`10E/2D` or `6E/6D×2`) vs. symmetric `SwiGLU` (`PR-33`) and symmetric `ReLU²` (`PR-43`) at `60,000` steps (`TEST` NLL + Beam-4 BLEU + 56-probe Tiebreaker).
+  - **Arm 3B (Compact Fast-Decode `~54.8M` Hybrid)**: `Encoder = SwiGLU (d_ff = 1792)` + `Decoder = Direct-Collapse ReLU² (d_ff = 1792)` — cutting `-33%` of autoregressive decoder FFN memory bandwidth while keeping full `SwiGLU` source encoding.
