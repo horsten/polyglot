@@ -378,6 +378,19 @@ class LLMTrainingConfig:
     carnot_min_mult: float = 0.005
     carnot_monitor_sequences: int = 256  # Fixed deterministic train sequences (`0` VAL bits!) for Carnot & Law-8b T*_mon
 
+    # Temporal Epistemic Truthiness Scoreboard & Classification-Only Probation (`EpistemicScoreboard`):
+    epistemic_scoreboard: bool = False
+    epistemic_table_bits: int = 23  # 2^23 = 8,388,608 direct-mapped slots (~100.7 MiB)
+    epistemic_warmup_steps: int = 400
+    epistemic_min_recheck_steps: int = 800
+    epistemic_record_nll: float = 3.8
+    epistemic_suspect_nll: float = 4.5
+    epistemic_entropy_max: float = 0.75
+    epistemic_exonerate_delta: float = 0.20
+    epistemic_penalty_gamma: float = 1.25
+    epistemic_min_weight: float = 0.25
+    epistemic_probation_capacity: int = 0  # > 0 enables bounded `no_grad` classification-only re-audit queue
+
     def __post_init__(self) -> None:
         if self.precision not in ("bf16", "fp16", "fp32"):
             raise ValueError(f"Unsupported precision: {self.precision!r}")
@@ -424,6 +437,24 @@ class LLMTrainingConfig:
             raise ValueError(
                 f"carnot_monitor_sequences must be >= 0, got {self.carnot_monitor_sequences}"
             )
+        if not (8 <= self.epistemic_table_bits <= 26):
+            raise ValueError(
+                f"epistemic_table_bits must be in [8, 26], got {self.epistemic_table_bits}"
+            )
+        if self.epistemic_warmup_steps < 0 or self.epistemic_min_recheck_steps < 1:
+            raise ValueError(
+                "epistemic_warmup_steps must be >= 0 and epistemic_min_recheck_steps >= 1."
+            )
+        if not (0.0 < self.epistemic_min_weight <= 1.0):
+            raise ValueError(
+                f"epistemic_min_weight must be in (0, 1], got {self.epistemic_min_weight}"
+            )
+        if self.epistemic_entropy_max <= 0.0 or self.epistemic_penalty_gamma < 0.0:
+            raise ValueError(
+                "epistemic_entropy_max must be > 0 and epistemic_penalty_gamma >= 0."
+            )
+        if self.epistemic_probation_capacity < 0:
+            raise ValueError("epistemic_probation_capacity must be >= 0.")
         self.canary_prompts = resolve_llm_canaries(self.canary_prompts)
 
 

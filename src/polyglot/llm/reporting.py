@@ -580,6 +580,10 @@ def _describe_llm_optimizer(cfg: PolyglotLLMConfig | None) -> str:
         parts.append(f"EMA={t.ema_shadow_decay:g}")
     if t.homeostatic_muon_norm != 0 or t.homeostatic_adamw_norm != 0:
         parts.append(f"Homeo(W={t.homeostatic_muon_norm:g},E={t.homeostatic_adamw_norm:g})")
+    if getattr(t, "epistemic_scoreboard", False):
+        parts.append(
+            f"Epistemic(H<{t.epistemic_entropy_max:g},w>={t.epistemic_min_weight:g})"
+        )
     return ", ".join(parts)
 
 
@@ -681,6 +685,18 @@ def extract_llm_feature_tags(
             "EMA Belay",
             "violet",
             f"Neocortex FP32 EMA Moving-Belay (decay={t.ema_shadow_decay:g}, elastic_pull={t.ema_elastic_pull:g})",
+        )
+
+    if getattr(t, "epistemic_scoreboard", False):
+        prob_str = (
+            f", probation={t.epistemic_probation_capacity}"
+            if getattr(t, "epistemic_probation_capacity", 0) > 0
+            else ""
+        )
+        _add(
+            f"Epistemic w>={t.epistemic_min_weight:g}",
+            "good",
+            f"Temporal Epistemic Truthiness Scoreboard (2^{t.epistemic_table_bits} slots, H<{t.epistemic_entropy_max:g}, NLL>{t.epistemic_suspect_nll:g}, γ={t.epistemic_penalty_gamma:g}{prob_str})",
         )
 
     is_d2z = (

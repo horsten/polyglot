@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         discover_climbmix_shards,
         download_climbmix_shards,
     )
+    from polyglot.llm.epistemic import EpistemicScoreboard
     from polyglot.llm.eval import (
         CoreEvalResult,
         LossBPBResult,
@@ -61,6 +62,7 @@ _LAZY_SUBMODULES: dict[str, str] = {
     "build_fixed_eval_batches": "polyglot.llm.data",
     "discover_climbmix_shards": "polyglot.llm.data",
     "download_climbmix_shards": "polyglot.llm.data",
+    "EpistemicScoreboard": "polyglot.llm.epistemic",
     "CoreEvalResult": "polyglot.llm.eval",
     "LossBPBResult": "polyglot.llm.eval",
     "evaluate_canary_completions": "polyglot.llm.eval",

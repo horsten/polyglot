@@ -48,6 +48,7 @@ from polyglot.llm.data import (
     build_fixed_eval_batches,
     discover_climbmix_shards,
 )
+from polyglot.llm.epistemic import EpistemicScoreboard
 from polyglot.llm.eval import (
     evaluate_canary_completions,
     evaluate_core_benchmark,
@@ -396,6 +397,23 @@ class LLMTrainer:
         self._ema_muon_idx: list[int] = []
         self._ema_adamw_idx: list[int] = []
         self._last_ema_beta_eff: float = 0.0
+        self.epistemic_board: EpistemicScoreboard | None = None
+        if self.cfg.training.epistemic_scoreboard:
+            t_ep = self.cfg.training
+            self.epistemic_board = EpistemicScoreboard(
+                bos_token_id=self.tokenizer.bos_token_id,
+                device=self.device,
+                table_bits=t_ep.epistemic_table_bits,
+                warmup_steps=t_ep.epistemic_warmup_steps,
+                min_recheck_steps=t_ep.epistemic_min_recheck_steps,
+                record_nll=t_ep.epistemic_record_nll,
+                suspect_nll=t_ep.epistemic_suspect_nll,
+                entropy_max=t_ep.epistemic_entropy_max,
+                exonerate_delta=t_ep.epistemic_exonerate_delta,
+                penalty_gamma=t_ep.epistemic_penalty_gamma,
+                min_weight=t_ep.epistemic_min_weight,
+                probation_capacity=t_ep.epistemic_probation_capacity,
+            )
         if self.cfg.training.ema_shadow_decay > 0.0:
             muon_ids = {id(p) for p in self.optimizer.routing.muon_params}
             for idx, p in enumerate(self.raw_model.parameters()):
@@ -733,9 +751,14 @@ class LLMTrainer:
             w_lbl = torch.randint(0, vocab, (bsz, seq_len), device=self.device)
             self.model.train()
             with get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
-                out = self.model(w_in, labels=w_lbl)
-                assert out.loss is not None
-            out.loss.backward()
+                if self.epistemic_board is not None:
+                    out = self.model(w_in, labels=w_lbl, loss_reduction="none")
+                    assert out.loss is not None
+                    out.loss.mean().backward()
+                else:
+                    out = self.model(w_in, labels=w_lbl)
+                    assert out.loss is not None
+                    out.loss.backward()
             self.raw_model.zero_grad(set_to_none=True)
 
             self.model.eval()
@@ -1378,13 +1401,40 @@ class LLMTrainer:
                 self.optimizer.zero_grad(set_to_none=True)
 
                 inv_accum = 1.0 / float(accum_steps)
+                done_step = step + 1
+                if (
+                    self.epistemic_board is not None
+                    and self.epistemic_board.probation_capacity > 0
+                ):
+                    self.epistemic_board.run_due_probation_classifications(
+                        self.raw_model,
+                        step=done_step,
+                        max_sequences=min(8, int(tcfg.device_batch_size)),
+                        autocast_ctx=get_autocast_context(self.device, self.precision),  # type: ignore[arg-type]
+                    )
+
                 for _ in range(accum_steps):
                     x_mb, y_mb = self._next_microbatch(stream_iter)
                     with get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
-                        out = self.model(x_mb, labels=y_mb)
-                        assert out.loss is not None
+                        if self.epistemic_board is not None:
+                            out = self.model(x_mb, labels=y_mb, loss_reduction="none")
+                            assert out.loss is not None
+                            tok_w = self.epistemic_board.compute_weights(
+                                x_mb,
+                                y_mb,
+                                out.logits,
+                                out.loss,
+                                step=done_step,
+                            )
+                            valid_f = (y_mb != -1).to(tok_w.dtype)
+                            w_eff = tok_w * valid_f
+                            mb_loss = (out.loss * w_eff).sum() / w_eff.sum().clamp_min(1.0)
+                        else:
+                            out = self.model(x_mb, labels=y_mb)
+                            assert out.loss is not None
+                            mb_loss = out.loss
                         scaled_loss = (
-                            out.loss * inv_accum if accum_steps > 1 else out.loss
+                            mb_loss * inv_accum if accum_steps > 1 else mb_loss
                         )
                     self.grad_scaler.scale(scaled_loss).backward()
                     window_loss_gpu += scaled_loss.detach().float()
@@ -1394,7 +1444,6 @@ class LLMTrainer:
                     for sub_opt in self.optimizer.optimizers:
                         self.grad_scaler.unscale_(sub_opt)
 
-                done_step = step + 1
                 is_last = done_step == max_steps
                 is_log_step = (
                     (done_step % tcfg.log_every == 0)
@@ -1487,6 +1536,8 @@ class LLMTrainer:
                         train_rec["carnot_c"] = round(self._carnot_state_c, 5)
                     if tcfg.ema_shadow_decay > 0.0:
                         train_rec["ema_beta_eff"] = round(self._last_ema_beta_eff, 6)
+                    if self.epistemic_board is not None:
+                        train_rec.update(self.epistemic_board.pop_window_stats())
 
                     self._in_critical_io = True
                     try:
