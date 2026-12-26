@@ -1,0 +1,67 @@
+# Pre-Computed Audit Digest 17 — `PR-48`: Cross-Scale `60.31M` Test of `Carnot v4.3` (`carnot_adamw_phase2_power = 0.20`, `0 -> 60,000` on RTX 4090) — Discovery of **`Law 13d` (Shared-Sensor Thermal Crowding & Scale-Dependent Embedding-Fraction Crossover)**
+
+Pre-Registration Commit: `1401f5b` (`docs/RESEARCH_LOG.md` `PR-48`)
+Evaluated strictly on RTX 4090 (`cuda:0`, `OMP_NUM_THREADS=4`) against:
+  - `PR-25 @ 60k` (`seed = 42` exact paired control: `60.31M` `SwiGLU Looped 10E_eff-6D`, `Carnot v4.2` `p_a = 0.72`)
+  - Formal `n = 3` (`seed in {42, 43, 44}`, `PR-25@60k / PR-38 / PR-40`) `60.31M` `Carnot v4.2` Unified Calibration
+    (`VAL = 1.3309 +- 0.0030`, `TEST = 1.3178 +- 0.0025`, `TEST B4 = 37.88 +- 0.11`, `Tiebreaker = 35.4% +- 3.7%`)
+
+====================================================================================================================
+1. EXACT NLL, ACTION INTEGRALS `(S_Muon, S_AdamW)`, & 108-MATRIX SVD SPECTRUM (`cuda:0` RTX 4090)
+====================================================================================================================
+PR-25 @ 60k (60.31M Carnot v4.2 p_a=0.72 seed=42 Control) | step=60000 | #2D=109 | S_Muon=97.45 | S_AdamW=23.92 | Theta_M=0.3201
+  MON : NLL(1)=1.2102 | T*_mon=1.0086 | val-mon=0.1181
+  VAL : NLL(1)=1.3283 | T*_VAL=1.0131 | NLL(T*)=1.3280
+  TEST: NLL(1)=1.3173 | T*_TST=1.0116 | NLL(T*)=1.3170 | T*_mon=1.0086 -> TEST(cal)=1.3171 (93.2% cap, T*_after=1.0031)
+  SVD : ||W||=304.39 | ||E||=305.98 | gamma_dec=1.3185 | SRank=63.38 (12.38%) | GD_spikes=32.91 | E[50%+]=15.19% | E[75..93.75%]=3.75% | E[93.75%+]=0.68%
+  LOOP GAINS: Pass1=0.9307 -> Pass2=1.0111 (+0.0804)
+
+PR-48 @ 60k (60.31M Carnot v4.3 p_a=0.20 seed=42)         | step=60000 | #2D=109 | S_Muon=88.88 (-8.8%!) | S_AdamW=41.74 (+74.5%) | Theta_M=0.2928
+  MON : NLL(1)=1.2136 | T*_mon=1.0116 | val-mon=0.1241 | drift (60k - 20k) = -0.0006 (0.1248 -> 0.1242)
+  VAL : NLL(1)=1.3377 (online 1.3378) | T*_VAL=1.0141 | NLL(T*)=1.3374 | thermal_gap = +0.02370 (c clamped at 0.00500 by s=46k!)
+  TEST: NLL(1)=1.3229 | T*_TST=1.0133 | NLL(T*)=1.3226 | T*_mon=1.0116 -> TEST(cal)=1.3226 (98.6% cap, T*_after=1.0016)
+  SVD : ||W||=303.52 | ||E||=311.48 | gamma_dec=1.4387 | SRank=64.09 (12.52%) | GD_spikes=32.54 | E[50%+]=15.19% | E[75..93.75%]=3.76% | E[93.75%+]=0.68%
+  LOOP GAINS: Pass1=0.9411 -> Pass2=1.0761 (+0.1350)
+
+====================================================================================================================
+2. HELD-OUT 1,951-PAIR TEST SPLIT BEAM-4 BLEU & 56-PROBE DEEP TIEBREAKER (`cuda:0` RTX 4090)
+====================================================================================================================
+A. PR-48 (60.31M Carnot v4.3 @ 60k) vs. PR-25 @ 60k (60.31M Carnot v4.2 seed=42 @ 60k):
+   - da->en SacreBLEU: 38.17 -> 37.63 (-0.54, 95% CI [-0.99, -0.07], p_boot=0.0110*, p_ar=0.0346*) | chrF2++: 57.66 -> 57.34 (-0.32)
+   - en->da SacreBLEU: 37.80 -> 37.41 (-0.39, 95% CI [-1.17, +0.44], p_boot=0.1199, p_ar=0.3765)  | chrF2++: 58.08 -> 58.06 (-0.02)
+   - Mean TEST BLEU  : 37.99 -> 37.52 (FALSIFIED vs. >= 37.65 by -0.13 BLEU due to un-quenched +0.0237-nat AdamW thermal cloud & -8.8% S_Muon)
+
+B. 56-Probe Deep Tiebreaker Across All 4 `60.31M` Unified `60k` Checkpoints (`cuda:0` RTX 4090):
+   - PR-25 @ 60k (`seed=42`, `p_a=0.72`, `S_Muon=97.45`): 38.4% (21.5/56 | 23 traps | Reasoning = 39.2%, Subword/Rare = 36.8%)
+   - PR-38 @ 60k (`seed=43`, `p_a=0.72`, `S_Muon=96.51`): 36.6% (20.5/56 | 22 traps | Reasoning = 43.2%, Subword/Rare = 23.7%)
+   - PR-40 @ 60k (`seed=44`, `p_a=0.72`, `S_Muon=97.02`): 31.2% (17.5/56 | 24 traps | Reasoning = 35.1%, Subword/Rare = 23.7%)
+   - PR-48 @ 60k (`seed=42`, `p_a=0.20`, `S_Muon=88.88`): 31.2% (17.5/56 | **22 traps** | Reasoning = 37.8%, Subword/Rare = 18.4%)
+       * Exact McNemar vs. PR-25@60k: -7.1 pp (95% CI [-18.8, +3.6], p = 0.3438; Reasoning -1.4 pp, p = 1.0000).
+       * Scored strictly binary FALSIFIED against >= 40.2% (and falsification criterion <= 37.5%).
+
+====================================================================================================================
+3. MECHANISTIC FALSIFICATION FORENSIC AUDIT (`AGENTS.md` §6.2.3) — DISCOVERY OF `LAW 13D`
+====================================================================================================================
+Why did `Carnot v4.3` (`p_a = 0.20`) double solidified disambiguation at `25.77M` (`d = 384`, `PR-45/47`: `10.7% -> 21.4%`)
+yet throttle `60.31M` (`d = 512`, `PR-48`)? Two exact quantitative mechanisms:
+  1. **Shared-Sensor Thermal Crowding (`S_Muon: 97.45 -> 88.88`, `-8.8%`)**: Because Carnot regulates a single total-network
+     thermal gap `Delta L_mon = L_live - L_EMA`, keeping the `8.41M` `512`-dim tied embedding/readout hot (`lr_adamw ~ 4.2e-4`)
+     injected `+15.5` mnats of AdamW jitter into `Delta L_mon` (`0.0237` vs. `0.0082`), driving `c` down to `0.005` by `s = 46k`
+     (vs. `c = 0.027` at `40k` and `0.0065` at `60k` in `PR-25`) and robbing the `51.90M` 2D Muon circuit of `-8.8%` plastic action!
+  2. **Scale-Dependent Embedding-Fraction & Packing Crossover (`24.5%` AdamW / `42.7` tok/dim at `25.8M` vs. `13.9%` AdamW / `32.0` tok/dim at `60.3M`)**:
+     At `d = 512`, `PR-25 @ 60k` (`p_a = 0.72`, `S_AdamW = 23.92`) ALREADY achieved `Subword/Rare = 36.8%` (`2.8x` `25.8M`'s `13.2%`)
+     without high late-stage `lr_adamw`. Thus **`Carnot v4.3` (`p_a = 0.20`) is optimal in the Embedding-Heavy Small Bracket (`d <= 384`,
+     `AdamW >= 20%` of params, `PR-47`)**, whereas **`Carnot v4.2` (`p_a = 0.72`) is optimal in Circuit-Dominated Brackets (`d >= 512`,
+     `Muon >= 83%` of params)** because it preserves the shared Carnot thermal budget for 2D Muon circuit evolution!
+
+====================================================================================================================
+4. STRICT BINARY PRE-REGISTRATION SCORECARD (`1401f5b`: `6/8 CONFIRMED`, `2/8 FALSIFIED` -> `Law 13d`)
+====================================================================================================================
+  1. 60k S_AdamW in [39.0, 48.0]             : 41.74               -> CONFIRMED
+  2. ||E||_F <= 316.0                        : 311.48              -> CONFIRMED
+  3. In-vivo T*_TEST <= 1.030                : 1.0133              -> CONFIRMED
+  4. Drift (val-mon)@60k - (val-mon)@20k<=.01: -0.0006             -> CONFIRMED
+  5. 60k VAL NLL (T=1.0) <= 1.3400           : 1.3378 (1.3377 off) -> CONFIRMED
+  6. 60k Held-Out TEST NLL <= 1.3260         : 1.3229 (1.3226 cal) -> CONFIRMED
+  7. Held-Out TEST Beam-4 mean BLEU >= 37.65 : 37.52 (37.63/37.41) -> FALSIFIED (-0.13 BLEU; un-quenched +0.0237 cloud & -8.8% S_Muon)
+  8. 60k 56-Probe Deep Tiebreaker >= 40.2%   : 31.2% (22 traps)    -> FALSIFIED (Shared-Sensor Thermal Crowding -> Law 13d!)

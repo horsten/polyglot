@@ -1,0 +1,85 @@
+# Canonical 16-Prompt Raw Base-Model Completion Canary Suite (`polyglot-llm`)
+# Includes all 7 canonical upstream `nanochat` prompts plus 9 multi-axis completion
+# probes spanning Factual Knowledge, Commonsense/Temporal Reasoning, Lexical/Syntax,
+# Arithmetic/Algebra, Winograd Coreference, and Code Completion.
+
+canary_prompts:
+  - id: fact_paris
+    category: Factual
+    prompt: "The capital of France is"
+    expected: ["Paris"]
+
+  - id: fact_gold
+    category: Factual
+    prompt: "The chemical symbol of gold is"
+    expected: ["Au"]
+
+  - id: temporal_friday
+    category: Reasoning
+    prompt: "If yesterday was Friday, then tomorrow will be"
+    expected: ["Sunday"]
+
+  - id: lexical_hot
+    category: Lexical
+    prompt: "The opposite of hot is"
+    expected: ["cold"]
+
+  - id: fact_planets
+    category: Factual
+    prompt: "The planets of the solar system are:"
+    expected: ["Mercury", "Venus", "Earth", "Mars"]
+
+  - id: general_color
+    category: Syntax
+    prompt: "My favorite color is"
+    expected: ["blue", "green", "red", "black", "purple", "yellow", "orange", "pink", "white"]
+
+  - id: math_linear
+    category: Math
+    prompt: "If 5*x + 3 = 13, then x is"
+    expected: ["2"]
+
+  - id: fact_water_boil
+    category: Factual
+    prompt: "At standard atmospheric pressure, water boils at 100 degrees"
+    expected: ["Celsius", "C"]
+
+  - id: fact_dna
+    category: Factual
+    prompt: "In molecular biology, DNA stands for deoxyribonucleic"
+    expected: ["acid"]
+
+  - id: winograd_trophy
+    category: Reasoning
+    prompt: "The trophy did not fit inside the brown suitcase because it was too small. The object that was too small was the"
+    expected: ["suitcase"]
+
+  - id: causal_ice
+    category: Reasoning
+    prompt: "She left the bowl of ice cubes out on the sunny kitchen table for three hours, so the ice"
+    expected: ["melted", "turned"]
+
+  - id: syntax_agreement
+    category: Syntax
+    prompt: "The box of antique silver spoons on the top shelf"
+    expected: ["was", "is", "has", "belongs", "belonged", "sat", "stood"]
+
+  - id: math_sequence
+    category: Math
+    prompt: "The sequence of prime numbers begins 2, 3, 5, 7, 11, 13,"
+    expected: ["17"]
+
+  - id: math_arithmetic
+    category: Math
+    prompt: "A baker packs 24 muffins equally into 6 boxes, so each box contains"
+    expected: ["4", "four"]
+
+  - id: code_python_list
+    category: Code
+    prompt: "def sum_even(nums):\n    return sum(x for x in nums if x %"
+    expected: ["2 == 0"]
+
+  - id: code_binary_search
+    category: Code
+    prompt: "In computer science, the time complexity of binary search on a sorted array of size n is O("
+    expected: ["log n", "log(n)", "log_2"]

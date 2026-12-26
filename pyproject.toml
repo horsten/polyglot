@@ -21,6 +21,7 @@ dependencies = [
     "rich>=13.9.0",
     "sacrebleu>=2.4.0",
     "tqdm>=4.66.0",
+    "tiktoken>=0.14.0",
 ]
 
 [project.optional-dependencies]
@@ -30,6 +31,7 @@ dev = [
 
 [project.scripts]
 polyglot = "polyglot.cli:app"
+polyglot-llm = "polyglot.llm.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/polyglot"]

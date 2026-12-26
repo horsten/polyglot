@@ -1,0 +1,462 @@
+"""Typed configuration system for Polyglot's Decoder-Only Causal LLM lane.
+
+Reuses `polyglot.config.OptimConfig` directly so every optimizer law (Polar Express,
+NorMuon, Tikhonov gate, WSD/constant schedules) is shared bit-for-bit between the
+Seq2Seq Translator and the Causal LLM, while pairing `polyglot`'s native Transformer
+building blocks with `nanochat` ClimbMix-400B pretraining shards, 32k BPE tokenizer,
+bits-per-byte (`bpb`) + DCLM 22-task `CORE` evaluation, and SFT task mixtures.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from polyglot.config import (
+    FFNType,
+    ModelConfig,
+    NormType,
+    OptimConfig,
+    PosEncodingType,
+    PrecisionType,
+    _parse_override_value,
+)
+
+_DEFAULT_LLM_CANARIES_FILE = (
+    Path(__file__).resolve().parents[3] / "configs" / "llm_canaries.yaml"
+)
+
+
+def _builtin_llm_canaries() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "fact_paris",
+            "category": "Factual",
+            "prompt": "The capital of France is",
+            "expected": ["Paris"],
+        },
+        {
+            "id": "fact_gold",
+            "category": "Factual",
+            "prompt": "The chemical symbol of gold is",
+            "expected": ["Au"],
+        },
+        {
+            "id": "temporal_friday",
+            "category": "Reasoning",
+            "prompt": "If yesterday was Friday, then tomorrow will be",
+            "expected": ["Sunday"],
+        },
+        {
+            "id": "lexical_hot",
+            "category": "Lexical",
+            "prompt": "The opposite of hot is",
+            "expected": ["cold"],
+        },
+        {
+            "id": "fact_planets",
+            "category": "Factual",
+            "prompt": "The planets of the solar system are:",
+            "expected": ["Mercury", "Venus", "Earth", "Mars"],
+        },
+        {
+            "id": "math_linear",
+            "category": "Math",
+            "prompt": "If 5*x + 3 = 13, then x is",
+            "expected": ["2"],
+        },
+        {
+            "id": "code_fib",
+            "category": "Code",
+            "prompt": "def square(x):\n    return",
+            "expected": ["x * x", "x**2", "x ** 2"],
+        },
+    ]
+
+
+def resolve_llm_canaries(
+    spec: Any,
+    *,
+    base_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Resolve `canary_prompts` from a YAML path, list of dicts/strings, or `{'include': ...}`."""
+    if spec is None:
+        return []
+    if isinstance(spec, (str, Path)):
+        p = Path(spec)
+        if not p.is_absolute() and base_dir is not None and (base_dir / p).is_file():
+            p = base_dir / p
+        elif not p.is_absolute() and (_DEFAULT_LLM_CANARIES_FILE.parent.parent / p).is_file():
+            p = _DEFAULT_LLM_CANARIES_FILE.parent.parent / p
+        raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and "canary_prompts" in raw:
+            raw = raw["canary_prompts"]
+        return resolve_llm_canaries(raw, base_dir=p.resolve().parent)
+    if isinstance(spec, dict):
+        if "include" in spec:
+            return resolve_llm_canaries(spec["include"], base_dir=base_dir)
+        raise ValueError(f"Unsupported LLM canary dict spec: {spec!r}")
+    if isinstance(spec, list):
+        out: list[dict[str, Any]] = []
+        for idx, item in enumerate(spec):
+            if isinstance(item, str):
+                out.append(
+                    {
+                        "id": f"prompt_{idx:02d}",
+                        "category": "General",
+                        "prompt": item,
+                        "expected": [],
+                    }
+                )
+            elif isinstance(item, dict):
+                if "include" in item:
+                    out.extend(resolve_llm_canaries(item["include"], base_dir=base_dir))
+                else:
+                    prompt_text = str(item.get("prompt", item.get("text", ""))).strip()
+                    if not prompt_text:
+                        raise ValueError(f"LLM canary entry missing 'prompt': {item!r}")
+                    expected_raw = item.get("expected", [])
+                    if isinstance(expected_raw, str):
+                        expected_list = [expected_raw]
+                    else:
+                        expected_list = [str(x) for x in (expected_raw or [])]
+                    out.append(
+                        {
+                            "id": str(item.get("id", f"prompt_{idx:02d}")),
+                            "category": str(item.get("category", "General")),
+                            "prompt": prompt_text,
+                            "expected": expected_list,
+                        }
+                    )
+            else:
+                raise ValueError(f"Invalid LLM canary item: {item!r}")
+        return out
+    raise ValueError(f"Unsupported canary_prompts type: {type(spec).__name__}")
+
+
+def default_llm_canaries() -> list[dict[str, Any]]:
+    if _DEFAULT_LLM_CANARIES_FILE.is_file():
+        return resolve_llm_canaries(_DEFAULT_LLM_CANARIES_FILE)
+    return _builtin_llm_canaries()
+
+
+@dataclass
+class LLMModelConfig:
+    """Decoder-Only Causal Transformer architecture hyperparameters (Polyglot modules).
+
+    Uses Polyglot's parameterized Pre-Norm (`RMSNorm`), `MultiHeadAttention(is_causal=True)`
+    with GQA + RoPE, `SwiGLU` or `ReLU²` FFNs, optional tied/untied `lm_head`, and
+    `Prelude + Looped Causal Core + Coda` (`n_loops >= 1`, `Law 14c`) with untied per-loop
+    `RMSNorm` gains and distinct per-effective-layer KV cache slots.
+    """
+
+    vocab_size: int = 32_768
+    d_model: int = 512
+    n_heads: int = 8
+    n_kv_heads: int | None = None
+    n_layers: int = 8
+    n_loops: int = 1  # Recursive passes over inner core [L_1..L_{n-2}] (`1` = unlooped)
+    d_ff: int = 1_792
+    ffn_type: FFNType = "swiglu"
+    norm_type: NormType = "rmsnorm"
+    norm_eps: float = 1e-6
+    pos_encoding: PosEncodingType = "rope"
+    rope_theta: float = 10_000.0
+    max_seq_len: int = 1_024
+    dropout: float = 0.0
+    attention_dropout: float = 0.0
+    bias: bool = False
+    tie_embeddings: bool = True
+    scale_embeddings: bool = False
+
+    def __post_init__(self) -> None:
+        if self.d_model % self.n_heads != 0:
+            raise ValueError(
+                f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})."
+            )
+        kv_heads = self.effective_kv_heads
+        if self.n_heads % kv_heads != 0:
+            raise ValueError(
+                f"n_heads ({self.n_heads}) must be divisible by n_kv_heads ({kv_heads})."
+            )
+        if self.pos_encoding == "rope" and (self.head_dim % 2 != 0):
+            raise ValueError(f"RoPE requires an even head_dim, got {self.head_dim}.")
+        if self.ffn_type not in ("swiglu", "gelu", "relu", "relu_sq"):
+            raise ValueError(f"Unsupported ffn_type: {self.ffn_type!r}")
+        if self.norm_type not in ("rmsnorm", "layernorm"):
+            raise ValueError(f"Unsupported norm_type: {self.norm_type!r}")
+        if self.pos_encoding not in ("rope", "sinusoidal", "learned"):
+            raise ValueError(f"Unsupported pos_encoding: {self.pos_encoding!r}")
+        if isinstance(self.n_layers, bool) or not isinstance(self.n_layers, int) or self.n_layers < 1:
+            raise ValueError(f"n_layers must be an int >= 1, got {self.n_layers!r}")
+        if isinstance(self.n_loops, bool) or not isinstance(self.n_loops, int) or self.n_loops < 1:
+            raise ValueError(f"n_loops must be an int >= 1, got {self.n_loops!r}")
+
+    @property
+    def head_dim(self) -> int:
+        return self.d_model // self.n_heads
+
+    @property
+    def effective_kv_heads(self) -> int:
+        return self.n_heads if self.n_kv_heads is None else self.n_kv_heads
+
+    @property
+    def effective_layers(self) -> int:
+        if self.n_loops <= 1 or self.n_layers <= 0:
+            return self.n_layers
+        inner = self.n_layers - 2 if self.n_layers >= 3 else self.n_layers
+        return self.n_layers + (self.n_loops - 1) * inner
+
+    def to_seq2seq_compat(self) -> ModelConfig:
+        """Build a `ModelConfig` adapter for reusing `MultiHeadAttention`, `build_ffn`, etc."""
+        return ModelConfig(
+            vocab_size=self.vocab_size,
+            d_model=self.d_model,
+            n_heads=self.n_heads,
+            n_kv_heads=self.n_kv_heads,
+            n_encoder_layers=0,
+            n_decoder_layers=self.n_layers,
+            encoder_loops=1,
+            decoder_loops=self.n_loops,
+            d_ff=self.d_ff,
+            ffn_type=self.ffn_type,
+            norm_type=self.norm_type,
+            norm_eps=self.norm_eps,
+            pos_encoding=self.pos_encoding,
+            rope_theta=self.rope_theta,
+            max_seq_len=self.max_seq_len,
+            dropout=self.dropout,
+            attention_dropout=self.attention_dropout,
+            bias=self.bias,
+            tie_embeddings=self.tie_embeddings,
+            scale_embeddings=self.scale_embeddings,
+        )
+
+
+@dataclass
+class LLMDataConfig:
+    """ClimbMix-400B parquet shard paths, 32k BPE tokenizer, CORE eval bundle, and packing."""
+
+    data_dir: str = "/home/th/m/trio/triowork/base_data_climbmix"
+    extra_data_dirs: list[str] = field(
+        default_factory=lambda: [
+            "/run/media/th/Library/scratch/polyglot/llm_data/base_data_climbmix"
+        ]
+    )
+    tokenizer_dir: str = "/home/th/m/trio/triowork/tokenizer"
+    eval_bundle_dir: str = "/home/th/m/trio/triowork/eval_bundle"
+    sft_cache_dir: str = "/run/media/th/Library/scratch/polyglot/llm_data/sft_tasks"
+    seq_len: int = 1_024
+    buffer_size: int = 1_000
+    tokenizer_threads: int = 4
+    tokenizer_batch_size: int = 128
+
+    def __post_init__(self) -> None:
+        if self.seq_len < 8:
+            raise ValueError(f"data.seq_len must be >= 8, got {self.seq_len}")
+        if self.buffer_size < 1:
+            raise ValueError(f"data.buffer_size must be >= 1, got {self.buffer_size}")
+
+
+@dataclass
+class LLMTrainingConfig:
+    """LLM training loop, inline BPB/CORE/canary schedule, EMA Belay, Homeostatic WD & Carnot."""
+
+    output_dir: str = "checkpoints_llm/default_llm"
+    archive_dir: str | None = "/run/media/th/Library/scratch/polyglot/checkpoints_llm"
+    seed: int = 42
+    device: str = "auto"
+    precision: PrecisionType = "bf16"
+    compile: bool = True
+    max_steps: int = 10_000
+    device_batch_size: int = 32  # Sequences per micro-batch; tokens/step = device_batch_size * seq_len * grad_accum_steps
+    grad_accum_steps: int = 1
+    max_grad_norm: float = 0.0  # 0.0 disables gradient clipping (following nanochat & Muon norms)
+    log_every: int = 25
+    eval_every: int = 250
+    save_every: int = 500
+    eval_tokens: int = 1_048_576  # Deterministic val tokens evaluated per inline BPB/NLL check
+    core_every: int = 1_000  # Evaluate DCLM 22-task CORE benchmark every N steps (0 or <0 disables inline)
+    core_max_per_task: int = 100  # Fast inline subsample per CORE task (-1 = full task dataset)
+    sample_every: int = 250  # Decode canary_prompts every N steps (0 or <0 disables)
+    sample_max_new_tokens: int = 24
+    canary_prompts: list[dict[str, Any]] = field(default_factory=default_llm_canaries)
+
+    # Neocortex EMA Moving-Belay (`Theorem 11a` / `Law 10c`):
+    ema_shadow_decay: float = 0.0
+    ema_elastic_pull: float = 0.0
+    ema_action_sync_power: float = 0.0
+    ema_max_decay: float = 0.9997
+
+    # Law 12 Homeostatic Dead-Zone Sphere-Cap Weight Decay & Closed-Loop Carnot Control:
+    homeostatic_muon_norm: float = 0.0  # 0 = off; < 0 (e.g. -1.125) auto-sets `abs(val) * ||W_0||_F`!
+    homeostatic_adamw_norm: float = 0.0  # 0 = off; < 0 auto-sets `abs(val) * ||E_0||_F`!
+    homeostatic_wd_gain: float = 0.25
+    carnot_control: bool = False
+    carnot_gap_min: float = 0.006
+    carnot_gap_max: float = 0.080
+    carnot_progress_scale: float = 3.5
+    carnot_damping: float = 0.35
+    carnot_muon_knee_mult: float = 0.50
+    carnot_muon_phase2_power: float = 0.38
+    carnot_adamw_phase2_power: float = 0.72
+    carnot_min_mult: float = 0.005
+    carnot_monitor_sequences: int = 256  # Fixed deterministic train sequences (`0` VAL bits!) for Carnot & Law-8b T*_mon
+
+    def __post_init__(self) -> None:
+        if self.precision not in ("bf16", "fp16", "fp32"):
+            raise ValueError(f"Unsupported precision: {self.precision!r}")
+        if self.device_batch_size < 1:
+            raise ValueError(f"device_batch_size must be >= 1, got {self.device_batch_size}")
+        if self.grad_accum_steps < 1:
+            raise ValueError(f"grad_accum_steps must be >= 1, got {self.grad_accum_steps}")
+        if not (0.0 <= self.ema_shadow_decay < 1.0):
+            raise ValueError(f"ema_shadow_decay must be in [0, 1), got {self.ema_shadow_decay}")
+        if self.ema_elastic_pull < 0.0:
+            raise ValueError(f"ema_elastic_pull must be >= 0, got {self.ema_elastic_pull}")
+        if self.homeostatic_wd_gain < 0.0:
+            raise ValueError(f"homeostatic_wd_gain must be >= 0, got {self.homeostatic_wd_gain}")
+        if not (0.0 < self.carnot_gap_min <= self.carnot_gap_max):
+            raise ValueError(
+                f"Require 0 < carnot_gap_min <= carnot_gap_max, got "
+                f"({self.carnot_gap_min}, {self.carnot_gap_max})"
+            )
+        if not (0.0 < self.carnot_damping <= 1.0):
+            raise ValueError(f"carnot_damping must be in (0, 1], got {self.carnot_damping}")
+        if not (0.0 < self.carnot_muon_knee_mult <= 1.0):
+            raise ValueError(
+                f"carnot_muon_knee_mult must be in (0, 1], got {self.carnot_muon_knee_mult}"
+            )
+        if not (0.0 < self.carnot_muon_phase2_power <= 3.0):
+            raise ValueError(
+                f"carnot_muon_phase2_power must be in (0, 3], got {self.carnot_muon_phase2_power}"
+            )
+        if not (0.0 < self.carnot_adamw_phase2_power <= 3.0):
+            raise ValueError(
+                f"carnot_adamw_phase2_power must be in (0, 3], got {self.carnot_adamw_phase2_power}"
+            )
+        if not (0.0 < self.carnot_min_mult <= 1.0):
+            raise ValueError(f"carnot_min_mult must be in (0, 1], got {self.carnot_min_mult}")
+        if self.carnot_control and self.ema_shadow_decay <= 0.0:
+            raise ValueError(
+                "training.carnot_control=True requires training.ema_shadow_decay > 0."
+            )
+        if self.carnot_monitor_sequences < 0:
+            raise ValueError(
+                f"carnot_monitor_sequences must be >= 0, got {self.carnot_monitor_sequences}"
+            )
+        self.canary_prompts = resolve_llm_canaries(self.canary_prompts)
+
+
+@dataclass
+class PolyglotLLMConfig:
+    """Top-level configuration container for Polyglot Decoder-Only LLM runs."""
+
+    model: LLMModelConfig = field(default_factory=LLMModelConfig)
+    data: LLMDataConfig = field(default_factory=LLMDataConfig)
+    optim: OptimConfig = field(default_factory=OptimConfig)
+    training: LLMTrainingConfig = field(default_factory=LLMTrainingConfig)
+
+    def __post_init__(self) -> None:
+        if self.data.seq_len > self.model.max_seq_len:
+            raise ValueError(
+                f"data.seq_len ({self.data.seq_len}) cannot exceed "
+                f"model.max_seq_len ({self.model.max_seq_len})."
+            )
+
+    @property
+    def tokens_per_step(self) -> int:
+        return (
+            int(self.training.device_batch_size)
+            * int(self.data.seq_len)
+            * int(self.training.grad_accum_steps)
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        raw = asdict(self)
+        raw["optim"]["adamw_betas"] = list(raw["optim"]["adamw_betas"])
+        return raw
+
+    def to_yaml(self) -> str:
+        return yaml.safe_dump(self.to_dict(), sort_keys=False)
+
+    def save_yaml(self, path: str | Path) -> None:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(self.to_yaml(), encoding="utf-8")
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+        *,
+        base_dir: Path | None = None,
+    ) -> PolyglotLLMConfig:
+        training_raw = dict(data.get("training", {}))
+        if "canary_prompts" in training_raw:
+            training_raw["canary_prompts"] = resolve_llm_canaries(
+                training_raw["canary_prompts"],
+                base_dir=base_dir,
+            )
+        optim_raw = dict(data.get("optim", {}))
+        if "adamw_betas" in optim_raw and isinstance(optim_raw["adamw_betas"], list):
+            optim_raw["adamw_betas"] = tuple(optim_raw["adamw_betas"])
+        return cls(
+            model=LLMModelConfig(**data.get("model", {})),
+            data=LLMDataConfig(**data.get("data", {})),
+            optim=OptimConfig(**optim_raw),
+            training=LLMTrainingConfig(**training_raw),
+        )
+
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> PolyglotLLMConfig:
+        yaml_path = Path(path)
+        raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+        if not isinstance(raw, dict):
+            raise ValueError(f"Expected mapping at root of {path}, got {type(raw).__name__}.")
+        return cls.from_dict(raw, base_dir=yaml_path.resolve().parent)
+
+    def apply_overrides(self, overrides: list[str]) -> PolyglotLLMConfig:
+        if not overrides:
+            return self
+        data = self.to_dict()
+        for item in overrides:
+            if "=" not in item:
+                raise ValueError(
+                    f"Invalid override {item!r}: expected 'section.key=value' format."
+                )
+            key_path, raw_val = item.split("=", 1)
+            parts = key_path.strip().split(".")
+            if len(parts) != 2:
+                raise ValueError(
+                    f"Invalid override path {key_path!r}: expected 'section.field'."
+                )
+            section_name, field_name = parts
+            if section_name not in data:
+                raise KeyError(
+                    f"Unknown config section {section_name!r}. "
+                    f"Valid sections: {', '.join(data.keys())}"
+                )
+            section_obj = getattr(self, section_name)
+            valid_fields = {f.name for f in fields(section_obj) if is_dataclass(section_obj)}
+            if field_name not in valid_fields:
+                raise KeyError(
+                    f"Unknown field {field_name!r} in section {section_name!r}. "
+                    f"Valid fields: {', '.join(sorted(valid_fields))}"
+                )
+            data[section_name][field_name] = _parse_override_value(raw_val)
+        return PolyglotLLMConfig.from_dict(data)
+
+
+def load_llm_config(
+    config_path: str | Path | None = None,
+    overrides: list[str] | None = None,
+) -> PolyglotLLMConfig:
+    """Load a `PolyglotLLMConfig` from YAML (or defaults) and apply `--set` overrides."""
+    cfg = PolyglotLLMConfig.from_yaml(config_path) if config_path is not None else PolyglotLLMConfig()
+    if overrides:
+        cfg = cfg.apply_overrides(overrides)
+    return cfg
