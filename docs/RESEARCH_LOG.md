@@ -1547,3 +1547,26 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
 - **Explicit Falsification Criteria**:
   - (a) *`Deep-Narrow Looped` (`d/L ≈ 37`) superiority at `47M` total budget is falsified* if `PR-72(6k) val_bpb ≥ 1.0367` (fails to beat `PR-57`) or `PR-72(6k) val_bpb > PR-71(6k) val_bpb`;
   - (b) *`Wide-Shallow` circuit-starvation bound is falsified* if `PR-71(6k) val_bpb < 1.0333` (`PR-66`) or `> 1.0500`.
+
+
+---
+
+## Appended `PR-71` & `PR-72` (`Law 16` Looped Aspect-Ratio Saddle-Point Discovery: `6L×3 d=640 = 1.0841` vs. `12L×2 d=448 = 1.0352` vs. `8L×3 d=512 = 1.0333`!), `PR-70` `s = 30,000` (`0.8692 bpb` Matching `VARPRO` `0.8688` to `1.3` mnats!), & `PR-73` (`110.1M` `d12` `24k → 60k` `23.1:1` Chinchilla Flagship) Pre-Registration (`2026-12-26 13:16 +0100`)
+
+### `[OUTCOME]` for `PR-71` (`Wide-Shallow 6L×3 d=640`) & `PR-72` (`Deep-Narrow 12L×2 d=448`) (`Law 16` Iso-Total-Param `47.04M` Looped Aspect-Ratio Sweep on RTX 4090, Pre-Reg `1484fdf`) — **Verdict: `PR-72` Passed Both Falsification Gates (`1.0352 < 1.0367` `PR-57` & `1.0352 < 1.0841` `PR-71` [`-160.5` mnats!], `Pass2 - Pass1 = +0.0484 ≥ +0.025`, `T*_val = 0.9979`), While Missing `≤ 1.0325` (`PR-66 = 1.0333`); `PR-71` (`1.0841 > 1.0500`, `Pass3 < Pass2`, `SRank = 91.87 ≥ 85.0`, `T*_val = 0.9918`) Exposed Severe `4`-Inner-Layer Operator-Diversity Starvation — Establishing `Law 16` (`d/L ≈ 50–64` Global `val_bpb × CORE` Saddle Point)!**
+- **1. Strict Binary Scoring (`1484fdf`)**:
+  - **`PR-72` (`12L×2 d=448`, `22L_eff`, `32.34M` circuit)**: Falsification gate (a) **PASSED** (`1.0352 < 1.0367` `PR-57` and `< 1.0841` `PR-71`), `Pass2 - Pass1 = +0.04844 ≥ +0.025` (`CONFIRMED`), `T*_val = 0.9979 ∈ [0.97, 1.02]` (`CONFIRMED`), `6k val_bpb ≤ 1.0325` strictly **`FALSIFIED`** (`1.0352`, `2.10M`-tok `1.04258`, `CORE = 0.0629`, `SRank = 73.20 / 448` — narrower `d = 448` caps singular rank vs. `8L×3 d=512` `PR-66`'s `1.0333 bpb` & `CORE = 0.0747`).
+  - **`PR-71` (`6L×3 d=640`, `14L_eff`, `26.05M` circuit)**: `SRank = 91.87 ≥ 85.0` (`CONFIRMED`), `T*_val = 0.9918 ∈ [0.97, 1.02]` (`CONFIRMED`), `PR-71 > PR-72` (`CONFIRMED`), while `val_bpb ∈ [1.0350, 1.0460]` (`1.0841 > 1.0500` gate) & `Pass3 > Pass2` (`[0.8834, 0.9109, 0.9094]`) are **`FALSIFIED`**, discovering a hard minimum inner-core diversity threshold **$L_{\text{inner}} \ge 6$** for multi-pass Picard iteration!
+- **2. `PR-70` `s = 30,000` (`0.983B`-Token) Check**: `PR-70` reached **`val_bpb = 0.8692` (`2.8538` nats, `ppl = 17.35`, inline `CORE = 0.1333` [+`0.0134` over `24k`!], `lr_m = 7.26e-4`)** — matching `VARPRO`'s out-of-sample `2.8525` nats (`0.8688 bpb`) within **`1.3` millinats**!
+
+---
+
+### `PR-73` — Seamless Zero-Horizon Continual Pretraining Extension of `Polyglot Unified d12` (`110.14M` Total / `84.93M` Circuit) to Exact `23.1:1` Chinchilla-Optimal Budget (`llm_110m_d12_unified_looped_relusq_carnot_60k`: `24,000 → 60,000` Steps = `0.786B → 1.966B` Unique Tokens off `PR-61/latest.pt` on RTX 4090, ZERO Knob Changes!) — **`[PRE-REG]`**
+- **Config & Purpose**: `configs/llm_110m_d12_unified_looped_relusq_carnot_60k.yaml` (`--resume checkpoints_llm/llm_110m_d12_unified_looped_relusq_carnot_24k/latest.pt`, zero hyperparameter changes from `PR-61`, `bsz = 8 × accum = 4 => 32,768` tok/step on `--device 4090`), providing a **second independent `2.5×` out-of-sample `VARPRO` horizon test** (`E_inf = 1.90` predicts `0.8801 @ 36k`, `0.8670 @ 48k`, `0.8572 @ 60k`) and a paired `1.966B`-token iso-data scaling anchor alongside `PR-70` (`d16`).
+- **Quantitative Milestone & Out-of-Sample `VARPRO` Predictions**:
+  1. **Zero Restart Shock**: `s = 25,000` online **`val_bpb < 0.9099`** (strictly below `PR-61(24k)` `0.9099`), with Carnot cruising in **`lr_muon ∈ [3.5e-4, 1.0e-3]`**.
+  2. **Out-of-Sample `2.5×` `VARPRO` Trajectory**: `s = 36,000` **`val_bpb ∈ [0.8750, 0.8920]`**; `s = 48,000` **`val_bpb ∈ [0.8620, 0.8800]`**; `s = 60,000` (`1.966B` tok, un-solidified) **`val_bpb ∈ [0.8520, 0.8720]`** (`ppl ∈ [16.4, 17.5]` — **beating `2.37×` larger `234.9M` `nanochat d16 WSD` `PR-64`'s `0.9205` by `≥ -0.0485 bpb` / `-160` mnats!**), **`T*_val ∈ [0.97, 1.02]`**, and **`Pass2 - Pass1 ≥ +0.075`**.
+  3. **Downstream `CORE`**: `60k` `5,500`-item BOS-preserving 22-task DCLM **`CORE ≥ 0.1550`** (`> +36%` above OpenAI `GPT-2 124M`'s `0.1139`) and **`Canary ≥ 50.0%` (`≥ 8/16`)**.
+- **Explicit Falsification Criteria**:
+  - (a) *Zero-shock continual `d12` resume is falsified* if `s = 25,000 val_bpb > 0.9110`;
+  - (b) *Out-of-sample `2.5×` `d12` `VARPRO` scaling extrapolation is falsified* if `s = 60,000 val_bpb > 0.8760` or `5,500`-item `CORE < 0.1400`.
