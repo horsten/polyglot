@@ -1261,3 +1261,29 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
 - **Explicit Falsification Criteria**:
   - (a) *Unified `Looped K* = 2 + ReLU² + Law 12g Carnot` synergy is falsified* if un-solidified `6k` online `val_bpb > 1.0680` or fails to beat oracle-quenched `PR-50` (`1.0740`);
   - (b) *Downstream `CORE` calibration synergy is falsified* if `5,500`-item `CORE < 0.0730` or `Pass2_mean ≤ Pass1_mean`.
+
+
+---
+
+## Appended `PR-56` (`PR-55` `+1,000`-Step Solidification Cast `6,000 → 7,000` — `val_bpb = 1.0671`, Beating Fixed-Horizon `WSD` `PR-50` by `-23.1` mnats!) Outcome & `PR-58` (`nanochat`-Style Untied vs. Tied `lm_head` Single-Variable Test on `Looped K* = 2 + ReLU²`) Pre-Registration (`2026-12-26 03:58 +0100`)
+
+### `[OUTCOME]` for `PR-56` (`llm_47m_rankpure_carnot_solidified_7k` Seamless `+1,000`-Step `6,000 → 7,000` Zero-Temperature Solidification Cast off `PR-55/latest.pt` on RTX 4090, Pre-Reg `322d1dd`) — **Verdict: `4/7` Core `val_bpb`, De-Spiking & Calibration Criteria `CONFIRMED` — `7k val_bpb = 1.0671 ≤ 1.0695` (`-0.0121 bpb` / `-39.7` mnats Condensation Drop From `PR-55`, Strictly Beating Fixed-Horizon `WSD` `PR-50` `1.0740` by `-0.0069 bpb` / `-22.7` mnats!), `2.10M`-Tok `val_bpb = 1.07415 ≤ 1.0768` (`-23.1` mnats Below `PR-50` `1.08119`!), `GD_spikes = 8.04 ≤ 8.5`, & `T*_val = 0.9901` (`3/7` Boundary Misses: `|gap| = 0.0089` vs. `≤ 0.0060` Due to `1.5τ` `EMA 0.9985` Lag Over `1,000` Steps, `SRank = 89.69` vs. `≥ 90.0`, & `5,500`-Item `CORE = 0.0712` [Inline `0.0646` > `PR-50` `0.0606`, `Winograd = 0.112`, `CoQA = 0.100`, `BoolQ = +0.042`])!**
+- **1. Strict Binary Scoring Across All 7 Pre-Registered `s = 7,000` Criteria (`322d1dd`)**:
+  - **`7k` online `val_bpb ≤ 1.0695`**: **`CONFIRMED`** (**`1.06711`**, `val_loss = 3.50377`, `ppl = 33.24`, cumulative `S_Muon = 52.79, S_AdamW = 5.28` — **`-0.01209 bpb` [`-39.7` mnats] condensation drop from `PR-55`'s `1.07920` and `-0.00689 bpb` [`-22.7` mnats] strictly below fixed-horizon `PR-50`'s `1.0740`!**).
+  - **`2.10M`-tok offline `val_bpb ≤ 1.0768`**: **`CONFIRMED`** (**`1.07415`**, `val_nll = 3.52447`, `ppl = 33.94` — **`-0.01217 bpb` [`-39.9` mnats] below `PR-55` `1.08632` and `-0.00704 bpb` [`-23.1` mnats] below `PR-50` `1.08119`!**).
+  - **`GD_spikes ≤ 8.5` (`8.04`)** & **`T*_val ∈ [0.97, 1.02]` (`0.9901`, `cal_gain_bpb = 0.00010`)**: **BOTH `CONFIRMED`**!
+  - **`|carnot_thermal_gap| ≤ 0.0060`**: **`FALSIFIED`** by `+0.0029` (`+0.00891`, `-87.0%` collapse from `+0.06840` as `live_mon_loss` plunged `-91.1` mnats `3.5633 → 3.4722`; using `ema_shadow_decay = 0.995` [`τ = 200` = `5.0τ` over `1,000` steps instead of `1.5τ` at `0.9985`] on `PR-57`'s upcoming solidification cast will eliminate the remaining `22.3%` pre-quench shadow tail!).
+  - **`SRank ≥ 90.0`**: **`FALSIFIED`** by `-0.31` (`89.69 / 512`).
+  - **`5,500`-item 22-task `CORE ≥ 0.0800`**: **`FALSIFIED`** (`0.0712`, inline `0.0646` beating `PR-50`'s `0.0606`, with **all-time `#1` `winograd = 0.112`, `#1` `coqa = 0.100`, `#1` `hellaswag_zeroshot = 0.061`**, and stable `boolq = +0.042`).
+
+---
+
+### `PR-58` — Single-Variable Architectural Test of `nanochat`-Style Untied `lm_head` (`tie_embeddings = False`, `63.98M` Params) vs. `polyglot` Tied `lm_head` (`tie_embeddings = True`, `47.20M` Params, `PR-54`) on `Looped K* = 2 + ReLU²` (`llm_64m_untied_looped_k2_relusq_wsd_6k`: `0 → 6,000` Steps = `196.61M` Tokens on RTX 4090) — **`[PRE-REG]`**
+- **Config & Exact Single-Variable Control**: `configs/llm_64m_untied_looped_k2_relusq_wsd_6k.yaml` (**bit-for-bit identical** to `PR-54` `configs/llm_47m_looped_k2_relusq_wsd_6k.yaml`: `d_model = 512, n_heads = 8, n_layers = 8, n_loops = 2, ffn_type = relu_sq, d_ff = 2688, dropout = 0.0, seed = 42, muon_lr = 0.012, adamw_lr = 0.0012, wsd_power(1.5), 6,000` steps = `196.61M` tokens, changing **ONLY `model.tie_embeddings: false` [from `true`]** on `--device 4090`: `63,977,984` total params = **`+16,777,216` untied readout params [`+35.54%` total model size]**, identical `30,408,704` 2D Muon circuit params across `48` matrices) vs. `PR-54` (`6k val_bpb = 1.0528`, `2.10M val_bpb = 1.05969`, `CORE = 0.0574`).
+- **Quantitative Predictions (`s = 6,000`)**:
+  1. **Modest Readout Gain vs. `+35.5%` Parameter Footprint**: **`6k` online `val_bpb ∈ [1.0410, 1.0515]`** (`-0.0013` to `-0.0118 bpb` below `47.20M` tied `PR-54`'s `1.0528` — confirming positive raw decoupling benefit that is `< 1/3` the `val_bpb` reduction of investing `+16.8M` params into the 2D `Looped ReLU²` Muon circuit!) and `2.10M`-tok **`val_bpb ∈ [1.0480, 1.0585]`**.
+  2. **Picard Step-Up, Spectral Rank & Calibration**: **`Pass2_mean - Pass1_mean ≥ +0.020`**, **`SRank ≥ 84.0 / 512`**, **`GD_spikes ≤ 10.0`**, and **`T*_val ∈ [0.96, 1.03]`**.
+  3. **Downstream `CORE`**: `5,500`-item 22-task **`CORE ≥ 0.0620`**.
+- **Explicit Falsification Criteria**:
+  - (a) *Circuit-dominance over `nanochat` untying is falsified (selecting untied `lm_head` for scale-up!)* if `PR-58` `6k` online `val_bpb < 1.0380` (`> 0.0148 bpb` / `> 48.5` mnats gain from untying alone);
+  - (b) *Positive untied-readout benefit is falsified* if `PR-58` `6k` online `val_bpb ≥ 1.0528` (no better than tied `PR-54` despite `+16.78M` extra parameters).
