@@ -508,3 +508,49 @@ def test_save_and_load_llm_checkpoint_round_trip(tmp_path: Path) -> None:
     h, kv = single_layer(torch.randn(2, 5, full_cfg.model.d_model), rope=loaded_fast.rope, use_cache=True)
     assert h.shape == (2, 5, full_cfg.model.d_model)
     assert kv is not None and kv.seq_len == 5
+
+
+def test_asymmetric_ffn_extra_loops_kv_cache_and_optimizer() -> None:
+    """Law 14d asymmetric `n_loops=2, ffn_extra_loops=1` keeps 14 KV slots while executing 20 FFN passes."""
+    torch.manual_seed(4242)
+    cfg = LLMModelConfig(
+        vocab_size=128,
+        d_model=64,
+        n_heads=4,
+        n_layers=8,
+        n_loops=2,
+        ffn_extra_loops=1,
+        d_ff=128,
+        ffn_type="relu_sq",
+        max_seq_len=64,
+    )
+    assert cfg.effective_layers == 14
+    assert cfg.effective_ffn_layers == 20
+    model = CausalTransformer(cfg)
+    model.eval()
+
+    seq = torch.randint(0, cfg.vocab_size, (2, 12))
+    with torch.no_grad():
+        full_logits = model(seq).logits
+        out_prefill = model(seq[:, :7], use_cache=True)
+        assert out_prefill.cache is not None
+        assert len(out_prefill.cache.self_caches) == 14  # Zero extra KV slots over K=2!
+        cache = out_prefill.cache
+        step_logits = [out_prefill.logits]
+        for t in range(7, 12):
+            step_out = model(seq[:, t : t + 1], cache=cache, use_cache=True)
+            step_logits.append(step_out.logits)
+            cache = step_out.cache
+        cached_logits = torch.cat(step_logits, dim=1)
+    torch.testing.assert_close(cached_logits, full_logits, atol=1e-5, rtol=1e-5)
+
+    # Optimizer updates untied ffn_loop_norms and loop_gain_profile tracks [Pass1, Pass2, FFN_Pass3]
+    model.train()
+    opt = HybridMuonAdamW(model, OptimConfig(), compile_muon=False)
+    loss = model(seq, labels=seq).loss
+    assert loss is not None
+    loss.backward()
+    opt.step()
+    gains = model.loop_gain_profile()
+    assert len(gains) == 3
+    assert gains[2] != pytest.approx(1.0)

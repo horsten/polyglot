@@ -625,11 +625,20 @@ class LLMTrainer:
         total_p = int(breakdown.get("total", routing.total_numel))
         circuit_p = int(breakdown.get("circuit_2d", routing.muon_numel))
         tie_str = "tied lm_head" if mcfg.tie_embeddings else "untied lm_head"
-        depth_str = (
-            f"{mcfg.n_layers} -> {mcfg.effective_layers} effective layers (K={mcfg.n_loops} loops)"
-            if mcfg.n_loops > 1
-            else f"{mcfg.n_layers} layers (unlooped)"
-        )
+        if mcfg.n_loops > 1 and mcfg.ffn_extra_loops > 0:
+            depth_str = (
+                f"{mcfg.n_layers} -> {mcfg.effective_layers} attn / {mcfg.effective_ffn_layers} FFN layers "
+                f"(K={mcfg.n_loops} + {mcfg.ffn_extra_loops} FFN-only)"
+            )
+        elif mcfg.n_loops > 1:
+            depth_str = f"{mcfg.n_layers} -> {mcfg.effective_layers} effective layers (K={mcfg.n_loops} loops)"
+        elif mcfg.ffn_extra_loops > 0:
+            depth_str = (
+                f"{mcfg.n_layers} attn / {mcfg.effective_ffn_layers} FFN layers "
+                f"(+{mcfg.ffn_extra_loops} FFN-only)"
+            )
+        else:
+            depth_str = f"{mcfg.n_layers} layers (unlooped)"
         gqa_str = (
             f"GQA {mcfg.n_heads}:{mcfg.effective_kv_heads}"
             if mcfg.effective_kv_heads != mcfg.n_heads

@@ -99,6 +99,16 @@ class CausalLayer(nn.Module):
         x = x + self.resid_dropout(self.ffn(f_norm(x)))
         return x, next_cache
 
+    def forward_ffn_only(
+        self,
+        x: torch.Tensor,
+        *,
+        ffn_norm_override: nn.Module | None = None,
+    ) -> torch.Tensor:
+        """Execute only the Pre-Norm FFN residual sub-block (zero KV-cache allocation, `Law 14d`)."""
+        f_norm = self.ffn_norm if ffn_norm_override is None else ffn_norm_override
+        return x + self.resid_dropout(self.ffn(f_norm(x)))
+
 
 class CausalTransformer(nn.Module):
     """Modular Pre-Norm Decoder-Only Causal Transformer in clean PyTorch."""
@@ -143,6 +153,22 @@ class CausalTransformer(nn.Module):
                 ]
             )
 
+        # Untied per-pass ffn_norm banks for asymmetric FFN-only Picard passes (`Law 14d`)
+        self.ffn_loop_norms: nn.ModuleList | None = None
+        if cfg.ffn_extra_loops > 0 and cfg.n_layers > 0:
+            inner_count = cfg.n_layers - 2 if cfg.n_layers >= 3 else cfg.n_layers
+            self.ffn_loop_norms = nn.ModuleList(
+                [
+                    nn.ModuleList(
+                        [
+                            build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps)
+                            for _ in range(inner_count)
+                        ]
+                    )
+                    for _ in range(cfg.ffn_extra_loops)
+                ]
+            )
+
         self.final_norm = build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps)
         self.lm_head = nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)
         if cfg.tie_embeddings:
@@ -154,7 +180,7 @@ class CausalTransformer(nn.Module):
     def _init_weights(self) -> None:
         """Initialize weights with `1/sqrt(d_model)` std and residual depth scaling."""
         base_std = self.cfg.d_model ** -0.5
-        total_sublayers = 2 * self.cfg.effective_layers
+        total_sublayers = self.cfg.effective_layers + self.cfg.effective_ffn_layers
         resid_std = base_std / math.sqrt(max(1, 2 * total_sublayers))
 
         for module in self.modules():
@@ -195,7 +221,7 @@ class CausalTransformer(nn.Module):
         n_eff = self.cfg.effective_layers
         next_cache = CausalCache.empty(n_eff) if use_cache else None
 
-        if self.cfg.n_loops <= 1 or len(self.layers) == 0:
+        if (self.cfg.n_loops <= 1 and self.cfg.ffn_extra_loops <= 0) or len(self.layers) == 0:
             for idx, layer in enumerate(self.layers):
                 self_kv = cache.self_caches[idx] if cache is not None else None
                 x, new_self_kv = layer(
@@ -208,7 +234,7 @@ class CausalTransformer(nn.Module):
                 if next_cache is not None:
                     next_cache.self_caches[idx] = new_self_kv
         elif len(self.layers) >= 3:
-            # 1 + (inner * K) + 1 recursive causal stack (`L_0 -> [L_1..L_{n-2}] * K -> L_{n-1}`)
+            # 1 + (inner * K) + (inner_ffn * K_ffn) + 1 recursive causal stack
             # Integer indexing avoids ModuleList slicing in forward() for torch.compile safety.
             eff_idx = 0
             self_kv = cache.self_caches[eff_idx] if cache is not None else None
@@ -251,6 +277,13 @@ class CausalTransformer(nn.Module):
                         next_cache.self_caches[eff_idx] = new_self_kv
                     eff_idx += 1
 
+            if self.cfg.ffn_extra_loops > 0 and self.ffn_loop_norms is not None:
+                for ffn_pass_idx in range(self.cfg.ffn_extra_loops):
+                    for inner_idx in range(n_inner):
+                        layer = self.layers[inner_idx + 1]
+                        fn_override = self.ffn_loop_norms[ffn_pass_idx][inner_idx]  # type: ignore[index]
+                        x = layer.forward_ffn_only(x, ffn_norm_override=fn_override)
+
             self_kv = cache.self_caches[eff_idx] if cache is not None else None
             x, new_self_kv = self.layers[-1](
                 x,
@@ -288,6 +321,11 @@ class CausalTransformer(nn.Module):
                     if next_cache is not None:
                         next_cache.self_caches[eff_idx] = new_self_kv
                     eff_idx += 1
+            if self.cfg.ffn_extra_loops > 0 and self.ffn_loop_norms is not None:
+                for ffn_pass_idx in range(self.cfg.ffn_extra_loops):
+                    for inner_idx, layer in enumerate(self.layers):
+                        fn_override = self.ffn_loop_norms[ffn_pass_idx][inner_idx]  # type: ignore[index]
+                        x = layer.forward_ffn_only(x, ffn_norm_override=fn_override)
 
         if next_cache is not None:
             next_cache.seq_len = offset + input_ids.size(1)
@@ -567,7 +605,7 @@ class CausalTransformer(nn.Module):
 
         if len(self.layers) == 0:
             layer_matmul_params = 0
-        elif self.cfg.n_loops <= 1:
+        elif self.cfg.n_loops <= 1 and self.cfg.ffn_extra_loops <= 0:
             layer_matmul_params = sum(
                 m.weight.numel()
                 for layer in self.layers
@@ -587,7 +625,18 @@ class CausalTransformer(nn.Module):
                 for m in self.layers[idx].modules()
                 if isinstance(m, nn.Linear)
             )
-            layer_matmul_params = prelude + self.cfg.n_loops * inner + coda
+            inner_ffn = sum(
+                m.weight.numel()
+                for idx in range(1, len(self.layers) - 1)
+                for m in self.layers[idx].ffn.modules()
+                if isinstance(m, nn.Linear)
+            )
+            layer_matmul_params = (
+                prelude
+                + self.cfg.n_loops * inner
+                + self.cfg.ffn_extra_loops * inner_ffn
+                + coda
+            )
         else:
             inner = sum(
                 m.weight.numel()
@@ -595,7 +644,15 @@ class CausalTransformer(nn.Module):
                 for m in layer.modules()
                 if isinstance(m, nn.Linear)
             )
-            layer_matmul_params = self.cfg.n_loops * inner
+            inner_ffn = sum(
+                m.weight.numel()
+                for layer in self.layers
+                for m in layer.ffn.modules()
+                if isinstance(m, nn.Linear)
+            )
+            layer_matmul_params = (
+                self.cfg.n_loops * inner + self.cfg.ffn_extra_loops * inner_ffn
+            )
 
         effective_matmul_params = layer_matmul_params + self.lm_head.weight.numel()
         attn_flops = 12 * eff_layers * self.cfg.n_heads * self.cfg.head_dim * t_len
@@ -625,5 +682,14 @@ class CausalTransformer(nn.Module):
                         if isinstance(w, torch.Tensor):
                             pass_k_means.append(float(w.detach().float().mean().item()))
                 gains.append(sum(pass_k_means) / max(1, len(pass_k_means)))
+
+        if self.cfg.ffn_extra_loops > 0 and self.ffn_loop_norms is not None:
+            for ffn_pass_idx in range(self.cfg.ffn_extra_loops):
+                ffn_k_means: list[float] = []
+                for norm_mod in self.ffn_loop_norms[ffn_pass_idx]:  # type: ignore[attr-defined]
+                    w = getattr(norm_mod, "weight", None)
+                    if isinstance(w, torch.Tensor):
+                        ffn_k_means.append(float(w.detach().float().mean().item()))
+                gains.append(sum(ffn_k_means) / max(1, len(ffn_k_means)))
 
         return gains

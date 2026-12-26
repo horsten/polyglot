@@ -183,11 +183,14 @@ def _describe_llm_arch(cfg: PolyglotLLMConfig | None) -> str:
     if cfg is None:
         return "unknown arch"
     m = cfg.model
-    loop_str = (
-        f"{m.n_layers}L×{m.n_loops} ({m.effective_layers}L_eff)"
-        if m.n_loops > 1
-        else f"{m.n_layers}L"
-    )
+    if m.n_loops > 1 and m.ffn_extra_loops > 0:
+        loop_str = f"{m.n_layers}L×{m.n_loops}+{m.ffn_extra_loops}F ({m.effective_layers}A/{m.effective_ffn_layers}F)"
+    elif m.n_loops > 1:
+        loop_str = f"{m.n_layers}L×{m.n_loops} ({m.effective_layers}L_eff)"
+    elif m.ffn_extra_loops > 0:
+        loop_str = f"{m.n_layers}L+{m.ffn_extra_loops}F ({m.effective_ffn_layers}F)"
+    else:
+        loop_str = f"{m.n_layers}L"
     gqa_str = (
         f", GQA {m.n_heads}:{m.effective_kv_heads}"
         if m.effective_kv_heads != m.n_heads
@@ -235,11 +238,23 @@ def extract_llm_feature_tags(
         tags.append({"label": label, "tone": tone, "tip": tip})
 
     # 1. Architecture badges
-    if m.n_loops > 1:
+    if m.n_loops > 1 and m.ffn_extra_loops > 0:
+        _add(
+            f"Looped K={m.n_loops}+{m.ffn_extra_loops}F",
+            "violet",
+            f"Asymmetric Law 14d Picard core: {m.n_loops}× full Attn+FFN passes + {m.ffn_extra_loops}× FFN-only associative pass ({m.effective_layers} KV layers / {m.effective_ffn_layers} FFN layers)",
+        )
+    elif m.n_loops > 1:
         _add(
             f"Looped K={m.n_loops}",
             "violet",
             f"Prelude + {m.n_loops}× looped causal core + Coda ({m.n_layers} -> {m.effective_layers} effective layers) with untied per-loop RMSNorm gains",
+        )
+    elif m.ffn_extra_loops > 0:
+        _add(
+            f"FFN+{m.ffn_extra_loops}L",
+            "violet",
+            f"Unlooped attention ({m.n_layers} KV layers) + {m.ffn_extra_loops}× extra FFN-only associative core passes ({m.effective_ffn_layers} FFN layers)",
         )
     if m.ffn_type == "relu_sq":
         _add("ReLU²", "violet", "2-matrix squared-ReLU FFN (ReLU²)")

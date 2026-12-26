@@ -159,6 +159,7 @@ class LLMModelConfig:
     n_kv_heads: int | None = None
     n_layers: int = 8
     n_loops: int = 1  # Recursive passes over inner core [L_1..L_{n-2}] (`1` = unlooped)
+    ffn_extra_loops: int = 0  # Extra FFN-only associative Picard passes after n_loops (`Law 14d`)
     d_ff: int = 1_792
     ffn_type: FFNType = "swiglu"
     norm_type: NormType = "rmsnorm"
@@ -194,6 +195,14 @@ class LLMModelConfig:
             raise ValueError(f"n_layers must be an int >= 1, got {self.n_layers!r}")
         if isinstance(self.n_loops, bool) or not isinstance(self.n_loops, int) or self.n_loops < 1:
             raise ValueError(f"n_loops must be an int >= 1, got {self.n_loops!r}")
+        if (
+            isinstance(self.ffn_extra_loops, bool)
+            or not isinstance(self.ffn_extra_loops, int)
+            or self.ffn_extra_loops < 0
+        ):
+            raise ValueError(
+                f"ffn_extra_loops must be an int >= 0, got {self.ffn_extra_loops!r}"
+            )
 
     @property
     def head_dim(self) -> int:
@@ -209,6 +218,14 @@ class LLMModelConfig:
             return self.n_layers
         inner = self.n_layers - 2 if self.n_layers >= 3 else self.n_layers
         return self.n_layers + (self.n_loops - 1) * inner
+
+    @property
+    def effective_ffn_layers(self) -> int:
+        total_passes = self.n_loops + self.ffn_extra_loops
+        if total_passes <= 1 or self.n_layers <= 0:
+            return self.n_layers
+        inner = self.n_layers - 2 if self.n_layers >= 3 else self.n_layers
+        return self.n_layers + (total_passes - 1) * inner
 
     def to_seq2seq_compat(self) -> ModelConfig:
         """Build a `ModelConfig` adapter for reusing `MultiHeadAttention`, `build_ffn`, etc."""

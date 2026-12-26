@@ -1484,3 +1484,20 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
   1. **New All-Time `< 100M` Record Below Solidified `K = 2` `PR-59` (`1.0279`)**: **`|carnot_thermal_gap| ≤ 0.0040`**, **`7k` online `val_bpb ≤ 1.0260`** (targeting `~1.0245`, `≥ -162` mnats below `WSD` `PR-50` at zero extra 2D matrix params!), and `2.10M`-tok **`val_bpb ≤ 1.0330`** (vs. `PR-59`'s `1.03460`).
   2. **5-Stage Picard Staircase & Calibration**: **`Pass3 > Pass2 > Pass1`** (with `ffn_Pass3 > ffn_Pass2 > ffn_Pass1`) and **`T*_val ∈ [0.97, 1.02]`**.
 - **Explicit Falsification Criterion**: *Solidified `K = 3` superiority over solidified `K = 2` (`PR-59 = 1.0279 bpb`) is falsified* if `7k` online `val_bpb ≥ 1.0279` or `|carnot_thermal_gap| > 0.0050`.
+
+
+---
+
+## Appended `PR-68` (`5/5` `100% CONFIRMED` All-Time `< 100M` Record: Solidified `K = 3` `20L_eff` @ `7k` = `1.0244 bpb`, `ppl = 28.89`, `-163.1` mnats Below `PR-50`!) Outcome & `PR-69` (`Law 14d` Asymmetric `K = 2 + 1 FFN-Only` `14A/20F` Zero-KV-Overhead Picard Probe) Pre-Registration (`2026-12-26 11:54 +0100`)
+
+### `[OUTCOME]` for `PR-68` (`llm_47m_unified_looped_k3_relusq_carnot_solidified_7k` Seamless `+1,000`-Step `6,000 → 7,000` `5.0τ`-Synced Solidification Cast off `PR-66/latest.pt` on RTX 4090, Pre-Reg `f945b1e`) — **Verdict: `5/5` (`100%`) Pre-Registered Criteria `CONFIRMED` (`7k val_bpb = 1.0244 ≤ 1.0260` [Hitting `~1.0245` Target to `0.0001 bpb`!], `2.10M`-tok `val_bpb = 1.03132 ≤ 1.0330`, `|gap| = 0.0025 ≤ 0.0040` [`-96.2%` Collapse!], Monotonic `Pass3 > Pass2 > Pass1` `[0.8969, 0.9449, 0.9515]` With `ffn_by_pass = [0.8624, 0.9112, 0.9444]`, `T*_val = 0.9890`, & Solidified `CORE = 0.0674` vs. `PR-59`'s `0.0576` [`+17.0%`])!**
+- **1. Strict Binary Scoring (`f945b1e`)**: All 5 criteria **`CONFIRMED`**: `|carnot_thermal_gap| = +0.0025 ≤ 0.0040`, `7k` online `val_bpb = 1.0244 ≤ 1.0260` (`val_loss = 3.3634`, `ppl = 28.89` — `-0.0035 bpb` / `-11.4` mnats below solidified `K = 2` `PR-59` `1.0279` and **`-0.0496 bpb` / `-163.1` mnats below `WSD` `PR-50` `1.0740` at zero extra 2D matrix parameters!**), `2.10M`-tok `1.03132 ≤ 1.0330`, `Pass3 > Pass2 > Pass1` & `ffn_Pass3 > ffn_Pass2 > ffn_Pass1`, and `T*_val = 0.9890 ∈ [0.97, 1.02]`.
+
+---
+
+### `PR-69` — Direct Mechanistic Test of `Law 14d`: Asymmetric `2-Pass Attention + 3-Pass ReLU² FFN` Picard Core (`n_loops = 2, ffn_extra_loops = 1`: `14` KV-Cache Layers / `20` FFN Layers at ZERO Extra 2D Matrix Params & ZERO Extra KV-Cache Slots Over `K = 2`!) vs. Full `K = 3` `PR-66` (`1.0333`) & `K = 2` `PR-57` (`1.0367`) (`llm_47m_unified_looped_k2f1_relusq_carnot_6k`: `0 → 6,000` Steps on RTX 4090) — **`[PRE-REG]`**
+- **Config & Single-Variable Control**: `configs/llm_47m_unified_looped_k2f1_relusq_carnot_6k.yaml` (`47,203,840` total / **bit-for-bit identical `30,408,704` 2D Muon circuit params** across `48` matrices, `bsz = 16 × accum = 2 => 32,768` tok/step identical to `PR-66`, changing **ONLY `n_loops: 3 → 2, ffn_extra_loops: 0 → 1`** [`14` Attn/KV layers + `20` FFN layers, `-30.0%` smaller KV cache than `PR-66`!] on `--device 4090`).
+- **Quantitative Predictions (`s = 6,000`, Un-Solidified Horizon-Free Comparison)**:
+  1. **Zero-KV-Overhead `val_bpb` Capture (`≥ 65%` of `K = 3` Gain Over `K = 2`)**: **`6k` online `val_bpb ≤ 1.0345`** (strictly beating `K = 2` `PR-57`'s `1.0367` at identical `14`-slot KV cache, targeting `≤ 1.0333` parity-or-win over full `K = 3` `PR-66`!) and `2.10M`-tok **`val_bpb ≤ 1.0415`**.
+  2. **Throughput Speedup, Rank Rebound & 3-Pass FFN Staircase**: **`tok/s ≥ 175,000`** (`≥ +11.8%` faster than `PR-66`'s `156.5k tok/s`), **`ffn_Pass3 > ffn_Pass2 > ffn_Pass1`**, **`SRank ≥ 79.5 / 512`** (`> PR-66`'s `78.16`), and **`T*_val ∈ [0.97, 1.02]`**.
+- **Explicit Falsification Criterion**: *`Law 14d` FFN-only 3rd-pass associative refinement is falsified* if `6k` online `val_bpb ≥ 1.0362` or `ffn_Pass3 - ffn_Pass2 ≤ 0.0`.
