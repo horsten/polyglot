@@ -806,4 +806,71 @@ def test_llm_reporting_smart_presets_gpt2_refs_and_js_syntax(tmp_path: Path) -> 
         assert proc.returncode == 0, proc.stderr
 
 
+def test_retroactive_canary_rescoring_overrides_stale_passed_flags(tmp_path: Path) -> None:
+    """Verify `build_llm_comparison_bundle` retroactively re-scores stale `passed: True` entries."""
+    run_dir = tmp_path / "checkpoints_llm" / "stale_canary_run"
+    run_dir.mkdir(parents=True)
+    PolyglotLLMConfig(
+        model=LLMModelConfig(d_model=64, n_heads=4, n_layers=3, d_ff=128),
+        training=LLMTrainingConfig(output_dir=str(run_dir), max_steps=1000),
+    ).save_yaml(run_dir / "config.yaml")
+
+    # Log an eval row with stale `passed: True` and `canary_mastery_pct: 100.0` on two
+    # classic false positives (`temporal_friday` Saturday->Sunday drift & `math_sequence` 14..17)
+    # plus one genuine pass (`fact_paris`).
+    stale_eval = {
+        "type": "eval",
+        "step": 1000,
+        "val_bpb": 0.91,
+        "val_loss": 2.98,
+        "canary_mastery_pct": 100.0,
+        "canary_category_scores": {"Reasoning": 100.0, "Math": 100.0, "Factual": 100.0},
+        "samples": [
+            {
+                "id": "temporal_friday",
+                "category": "Reasoning",
+                "prompt": "If yesterday was Friday, then tomorrow will be",
+                "completion": (
+                    "Saturday. If today is Friday, then tomorrow will be Saturday. "
+                    "If today is Sunday, then tomorrow will be Sunday."
+                ),
+                "passed": True,
+                "expected": ["Sunday"],
+            },
+            {
+                "id": "math_sequence",
+                "category": "Math",
+                "prompt": "The sequence of prime numbers begins 2, 3, 5, 7, 11, 13,",
+                "completion": "14, 15, 16, 17, 18, 19, 20,",
+                "passed": True,
+                "expected": ["17"],
+            },
+            {
+                "id": "fact_paris",
+                "category": "Factual",
+                "prompt": "The capital of France is",
+                "completion": "Paris, and the capital of the United States is Washington, D.C.",
+                "passed": True,
+                "expected": ["Paris"],
+            },
+        ],
+    }
+    (run_dir / "metrics.jsonl").write_text(json.dumps(stale_eval) + "\n", encoding="utf-8")
+
+    bundle = build_llm_comparison_bundle([run_dir])
+    assert len(bundle.runs) == 1
+    r = bundle.runs[0]
+    ev = r.evals[1000]
+    assert ev.completion_hits["temporal_friday"] is False
+    assert ev.completion_hits["math_sequence"] is False
+    assert ev.completion_hits["fact_paris"] is True
+    assert ev.canary_mastery_pct == pytest.approx(round(100.0 / 3.0, 2))
+    assert r.best_canary_pct == pytest.approx(round(100.0 / 3.0, 2))
+    assert ev.canary_category_scores == {
+        "Reasoning": 0.0,
+        "Math": 0.0,
+        "Factual": 100.0,
+    }
+
+
 

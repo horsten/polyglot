@@ -37,44 +37,70 @@ def _builtin_llm_canaries() -> list[dict[str, Any]]:
             "category": "Factual",
             "prompt": "The capital of France is",
             "expected": ["Paris"],
+            "scope": "first_sentence",
+            "forbidden_before": ["capital", "London", "Berlin", "Rome", "Madrid", "Lyon"],
         },
         {
             "id": "fact_gold",
             "category": "Factual",
             "prompt": "The chemical symbol of gold is",
             "expected": ["Au"],
+            "scope": "first_sentence",
+            "case_sensitive": True,
+            "forbidden_before": ["gold", "symbol", r"(?-i:\b(?:Ag|Fe|Cu|Hg|Pb)\b)"],
         },
         {
             "id": "temporal_friday",
             "category": "Reasoning",
             "prompt": "If yesterday was Friday, then tomorrow will be",
             "expected": ["Sunday"],
+            "scope": "first_sentence",
+            "forbidden_before": [
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+            ],
         },
         {
             "id": "lexical_hot",
             "category": "Lexical",
             "prompt": "The opposite of hot is",
-            "expected": ["cold"],
+            "expected": ["cold", "cool"],
+            "scope": "first_sentence",
+            "forbidden_before": ["hot", "warm", "same as", "common"],
         },
         {
             "id": "fact_planets",
             "category": "Factual",
             "prompt": "The planets of the solar system are:",
             "expected": ["Mercury", "Venus", "Earth", "Mars"],
+            "scope": "full",
+            "match_mode": "ordered",
+            "forbidden_before": ["Earth's"],
         },
         {
             "id": "math_linear",
             "category": "Math",
             "prompt": "If 5*x + 3 = 13, then x is",
             "expected": ["2"],
+            "scope": "first_sentence",
+            "pattern": r"^\s*(?:equal\s+to\s+|equals\s+|=\s*)?(?:2|two)\b(?!\s*[*/^=xX]|\.\d)",
         },
         {
             "id": "code_fib",
             "category": "Code",
             "prompt": "def square(x):\n    return",
             "expected": ["x * x", "x**2", "x ** 2"],
+            "scope": "first_line",
         },
     ]
+
+
+_VALID_CANARY_SCOPES = ("first_sentence", "first_line", "full")
+_VALID_CANARY_MATCH_MODES = ("any", "all", "ordered")
 
 
 def resolve_llm_canaries(
@@ -123,14 +149,42 @@ def resolve_llm_canaries(
                         expected_list = [expected_raw]
                     else:
                         expected_list = [str(x) for x in (expected_raw or [])]
-                    out.append(
-                        {
-                            "id": str(item.get("id", f"prompt_{idx:02d}")),
-                            "category": str(item.get("category", "General")),
-                            "prompt": prompt_text,
-                            "expected": expected_list,
-                        }
-                    )
+                    entry: dict[str, Any] = {
+                        "id": str(item.get("id", f"prompt_{idx:02d}")),
+                        "category": str(item.get("category", "General")),
+                        "prompt": prompt_text,
+                        "expected": expected_list,
+                    }
+                    if "scope" in item and item["scope"] is not None:
+                        scope_val = str(item["scope"]).strip()
+                        if scope_val not in _VALID_CANARY_SCOPES:
+                            raise ValueError(
+                                f"Invalid canary scope {scope_val!r}; expected one of {_VALID_CANARY_SCOPES}"
+                            )
+                        entry["scope"] = scope_val
+                    if "match_mode" in item and item["match_mode"] is not None:
+                        mode_val = str(item["match_mode"]).strip()
+                        if mode_val not in _VALID_CANARY_MATCH_MODES:
+                            raise ValueError(
+                                f"Invalid canary match_mode {mode_val!r}; expected one of {_VALID_CANARY_MATCH_MODES}"
+                            )
+                        entry["match_mode"] = mode_val
+                    if "case_sensitive" in item and item["case_sensitive"] is not None:
+                        entry["case_sensitive"] = bool(item["case_sensitive"])
+                    if "pattern" in item and item["pattern"] is not None:
+                        pat_val = str(item["pattern"])
+                        if pat_val:
+                            entry["pattern"] = pat_val
+                    if "forbidden_before" in item and item["forbidden_before"] is not None:
+                        fb_raw = item["forbidden_before"]
+                        fb_list = (
+                            [fb_raw]
+                            if isinstance(fb_raw, str)
+                            else [str(x) for x in (fb_raw or []) if str(x)]
+                        )
+                        if fb_list:
+                            entry["forbidden_before"] = fb_list
+                    out.append(entry)
             else:
                 raise ValueError(f"Invalid LLM canary item: {item!r}")
         return out

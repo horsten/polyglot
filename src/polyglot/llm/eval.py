@@ -881,10 +881,10 @@ def evaluate_canary_completions(
             full_text = tokenizer.decode([*non_bos_prompt_ids, *cont_ids]).strip()
 
             expected_list = [str(x) for x in spec.get("expected", [])]
-            if expected_list:
-                from polyglot.llm.reporting import score_canary_completion
+            if expected_list or spec.get("pattern"):
+                from polyglot.llm.reporting import score_canary_spec
 
-                passed = score_canary_completion(raw_continuation, expected_list)
+                passed = score_canary_spec(raw_continuation, spec)
             else:
                 passed = bool(completion)
 

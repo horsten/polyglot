@@ -15,7 +15,7 @@ deduplicated `metrics.jsonl` telemetry, and generates:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import csv
 from dataclasses import dataclass, field
 import datetime as dt
@@ -242,6 +242,40 @@ class LLMCanarySpec:
     category: str
     prompt: str
     expected: list[str] = field(default_factory=list)
+    scope: str = "first_sentence"
+    match_mode: str = "any"
+    case_sensitive: bool = False
+    pattern: str | None = None
+    forbidden_before: list[str] = field(default_factory=list)
+
+
+def canary_spec_from_dict(item: Mapping[str, Any]) -> LLMCanarySpec:
+    """Build an `LLMCanarySpec` from a resolved canary config mapping."""
+    exp_raw = item.get("expected", [])
+    expected = (
+        [exp_raw]
+        if isinstance(exp_raw, str)
+        else [str(x) for x in (exp_raw or [])]
+    )
+    fb_raw = item.get("forbidden_before", [])
+    forbidden_before = (
+        [fb_raw]
+        if isinstance(fb_raw, str)
+        else [str(x) for x in (fb_raw or []) if str(x)]
+    )
+    pat_raw = item.get("pattern")
+    pattern = str(pat_raw) if pat_raw else None
+    return LLMCanarySpec(
+        id=str(item.get("id", "")),
+        category=str(item.get("category", "General") or "General"),
+        prompt=str(item.get("prompt", item.get("text", ""))),
+        expected=expected,
+        scope=str(item.get("scope") or "first_sentence"),
+        match_mode=str(item.get("match_mode") or "any"),
+        case_sensitive=bool(item.get("case_sensitive", False)),
+        pattern=pattern,
+        forbidden_before=forbidden_before,
+    )
 
 
 @dataclass
@@ -357,29 +391,144 @@ def discover_llm_run_dirs(root: str | Path = "checkpoints_llm") -> list[Path]:
     return out
 
 
-def _match_canary_expected(text: str, exp: str) -> bool:
-    """Match `exp` against `text` with numeric/word boundaries for short alphanumeric targets."""
+_CANARY_SENTENCE_SPLIT_RE = re.compile(r"(?<!\d)\.(?!\d)|[!?;\n]")
+_REGEX_META_CHARS = frozenset(r"\(?[|^$+*")
+
+
+def _extract_canary_scope(completion: str, scope: str = "first_sentence") -> str:
+    """Extract the leading answer span (`first_sentence`, `first_line`, or `full`)."""
+    stripped = str(completion).lstrip()
+    if not stripped:
+        return ""
+    if scope == "full":
+        return stripped.strip()
+    if scope == "first_line":
+        return stripped.split("\n", 1)[0].strip()
+    return _CANARY_SENTENCE_SPLIT_RE.split(stripped, maxsplit=1)[0].strip()
+
+
+def _find_canary_needle(
+    text: str,
+    exp: str,
+    *,
+    case_sensitive: bool = False,
+) -> re.Match[str] | None:
+    """Locate `exp` in `text` with numeric/word boundaries for alphanumeric targets."""
     needle = str(exp).strip()
     if not needle:
-        return False
+        return None
+    flags = 0 if case_sensitive else re.IGNORECASE
     if needle.isdigit():
-        return (
-            re.search(
-                rf"(?<![0-9])(?<!\d\.){re.escape(needle)}(?![0-9])(?!\.\d)",
-                text,
-            )
-            is not None
-        )
-    if needle.isalnum():
-        return re.search(rf"\b{re.escape(needle)}\b", text, flags=re.IGNORECASE) is not None
-    return needle.lower() in text.lower()
+        rx = rf"(?<![0-9])(?<!\d\.){re.escape(needle)}(?![0-9])(?!\.\d)"
+    elif needle.isalnum():
+        rx = rf"\b{re.escape(needle)}\b"
+    else:
+        rx = re.escape(needle)
+    return re.search(rx, text, flags=flags)
 
 
-def score_canary_completion(completion: str, expected: Sequence[str]) -> bool:
-    """Return True if `completion` matches any expected token/phrase (case-insensitive)."""
-    if not expected:
-        return bool(completion.strip())
-    return any(_match_canary_expected(completion, str(exp)) for exp in expected if str(exp))
+def _match_canary_expected(
+    text: str,
+    exp: str,
+    *,
+    case_sensitive: bool = False,
+) -> bool:
+    """Match `exp` against `text` with numeric/word boundaries for short alphanumeric targets."""
+    return _find_canary_needle(text, exp, case_sensitive=case_sensitive) is not None
+
+
+def _matches_forbidden_item(prefix: str, item: str) -> bool:
+    """Return True if distractor token/phrase/regex `item` appears in `prefix`."""
+    token = str(item).strip()
+    if not token or not prefix:
+        return False
+    if any(ch in token for ch in _REGEX_META_CHARS):
+        return re.search(token, prefix, flags=re.IGNORECASE) is not None
+    esc = re.escape(token)
+    left_wb = r"\b" if token[0].isalnum() else ""
+    right_wb = r"\b" if token[-1].isalnum() else ""
+    return re.search(f"{left_wb}{esc}{right_wb}", prefix, flags=re.IGNORECASE) is not None
+
+
+def score_canary_completion(
+    completion: str,
+    expected: Sequence[str] = (),
+    *,
+    scope: str = "first_sentence",
+    match_mode: str = "any",
+    case_sensitive: bool = False,
+    pattern: str | None = None,
+    forbidden_before: Sequence[str] = (),
+) -> bool:
+    """Score a raw base-model `completion` on its immediate answer clause with distractor guards."""
+    scoped = _extract_canary_scope(completion, scope=scope)
+    if not scoped:
+        return False
+
+    expected_clean = [str(e).strip() for e in expected if str(e).strip()]
+    match_pos: int | None = None
+
+    if pattern:
+        flags = 0 if case_sensitive else re.IGNORECASE
+        m = re.search(pattern, scoped, flags=flags)
+        if m is None:
+            return False
+        match_pos = m.start()
+    elif not expected_clean:
+        match_pos = 0
+    elif match_mode == "all":
+        positions: list[int] = []
+        for exp in expected_clean:
+            m = _find_canary_needle(scoped, exp, case_sensitive=case_sensitive)
+            if m is None:
+                return False
+            positions.append(m.start())
+        match_pos = min(positions)
+    elif match_mode == "ordered":
+        cursor = 0
+        first_pos: int | None = None
+        for exp in expected_clean:
+            m = _find_canary_needle(scoped[cursor:], exp, case_sensitive=case_sensitive)
+            if m is None:
+                return False
+            abs_pos = cursor + m.start()
+            if first_pos is None:
+                first_pos = abs_pos
+            cursor += m.end()
+        match_pos = first_pos if first_pos is not None else 0
+    else:
+        positions = []
+        for exp in expected_clean:
+            m = _find_canary_needle(scoped, exp, case_sensitive=case_sensitive)
+            if m is not None:
+                positions.append(m.start())
+        if not positions:
+            return False
+        match_pos = min(positions)
+
+    if forbidden_before and match_pos is not None and match_pos > 0:
+        prefix = scoped[:match_pos]
+        for distractor in forbidden_before:
+            if _matches_forbidden_item(prefix, str(distractor)):
+                return False
+    return True
+
+
+def score_canary_spec(
+    completion: str,
+    spec: LLMCanarySpec | Mapping[str, Any],
+) -> bool:
+    """Score `completion` against an `LLMCanarySpec` or resolved canary dict."""
+    resolved = spec if isinstance(spec, LLMCanarySpec) else canary_spec_from_dict(spec)
+    return score_canary_completion(
+        completion,
+        resolved.expected,
+        scope=resolved.scope,
+        match_mode=resolved.match_mode,
+        case_sensitive=resolved.case_sensitive,
+        pattern=resolved.pattern,
+        forbidden_before=resolved.forbidden_before,
+    )
 
 
 def _opt_float(val: Any) -> float | None:
@@ -677,6 +826,17 @@ def _normalize_eval_samples(
         discovered_specs.append(spec)
         return spec
 
+    def _score_against_spec(
+        comp_text: str,
+        spec: LLMCanarySpec,
+        fallback_flag: Any = None,
+    ) -> bool:
+        if spec.expected or spec.pattern:
+            return score_canary_spec(comp_text, spec)
+        if isinstance(fallback_flag, bool):
+            return bool(fallback_flag)
+        return bool(comp_text.strip())
+
     if isinstance(raw_samples, list):
         for idx, item in enumerate(raw_samples):
             if not isinstance(item, dict):
@@ -707,14 +867,8 @@ def _normalize_eval_samples(
                 )
             )
             completions[spec.id] = comp
-            if isinstance(item.get("passed"), bool):
-                hits[spec.id] = bool(item["passed"])
-            elif isinstance(item.get("matched"), bool):
-                hits[spec.id] = bool(item["matched"])
-            elif isinstance(item.get("hit"), bool):
-                hits[spec.id] = bool(item["hit"])
-            else:
-                hits[spec.id] = score_canary_completion(comp, spec.expected)
+            raw_flag = item.get("passed", item.get("matched", item.get("hit")))
+            hits[spec.id] = _score_against_spec(comp, spec, fallback_flag=raw_flag)
     elif isinstance(raw_samples, dict):
         for idx, (k, val) in enumerate(raw_samples.items()):
             key_str = str(k).strip()
@@ -739,12 +893,8 @@ def _normalize_eval_samples(
                     val.get("completion", val.get("continuation", val.get("output", "")))
                 )
                 completions[spec.id] = comp
-                if isinstance(val.get("passed"), bool):
-                    hits[spec.id] = bool(val["passed"])
-                elif isinstance(val.get("matched"), bool):
-                    hits[spec.id] = bool(val["matched"])
-                else:
-                    hits[spec.id] = score_canary_completion(comp, spec.expected)
+                raw_flag = val.get("passed", val.get("matched", val.get("hit")))
+                hits[spec.id] = _score_against_spec(comp, spec, fallback_flag=raw_flag)
             else:
                 if key_str in known_specs_by_id:
                     spec = known_specs_by_id[key_str]
@@ -754,7 +904,7 @@ def _normalize_eval_samples(
                     spec = _register_spec(f"canary_{idx:02d}", key_str)
                 comp = str(val)
                 completions[spec.id] = comp
-                hits[spec.id] = score_canary_completion(comp, spec.expected)
+                hits[spec.id] = _score_against_spec(comp, spec)
 
     return completions, hits
 
@@ -778,12 +928,7 @@ def _parse_single_llm_run(
             pid = str(item.get("id", "")).strip()
             ptxt = str(item.get("prompt", "")).strip()
             if pid and ptxt and pid not in known_specs_by_id:
-                spec = LLMCanarySpec(
-                    id=pid,
-                    category=str(item.get("category", "General")),
-                    prompt=ptxt,
-                    expected=[str(x) for x in item.get("expected", [])],
-                )
+                spec = canary_spec_from_dict(item)
                 known_specs_by_id[spec.id] = spec
                 known_specs_by_prompt[spec.prompt] = spec
                 discovered_specs.append(spec)
@@ -849,24 +994,37 @@ def _parse_single_llm_run(
                     merged_comp = completions
                     merged_hits = hits
 
-                mastery_pct = _opt_float(row.get("canary_mastery_pct"))
-                if mastery_pct is None and merged_hits:
+                if merged_hits:
                     mastery_pct = round(
                         100.0 * sum(1 for v in merged_hits.values() if v) / len(merged_hits),
                         2,
                     )
-                elif mastery_pct is None and prev_ev is not None:
-                    mastery_pct = prev_ev.canary_mastery_pct
-
-                raw_cat_scores = row.get("canary_category_scores")
-                cat_scores: dict[str, float] = (
-                    dict(prev_ev.canary_category_scores) if prev_ev is not None else {}
-                )
-                if isinstance(raw_cat_scores, dict):
-                    for ck, cv in raw_cat_scores.items():
-                        fv = _opt_float(cv)
-                        if fv is not None:
-                            cat_scores[str(ck)] = fv
+                    cat_totals: dict[str, int] = {}
+                    cat_passed: dict[str, int] = {}
+                    for pid_k, hit_v in merged_hits.items():
+                        sp_k = known_specs_by_id.get(pid_k)
+                        cat_k = sp_k.category if sp_k is not None else "General"
+                        cat_totals[cat_k] = cat_totals.get(cat_k, 0) + 1
+                        if hit_v:
+                            cat_passed[cat_k] = cat_passed.get(cat_k, 0) + 1
+                    cat_scores = {
+                        ck: round(100.0 * cat_passed.get(ck, 0) / tot, 2)
+                        for ck, tot in cat_totals.items()
+                        if tot > 0
+                    }
+                else:
+                    mastery_pct = _opt_float(row.get("canary_mastery_pct"))
+                    if mastery_pct is None and prev_ev is not None:
+                        mastery_pct = prev_ev.canary_mastery_pct
+                    raw_cat_scores = row.get("canary_category_scores")
+                    cat_scores = (
+                        dict(prev_ev.canary_category_scores) if prev_ev is not None else {}
+                    )
+                    if isinstance(raw_cat_scores, dict):
+                        for ck, cv in raw_cat_scores.items():
+                            fv = _opt_float(cv)
+                            if fv is not None:
+                                cat_scores[str(ck)] = fv
 
                 raw_core_centered = row.get("core_centered")
                 core_centered: dict[str, float] = (
@@ -1100,12 +1258,7 @@ def build_llm_comparison_bundle(
     canonical_specs: list[LLMCanarySpec] = []
 
     for item in default_llm_canaries():
-        spec = LLMCanarySpec(
-            id=str(item["id"]),
-            category=str(item.get("category", "General")),
-            prompt=str(item["prompt"]),
-            expected=[str(x) for x in item.get("expected", [])],
-        )
+        spec = canary_spec_from_dict(item)
         known_specs_by_id[spec.id] = spec
         known_specs_by_prompt[spec.prompt] = spec
         canonical_specs.append(spec)
@@ -1347,6 +1500,8 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
             "category": p.category,
             "prompt": p.prompt,
             "expected": p.expected,
+            "scope": p.scope,
+            "caseSensitive": p.case_sensitive,
         }
         for p in bundle.prompts
     ]
@@ -3692,24 +3847,52 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     }
 
-    function highlightExpectedHtml(text, expectedList) {
+    function findScopeEndIndex(raw, scopeMode) {
+      if (scopeMode === "full") return raw.length;
+      if (scopeMode === "first_line") {
+        const nl = raw.indexOf("\n");
+        return nl >= 0 ? nl : raw.length;
+      }
+      let i = 0;
+      while (i < raw.length && /\s/.test(raw[i])) i++;
+      for (; i < raw.length; i++) {
+        const ch = raw[i];
+        if (ch === "\n" || ch === "!" || ch === "?" || ch === ";") return i;
+        if (ch === ".") {
+          const prevDigit = i > 0 && raw[i - 1] >= "0" && raw[i - 1] <= "9";
+          const nextDigit = i + 1 < raw.length && raw[i + 1] >= "0" && raw[i + 1] <= "9";
+          if (!(prevDigit && nextDigit)) return i;
+        }
+      }
+      return raw.length;
+    }
+
+    function highlightExpectedHtml(text, promptOrList, isHit = true) {
       const raw = String(text ?? "");
       if (!raw) return '<span class="sub">—</span>';
+      if (!isHit) return esc(raw);
+      const isObj = promptOrList && !Array.isArray(promptOrList) && typeof promptOrList === "object";
+      const expectedList = isObj ? promptOrList.expected : promptOrList;
+      const scopeMode = isObj && promptOrList.scope ? promptOrList.scope : "first_sentence";
+      const caseSens = Boolean(isObj && promptOrList.caseSensitive);
       const needles = (expectedList || []).map(x => String(x || "").trim()).filter(Boolean);
       if (!needles.length) return esc(raw);
 
+      const scopeEnd = findScopeEndIndex(raw, scopeMode);
+      const activeText = raw.slice(0, scopeEnd);
+      const rxFlags = caseSens ? "g" : "gi";
       const intervals = [];
       needles.forEach(needle => {
         let rx;
         if (/^\d+$/.test(needle)) {
           rx = new RegExp(`(?<![0-9])(?<!\\d\\.)${escapeRegex(needle)}(?![0-9])(?!\\.\\d)`, "g");
         } else if (/^[a-zA-Z0-9]+$/.test(needle)) {
-          rx = new RegExp(`\\b${escapeRegex(needle)}\\b`, "gi");
+          rx = new RegExp(`\\b${escapeRegex(needle)}\\b`, rxFlags);
         } else {
-          rx = new RegExp(escapeRegex(needle), "gi");
+          rx = new RegExp(escapeRegex(needle), rxFlags);
         }
         let m;
-        while ((m = rx.exec(raw)) !== null) {
+        while ((m = rx.exec(activeText)) !== null) {
           if (m[0].length > 0) intervals.push([m.index, m.index + m[0].length]);
           if (rx.lastIndex === m.index) rx.lastIndex++;
         }
@@ -3829,7 +4012,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
               : (hit ? `<span class="badge-hit">✓ PASS</span>` : `<span class="badge-miss">· FAIL</span>`);
             const bodyHtml = comp == null
               ? `<span class="sub">Not logged at this checkpoint</span>`
-              : highlightExpectedHtml(comp, p.expected);
+              : highlightExpectedHtml(comp, p, hit);
             return `<div class="run-comp-item ${isStar ? "is-star" : ""}">
               <div class="run-comp-meta">
                 <span class="run-comp-name">
@@ -3880,7 +4063,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           const tds = recs.map(({ comp, hit }) => {
             if (comp == null) return `<td class="sub">—</td>`;
             const b = hit ? `<span class="badge-hit" style="margin-right:5px;">✓</span>` : `<span class="badge-miss" style="margin-right:5px;">·</span>`;
-            return `<td class="mono" style="min-width:200px;white-space:pre-wrap;overflow-wrap:anywhere;">${b}${highlightExpectedHtml(comp, p.expected)}</td>`;
+            return `<td class="mono" style="min-width:200px;white-space:pre-wrap;overflow-wrap:anywhere;">${b}${highlightExpectedHtml(comp, p, hit)}</td>`;
           }).join("");
           return `<tr>
             <td class="sticky-col" style="min-width:230px;max-width:290px;">
@@ -4056,7 +4239,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
                   <span><strong>${esc(stepLbl)}</strong>${esc(bpbLbl)}</span>
                   ${badge}
                 </div>
-                <div class="run-comp-body">${highlightExpectedHtml(it.comp, p.expected)}</div>
+                <div class="run-comp-body">${highlightExpectedHtml(it.comp, p, it.hit)}</div>
               </div>`;
             }).join("");
 
@@ -4127,7 +4310,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
             const tds = ent.cells.map(c => {
               if (c.comp == null) return `<td class="sub">—</td>`;
               const b = c.hit ? `<span class="badge-hit" style="margin-right:5px;">✓</span>` : `<span class="badge-miss" style="margin-right:5px;">·</span>`;
-              return `<td class="mono" style="white-space:pre-wrap;overflow-wrap:anywhere;">${b}${highlightExpectedHtml(c.comp, p.expected)}</td>`;
+              return `<td class="mono" style="white-space:pre-wrap;overflow-wrap:anywhere;">${b}${highlightExpectedHtml(c.comp, p, c.hit)}</td>`;
             }).join("");
             return `<tr><td class="sticky-col mono sub" style="white-space:nowrap;">${esc(stepStr)}</td>${tds}</tr>`;
           }).join("");

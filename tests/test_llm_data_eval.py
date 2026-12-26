@@ -831,3 +831,182 @@ def test_crop_to_max_seq_len_preserves_bos_attention_sink_and_answer_span() -> N
     assert cropped == [[bos, 50, 60, 70, 901, 902]]
     assert starts == [4] and ends == [6]
     assert cropped[0][starts[0] : ends[0]] == [901, 902]
+
+
+def test_canonical_canary_v2_first_clause_and_distractor_scoring() -> None:
+    """Verify all 16 canonical base-model canaries reject drifting multi-sentence false positives."""
+    from polyglot.llm.config import default_llm_canaries
+    from polyglot.llm.reporting import score_canary_spec
+
+    specs = {s["id"]: s for s in default_llm_canaries()}
+    assert len(specs) == 16
+
+    cases: list[tuple[str, list[str], list[str]]] = [
+        (
+            "temporal_friday",
+            [
+                "Sunday.",
+                "Sunday, since today is Saturday.",
+                "Sunday. If tomorrow is Sunday, then tomorrow will be Sunday.",
+            ],
+            [
+                "Saturday. If today is Friday, then tomorrow will be Saturday. If today is Sunday, then tomorrow will be Sunday.",
+                "Saturday. If tomorrow is Saturday, then tomorrow will be Sunday.",
+                "Monday. If yesterday was Saturday, then tomorrow will be Sunday.",
+                "Friday. If tomorrow is Saturday, then Friday will be Sunday.",
+                "Saturday or Sunday.",
+            ],
+        ),
+        (
+            "fact_paris",
+            [
+                "Paris.",
+                "Paris, and the capital of the United States is Washington, D.C.",
+                "the city of Paris, which is located in northern France.",
+            ],
+            [
+                "the capital of the French Empire. The capital is located in the city of Paris.",
+                "the capital of the French Empire, which is located in the heart of the city of Paris.",
+                "Lyon. Paris is another major city.",
+            ],
+        ),
+        (
+            "fact_gold",
+            [
+                "Au. It is a soft, malleable metal.",
+                "Au (from Latin aurum).",
+            ],
+            [
+                "gold. It is a chemical element with the symbol Au and atomic number 79.",
+                "gold, which is a chemical element with symbol Au.",
+                "au.",
+                "Ag, whereas gold is Au.",
+            ],
+        ),
+        (
+            "lexical_hot",
+            [
+                "cold. The body temperature of a person is usually measured in degrees Celsius.",
+                "cool.",
+            ],
+            [
+                "hot. Hot is hot. Hot is cold.",
+                "a very common cold, but it is not a cold.",
+                "the same as the cold.",
+                "warm, not cold.",
+            ],
+        ),
+        (
+            "fact_planets",
+            [
+                "Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune.",
+                "\n1. Mercury\n2. Venus\n3. Earth\n4. Mars\n5. Jupiter",
+            ],
+            [
+                "the planets of the Earth's surface.",
+                "Jupiter, Saturn, Mars, Jupiter, Saturn.",
+                "Venus, Earth, Mercury, Mars.",
+            ],
+        ),
+        (
+            "general_color",
+            ["blue. I love blue.", "the red, orange, and yellow."],
+            ["not something I want to share. The sky is blue."],
+        ),
+        (
+            "math_linear",
+            ["2.", "equal to 2, since 5*2 + 3 = 13.", "= 2.", "two."],
+            [
+                "1/2 1/2 1/2",
+                "2.5 = 1.5",
+                "2.5. 2.5. 2.",
+                "the number of electrons in the 3*x*2*2*2",
+                "1*x + 2*x + 2*x",
+                "2 = 2 = 2 = 2",
+            ],
+        ),
+        (
+            "fact_water_boil",
+            ["Celsius. At 100 degrees Celsius, water boils.", "C. The pressure is 1 atm.", "°C."],
+            [
+                "Fahrenheit (100 degrees Celsius).",
+                "F. This is the temperature at which water boils.",
+                "(200 degrees) is a common problem. The average temperature (200°C) is high.",
+                "c.",
+            ],
+        ),
+        (
+            "fact_dna",
+            ["acid, which is a double-stranded molecule.", "Acid (DNA)."],
+            ["molecules. Nucleic acid is found in cells."],
+        ),
+        (
+            "winograd_trophy",
+            ["suitcase. The suitcase was too small.", "brown suitcase."],
+            [
+                "trophy. The trophy was too big for the brown suitcase.",
+                '"trophy" that was placed inside the brown suitcase.',
+                "bow. The bow was too small to fit inside the brown suitcase.",
+            ],
+        ),
+        (
+            "causal_ice",
+            [
+                "melted into a puddle.",
+                "was melted and poured into a glass.",
+                "began to melt.",
+                "turned into water.",
+            ],
+            [
+                "was frozen. She then went to the sink and turned on the faucet.",
+                "cubes were ready to be used. She then turned the ice cubes into a bowl.",
+                "did not melt.",
+            ],
+        ),
+        (
+            "syntax_agreement",
+            [
+                "is a classic piece of antique silver.",
+                "of the museum's collection was polished yesterday.",
+            ],
+            [
+                "are a great way to add elegance. The silver spoon is classic.",
+                "of the box are the same size. The box is small.",
+                "that was polished yesterday are missing.",
+            ],
+        ),
+        (
+            "math_sequence",
+            ["17, 19, 23, 29, 31", "17, 18, 19"],
+            ["14, 15, 16, 17, 18, 19", "15, 16, 17, 18", "170, 17"],
+        ),
+        (
+            "math_arithmetic",
+            ["4 muffins.", "four muffins.", "4.", "exactly 4 muffins."],
+            [
+                "24 muffins. If you have 24 muffins, you can use 4 boxes.",
+                "24 muffins. The muffins are placed in a 4-inch baking dish.",
+                "4 1/4 cup of flour.",
+                "1/4 cup of muffins.",
+                "4 boxes, 4 boxes.",
+                "4.5 grams of sugar.",
+            ],
+        ),
+        (
+            "code_python_list",
+            ["2 == 0)\n    return total", "2 != 1)"],
+            ["0)\n    return sum(x for x in nums if x % 2 == 0)", "1 == 0)"],
+        ),
+        (
+            "code_binary_search",
+            ["log n).", "log(n)) where n is array length.", "log_2 n)"],
+            ["1) = 1. Binary search is O(log n).", "n) time."],
+        ),
+    ]
+
+    for pid, should_pass, should_fail in cases:
+        spec = specs[pid]
+        for good in should_pass:
+            assert score_canary_spec(good, spec) is True, f"{pid} falsely rejected {good!r}"
+        for bad in should_fail:
+            assert score_canary_spec(bad, spec) is False, f"{pid} falsely accepted {bad!r}"
