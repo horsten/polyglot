@@ -1,0 +1,92 @@
+# PR-63 — Exact Byte-for-Byte Iso-Parameter Test of `GQA 8:2` (`n_kv_heads = 2`, `-75%` KV Cache
+# Memory -> `3.5` MHA-equiv KV slots across `14L_eff`, smaller than unlooped `8L`!) Re-Invested Into
+# `+14.3%` Wider `ReLU²` Knowledge FFN (`d_ff: 2688 -> 3072 = 6.0 * d_model`) on `Looped K* = 2`
+# (`47,200,768` total / `30,408,704` 2D Muon circuit params — exact parameter match to PR-54!
+# `0 -> 6,000` steps = 196.61M tokens on 10-shard ClimbMix-400B benchmark, `--device 4090`).
+
+model:
+  vocab_size: 32768
+  d_model: 512
+  n_heads: 8
+  n_kv_heads: 2
+  n_layers: 8
+  n_loops: 2
+  d_ff: 3072
+  ffn_type: relu_sq
+  norm_type: rmsnorm
+  norm_eps: 1.0e-6
+  pos_encoding: rope
+  rope_theta: 10000.0
+  max_seq_len: 1024
+  dropout: 0.0
+  attention_dropout: 0.0
+  bias: false
+  tie_embeddings: true
+  scale_embeddings: false
+
+data:
+  data_dir: /home/th/m/trio/triowork/base_data_climbmix
+  extra_data_dirs:
+    - /run/media/th/Library/scratch/polyglot/llm_data/base_data_climbmix
+  tokenizer_dir: /home/th/m/trio/triowork/tokenizer
+  eval_bundle_dir: /home/th/m/trio/triowork/eval_bundle
+  sft_cache_dir: /run/media/th/Library/scratch/polyglot/llm_data/sft_tasks
+  seq_len: 1024
+  buffer_size: 1000
+  tokenizer_threads: 4
+  tokenizer_batch_size: 128
+
+optim:
+  muon_backend: custom
+  muon_ortho: polar_express
+  muon_lr: 0.012
+  muon_momentum: 0.95
+  muon_nesterov: true
+  muon_ns_steps: 8
+  muon_weight_decay: 0.025
+  muon_wd_schedule: coupled_lr
+  muon_wd_min_ratio: 0.0
+  muon_lr_scale: spectral
+  muon_normuon: true
+  muon_beta2: 0.95
+  muon_cautious_wd: false
+  muon_tikhonov_gate: 0.0
+  adamw_lr: 0.0012
+  adamw_betas: [0.9, 0.95]
+  adamw_eps: 1.0e-8
+  adamw_weight_decay: 0.010
+  scheduler: wsd_power
+  warmup_steps: 250
+  decay_ratio: 1.0
+  wsd_power: 1.5
+  min_lr_ratio: 0.0
+  max_grad_norm: 0.0
+
+training:
+  output_dir: checkpoints_llm/llm_47m_gqa82_looped_k2_relusq_wsd_6k
+  archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints_llm
+  seed: 42
+  device: "4090"
+  precision: bf16
+  compile: true
+  max_steps: 6000
+  device_batch_size: 32
+  grad_accum_steps: 1
+  max_grad_norm: 0.0
+  log_every: 50
+  eval_every: 250
+  save_every: 1000
+  eval_tokens: 1048576
+  core_every: 2000
+  core_max_per_task: 100
+  sample_every: 500
+  sample_max_new_tokens: 24
+  canary_prompts:
+    include: configs/llm_canaries.yaml
+  ema_shadow_decay: 0.0
+  ema_elastic_pull: 0.0
+  homeostatic_muon_norm: 0.0
+  homeostatic_adamw_norm: 0.0
+  homeostatic_wd_gain: 0.25
+  carnot_control: false
+  carnot_monitor_sequences: 256
