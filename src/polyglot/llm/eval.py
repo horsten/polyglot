@@ -143,6 +143,7 @@ def _fit_posthoc_temperature(
     *,
     full_nll: float,
     full_bpb: float,
+    eval_device: torch.device | None = None,
     t_min: float = 0.70,
     t_max: float = 1.50,
     num_iters: int = 28,
@@ -152,6 +153,7 @@ def _fit_posthoc_temperature(
     n_rows = int(sampled_targets.numel())
     if n_rows == 0:
         return 1.0, full_nll, full_bpb
+    work_dev = eval_device if eval_device is not None else sampled_logits.device
 
     def _eval_temp(temp: float) -> tuple[float, float]:
         inv_t = 1.0 / float(temp)
@@ -160,11 +162,11 @@ def _fit_posthoc_temperature(
         counted_bytes = int(sampled_bytes.sum().item())
         for start in range(0, n_rows, chunk_rows):
             end = min(n_rows, start + chunk_rows)
-            logits_chunk = sampled_logits[start:end].float()
+            logits_chunk = sampled_logits[start:end].to(device=work_dev, dtype=torch.float32)
             if temp != 1.0:
                 logits_chunk = logits_chunk * inv_t
-            y_chunk = sampled_targets[start:end]
-            b_chunk = sampled_bytes[start:end]
+            y_chunk = sampled_targets[start:end].to(device=work_dev)
+            b_chunk = sampled_bytes[start:end].to(device=work_dev)
             losses = F.cross_entropy(logits_chunk, y_chunk, reduction="none")
             valid_nats += float(losses.sum().item())
             counted_nats += float(losses[b_chunk > 0].sum().item())
@@ -337,6 +339,7 @@ def evaluate_nll_and_bpb(
                 cat_bytes,
                 full_nll=nll,
                 full_bpb=bpb,
+                eval_device=dev,
             )
 
         return LossBPBResult(

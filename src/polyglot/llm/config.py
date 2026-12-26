@@ -300,6 +300,7 @@ class LLMTrainingConfig:
     carnot_gap_max: float = 0.080
     carnot_progress_scale: float = 3.5
     carnot_damping: float = 0.35
+    carnot_min_slew_per_1k: float = 0.80
     carnot_muon_knee_mult: float = 0.50
     carnot_muon_phase2_power: float = 0.38
     carnot_adamw_phase2_power: float = 0.72
@@ -326,6 +327,10 @@ class LLMTrainingConfig:
             )
         if not (0.0 < self.carnot_damping <= 1.0):
             raise ValueError(f"carnot_damping must be in (0, 1], got {self.carnot_damping}")
+        if not (0.05 <= self.carnot_min_slew_per_1k <= 1.0):
+            raise ValueError(
+                f"carnot_min_slew_per_1k must be in [0.05, 1.0], got {self.carnot_min_slew_per_1k}"
+            )
         if not (0.0 < self.carnot_muon_knee_mult <= 1.0):
             raise ValueError(
                 f"carnot_muon_knee_mult must be in (0, 1], got {self.carnot_muon_knee_mult}"

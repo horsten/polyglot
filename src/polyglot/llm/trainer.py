@@ -846,7 +846,7 @@ class LLMTrainer:
         if done_step > self.cfg.optim.warmup_steps:
             eff_gap = max(1e-4, thermal_gap)
             damping_eff = float(tcfg.carnot_damping) * dt_k
-            min_fac = 0.80**dt_k
+            min_fac = float(tcfg.carnot_min_slew_per_1k) ** dt_k
             max_fac = 1.15**dt_k
             factor = min(
                 max_fac,
