@@ -819,3 +819,15 @@ def test_canary_forward_only_fallback_and_underconfident_temperature() -> None:
     assert 0.70 <= res.t_star <= 1.50
     assert res.nll_at_t_star <= res.nll + 1e-6
 
+
+
+def test_crop_to_max_seq_len_preserves_bos_attention_sink_and_answer_span() -> None:
+    from polyglot.llm.eval import _crop_to_max_seq_len
+
+    bos = 32767
+    # Original sequence length 10 > max_seq_len 6, with answer tokens [901, 902] at indices [8:10]
+    seq = [bos, 10, 20, 30, 40, 50, 60, 70, 901, 902]
+    cropped, starts, ends = _crop_to_max_seq_len([seq], [8], [10], max_seq_len=6, bos_token_id=bos)
+    assert cropped == [[bos, 50, 60, 70, 901, 902]]
+    assert starts == [4] and ends == [6]
+    assert cropped[0][starts[0] : ends[0]] == [901, 902]

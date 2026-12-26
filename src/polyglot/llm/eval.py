@@ -466,18 +466,25 @@ def _crop_to_max_seq_len(
     start_idxs: list[int],
     end_idxs: list[int],
     max_seq_len: int | None,
+    bos_token_id: int | None = None,
 ) -> tuple[list[list[int]], list[int], list[int]]:
-    """Left-crop sequences exceeding `max_seq_len` and safely clamp `[start_idx, end_idx]`."""
+    """Left-crop sequences exceeding `max_seq_len` while preserving leading `<|bos|>` attention sink."""
     new_tokens: list[list[int]] = []
     new_starts: list[int] = []
     new_ends: list[int] = []
 
     for seq, s_idx, e_idx in zip(tokens, start_idxs, end_idxs):
-        if max_seq_len is not None and len(seq) > max_seq_len:
-            crop = len(seq) - max_seq_len
-            cropped_seq = seq[-max_seq_len:]
-            shifted_end = max(2, min(len(cropped_seq), e_idx - crop))
-            shifted_start = max(1, min(s_idx - crop, shifted_end - 1))
+        if max_seq_len is not None and max_seq_len >= 3 and len(seq) > max_seq_len:
+            preserve_bos = bos_token_id is not None and len(seq) > 0 and seq[0] == bos_token_id
+            if preserve_bos:
+                keep_tail = max_seq_len - 1
+                cropped_seq = [bos_token_id] + seq[-keep_tail:]
+                shift = len(seq) - max_seq_len
+            else:
+                cropped_seq = seq[-max_seq_len:]
+                shift = len(seq) - max_seq_len
+            shifted_end = max(2, min(len(cropped_seq), e_idx - shift))
+            shifted_start = max(1, min(s_idx - shift, shifted_end - 1))
             new_tokens.append(cropped_seq)
             new_starts.append(shifted_start)
             new_ends.append(shifted_end)
@@ -533,6 +540,7 @@ def _evaluate_core_example(
         start_idxs,
         end_idxs,
         max_seq_len,
+        bos_token_id=tokenizer.bos_token_id,
     )
 
     input_ids = _stack_sequences(tokens, tokenizer.bos_token_id).to(
