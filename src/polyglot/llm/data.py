@@ -287,12 +287,22 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, int]
             (self.batch_size, self._row_capacity),
             dtype=torch.long,
         )
-        self._cpu_staging: torch.Tensor | None = (
-            torch.empty(
-                (2, self.batch_size, self.seq_len),
-                dtype=torch.long,
-                pin_memory=True,
-            )
+        self._staging_ring_size: int = 4
+        self._staging_ring_idx: int = 0
+        self._cpu_staging_ring: list[torch.Tensor] | None = (
+            [
+                torch.empty(
+                    (2, self.batch_size, self.seq_len),
+                    dtype=torch.long,
+                    pin_memory=True,
+                )
+                for _ in range(self._staging_ring_size)
+            ]
+            if self._use_pinned_cuda
+            else None
+        )
+        self._staging_events: list[torch.cuda.Event] | None = (
+            [torch.cuda.Event() for _ in range(self._staging_ring_size)]
             if self._use_pinned_cuda
             else None
         )
@@ -373,10 +383,16 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, int]
 
         state = self.state_dict()
 
-        if self._cpu_staging is not None:
-            self._cpu_staging[0].copy_(self._row_buffer[:, :-1])
-            self._cpu_staging[1].copy_(self._row_buffer[:, 1:])
-            gpu_pair = self._cpu_staging.to(device=self.device, non_blocking=True)
+        if self._cpu_staging_ring is not None and self._staging_events is not None:
+            slot = self._staging_ring_idx
+            self._staging_ring_idx = (slot + 1) % self._staging_ring_size
+            # Wait for any prior async H2D DMA from this ring slot to complete before overwriting
+            self._staging_events[slot].synchronize()
+            staging = self._cpu_staging_ring[slot]
+            staging[0].copy_(self._row_buffer[:, :-1])
+            staging[1].copy_(self._row_buffer[:, 1:])
+            gpu_pair = staging.to(device=self.device, non_blocking=True)
+            self._staging_events[slot].record(torch.cuda.current_stream(self.device))
             return gpu_pair[0], gpu_pair[1], state
 
         inputs = self._row_buffer[:, :-1].clone()
