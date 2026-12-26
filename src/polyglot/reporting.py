@@ -3135,8 +3135,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       min-height: 36px;
       display: flex;
       flex-wrap: wrap;
-      align-items: center;
-      gap: 10px;
+      align-items: flex-start;
+      align-content: flex-start;
+      overflow-y: auto;
+      gap: 6px 10px;
     }
     .chart-svg {
       width: 100%;
@@ -3868,6 +3870,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       if (!names.length) return;
       state.visibleRuns = new Set(names);
       state.snapshotStep = "latest";
+      lastChartHoverHtml = DEFAULT_CHART_HOVER_HTML;
       savePersistedState();
       renderAll();
     }
@@ -3885,6 +3888,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       } else {
         state.visibleRuns.add(name);
       }
+      lastChartHoverHtml = DEFAULT_CHART_HOVER_HTML;
       savePersistedState();
       renderAll();
     }
@@ -4305,8 +4309,66 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }
     }
 
+    const HOVER_BAR_MIN_PX = 36;
+    const HOVER_BAR_MAX_PX = 148;
+    const DEFAULT_CHART_HOVER_HTML =
+      '<span class="sub">Drag on either chart to box/range-zoom &middot; Wheel to zoom around cursor &middot; Shift+Drag to pan &middot; Double-click to reset.</span>';
+    let lastChartHoverHtml = DEFAULT_CHART_HOVER_HTML;
+    let lockedChartHoverPx = 0;
+
+    function buildWorstCaseChartHoverHtml() {
+      const activeRuns = visibleRuns();
+      if (!activeRuns.length) return DEFAULT_CHART_HOVER_HTML;
+      const anchor = getAnchorRunObj();
+      const items = activeRuns.map((r, idx) => {
+        const isAnchor = Boolean(anchor && r.name === anchor.name);
+        const dTag = isAnchor
+          ? ' <span class="sub">(★)</span>'
+          : ' <span class="delta-good">(+0.0000)</span>';
+        const rankStr = activeRuns.length > 1 ? `<span class="sub">#${idx + 1}</span> ` : "";
+        return `<span>${rankStr}<span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span><strong>${esc(r.name)}</strong>: 0.0000${dTag} B=00.0/00.0 M=100%</span>`;
+      });
+      return `<span style="color:var(--accent);font-weight:700;">@ Step 300,000:</span> ` + items.join(" &middot; ");
+    }
+
+    function syncHoverBarHeight() {
+      const bar = document.getElementById("chart-hover-bar");
+      const sec = document.getElementById("sec-overview");
+      if (!bar || (sec && sec.style.display === "none")) return;
+
+      const prevScroll = bar.scrollTop || 0;
+      bar.style.height = "auto";
+      bar.style.minHeight = HOVER_BAR_MIN_PX + "px";
+
+      bar.innerHTML = DEFAULT_CHART_HOVER_HTML;
+      const hHint = Number(bar.offsetHeight) || 0;
+
+      bar.innerHTML = buildWorstCaseChartHoverHtml();
+      const hWorst = Number(bar.offsetHeight) || 0;
+
+      const targetPx = Math.min(
+        HOVER_BAR_MAX_PX,
+        Math.max(HOVER_BAR_MIN_PX, hHint, hWorst)
+      );
+      lockedChartHoverPx = targetPx;
+      bar.style.height = targetPx + "px";
+      bar.style.minHeight = targetPx + "px";
+      bar.innerHTML = lastChartHoverHtml || DEFAULT_CHART_HOVER_HTML;
+      if (prevScroll) bar.scrollTop = prevScroll;
+    }
+
+    function _ratchetChartHoverBar(bar) {
+      const sh = Number(bar.scrollHeight) || 0;
+      if (sh > lockedChartHoverPx && lockedChartHoverPx < HOVER_BAR_MAX_PX) {
+        lockedChartHoverPx = Math.min(HOVER_BAR_MAX_PX, sh + 2);
+        bar.style.height = lockedChartHoverPx + "px";
+        bar.style.minHeight = lockedChartHoverPx + "px";
+      }
+    }
+
     function updateHoverInspector(step) {
       const bar = document.getElementById("chart-hover-bar");
+      if (!bar) return;
       const activeRuns = visibleRuns();
       const anchor = getAnchorRunObj();
       const anchorEv = anchor && anchor.evals ? anchor.evals[String(step)] : null;
@@ -4336,11 +4398,14 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         return `<span>${rankStr}<span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span><strong>${esc(r.name)}</strong>: ${ev.valLoss.toFixed(4)}${dTag}${bStr}${mScore}</span>`;
       });
 
-      bar.innerHTML = `<span style="color:var(--accent);font-weight:700;">@ Step ${Number(step).toLocaleString()}:</span> ` + items.join(" &middot; ");
+      lastChartHoverHtml = `<span style="color:var(--accent);font-weight:700;">@ Step ${Number(step).toLocaleString()}:</span> ` + items.join(" &middot; ");
+      bar.innerHTML = lastChartHoverHtml;
+      _ratchetChartHoverBar(bar);
     }
 
     function updateHoverInspectorAtEpochX(targetX, maxTolX) {
       const bar = document.getElementById("chart-hover-bar");
+      if (!bar) return;
       const activeRuns = visibleRuns();
       const entries = [];
       activeRuns.forEach(r => {
@@ -4365,7 +4430,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         const rankStr = entries.length > 1 ? `<span class="sub">#${idx + 1}</span> ` : "";
         return `<span>${rankStr}<span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span><strong>${esc(r.name)}</strong>: ${ev.valLoss.toFixed(4)} <span class="sub">(@${(ev.step / 1000).toFixed(0)}k)</span></span>`;
       });
-      bar.innerHTML = `<span style="color:var(--accent);font-weight:700;">@ ~${fmtEpoch(epDisp)} ep:</span> ` + items.join(" &middot; ");
+      lastChartHoverHtml = `<span style="color:var(--accent);font-weight:700;">@ ~${fmtEpoch(epDisp)} ep:</span> ` + items.join(" &middot; ");
+      bar.innerHTML = lastChartHoverHtml;
+      _ratchetChartHoverBar(bar);
     }
 
     function syncChartsCrosshair(hoverX, spanX) {
@@ -4914,6 +4981,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         `Validation SacreBLEU vs. ${axisTitle} (solid: da→en, dashed: en→da)`;
 
       updateZoomBadges();
+      syncHoverBarHeight();
 
       const yCap = (!isDelta && state.yZoom === "endgame")
         ? 1.75
@@ -5715,6 +5783,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       const wzBtn = document.getElementById("wheel-zoom-btn");
       if (wzBtn) wzBtn.classList.toggle("active", Boolean(state.wheelZoom));
       updateZoomBadges();
+      syncHoverBarHeight();
       document.querySelectorAll("#cat-filter-group button[data-cat]").forEach(b => {
         b.classList.toggle("active", b.dataset.cat === state.catFilter);
       });
@@ -5866,6 +5935,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         if (ev.key === "Escape" && isChartZoomed() && document.activeElement !== document.getElementById("search-box")) {
           resetChartZoom();
         }
+      });
+
+      let _hoverResizeTimer = null;
+      window.addEventListener("resize", () => {
+        if (_hoverResizeTimer) clearTimeout(_hoverResizeTimer);
+        _hoverResizeTimer = setTimeout(() => {
+          if (state.module === "overview" || state.module === "all") {
+            syncHoverBarHeight();
+          }
+        }, 90);
       });
 
       document.querySelectorAll("#cat-filter-group button[data-cat]").forEach(btn => {

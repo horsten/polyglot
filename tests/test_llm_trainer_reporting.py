@@ -400,10 +400,13 @@ def test_generate_llm_reports_html_and_markdown(tmp_path: Path) -> None:
     assert "loadPersistedState" in html_txt
     assert "savePersistedState" in html_txt
     assert "reset-view-btn" in html_txt
-    # Interactive SVG chart zoom, wheel-zoom, Y-caps, X-windows & high-contrast gold ★ color
+    # Interactive SVG chart zoom, wheel-zoom, Y-caps, X-windows, CLS=0 hover lock & gold ★ color
     assert "wheel-zoom-btn" in html_txt
     assert "reset-zoom-btn" in html_txt
     assert "zoom-box" in html_txt
+    assert "syncHoverBarHeight" in html_txt
+    assert "buildWorstCaseHoverHtml" in html_txt
+    assert "HOVER_BAR_MAX_PX" in html_txt
     assert 'data-ycap="endgame"' in html_txt
     assert 'data-xwin="cont20k"' in html_txt
     assert "--run-star: #facc15" in html_txt
@@ -790,7 +793,7 @@ def test_llm_reporting_smart_presets_gpt2_refs_and_js_syntax(tmp_path: Path) -> 
     assert "llm_47m_wsd_baseline_6k" in vis_names
     assert "llm_47m_ablation_c_6k" not in vis_names
 
-    # 4. Validate embedded <script> JS syntax via `node --check` when node is available
+    # 4. Validate embedded <script> JS syntax & CLS=0 hover-bar height lock via `node`
     html_text = html_out.read_text(encoding="utf-8")
     m = re.search(r"<script>([\s\S]*?)</script>", html_text)
     assert m is not None
@@ -804,6 +807,60 @@ def test_llm_reporting_smart_presets_gpt2_refs_and_js_syntax(tmp_path: Path) -> 
             check=False,
         )
         assert proc.returncode == 0, proc.stderr
+
+        # Simulate variable-line-wrap offsetHeight in Node and assert 0px height shift across x=6k..42k
+        harness_path = tmp_path / "hover_cls_check.js"
+        harness_path.write_text(
+            """
+const assert = require("assert");
+global.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+const els = {};
+function makeEl(id = "") {
+  return {
+    id, _html: "", textContent: "", value: "", max: "0", disabled: false, scrollTop: 0,
+    style: {}, dataset: {},
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = String(v); },
+    get offsetHeight() {
+      // Realistic line-wrap height proportional to rendered text length (capped only if locked)
+      const lines = Math.max(1, Math.ceil(this._html.replace(/<[^>]+>/g, "").length / 110));
+      return 16 + lines * 20;
+    },
+    get scrollHeight() { return this.offsetHeight; },
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    addEventListener() {}, setAttribute() {},
+    querySelector: () => makeEl(), querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 258 })
+  };
+}
+global.document = {
+  documentElement: makeEl("html"), body: makeEl("body"), activeElement: null,
+  getElementById(id) { if (!els[id]) els[id] = makeEl(id); return els[id]; },
+  querySelectorAll: () => []
+};
+global.window = { addEventListener() {}, removeEventListener() {}, scrollTo() {} };
+"""
+            + m.group(1)
+            + """
+const bar = document.getElementById("hover-bar");
+const initLocked = bar.style.height;
+assert(initLocked.endsWith("px") && parseInt(initLocked, 10) >= 36);
+// Sweep across dense early steps (6k: many runs) -> mid (24k) -> sparse tip (42k: 1 run)
+for (const x of [6000, 24000, 26000, 40000, 42000]) {
+  updateHoverBar(x, 1500);
+  assert.strictEqual(bar.style.height, initLocked, `Height shifted at x=${x}`);
+}
+""",
+            encoding="utf-8",
+        )
+        proc_run = subprocess.run(
+            ["node", str(harness_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_run.returncode == 0, proc_run.stderr
+
 
 
 def test_retroactive_canary_rescoring_overrides_stale_passed_flags(tmp_path: Path) -> None:

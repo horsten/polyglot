@@ -1820,8 +1820,12 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
     .hover-bar {
       background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
-      padding: 8px 13px; margin-bottom: 12px; min-height: 35px;
-      display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 12px;
+      padding: 8px 13px; margin-bottom: 12px; min-height: 36px;
+      display: flex; flex-wrap: wrap; align-items: flex-start; align-content: flex-start;
+      gap: 6px 12px; font-size: 12px;
+    }
+    #hover-bar {
+      overflow-y: auto;
     }
     .section-box {
       background: var(--surface); border: 1px solid var(--border);
@@ -2473,6 +2477,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       try { localStorage.removeItem(STORAGE_KEY); } catch (_err) {}
       const fresh = buildDefaultState();
       Object.keys(fresh).forEach(k => { state[k] = fresh[k]; });
+      lastHoverHtml = DEFAULT_HOVER_HINT_HTML;
       applyTheme();
       syncControlsFromState();
       renderAll();
@@ -2663,6 +2668,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const names = computePresetSet(preset);
       if (!names.length) return;
       state.visibleRuns = new Set(names);
+      lastHoverHtml = DEFAULT_HOVER_HINT_HTML;
       savePersistedState();
       renderAll();
     }
@@ -2680,6 +2686,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       } else {
         state.visibleRuns.add(name);
       }
+      lastHoverHtml = DEFAULT_HOVER_HINT_HTML;
       savePersistedState();
       renderAll();
     }
@@ -3000,6 +3007,56 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return null;
     }
 
+    const HOVER_BAR_MIN_PX = 36;
+    const HOVER_BAR_MAX_PX = 148;
+    const DEFAULT_HOVER_HINT_HTML =
+      '<span class="sub">Drag on any chart to 2D-box or X-range zoom &middot; Wheel to zoom around cursor &middot; Shift+Drag to pan &middot; Double-click to reset.</span>';
+    let lastHoverHtml = DEFAULT_HOVER_HINT_HTML;
+    let lockedHoverBarPx = 0;
+
+    function buildWorstCaseHoverHtml() {
+      const runs = visibleRuns();
+      if (!runs.length) return DEFAULT_HOVER_HINT_HTML;
+      const anchor = getAnchorRun();
+      const xSample = state.xAxis === "tokens"
+        ? "999.99B tok"
+        : (state.xAxis === "flops" ? "99.999 PF" : "180,000");
+      const parts = runs.map((r, idx) => {
+        const isStar = Boolean(anchor && r.name === anchor.name);
+        const maxStep = Math.max(r.latestStep || 0, r.maxSteps || 0, 100000);
+        const dStr = isStar ? "" : ' <span class="delta-good">(+0.0000)</span>';
+        const metrics = `bpb=0.0000${dStr} · NLL=0.0000 · CORE=0.0000 · Can=100%`;
+        return `<span><span class="sub">#${idx + 1}</span> <span class="run-dot" style="background:${runColor(r)};margin:0 4px;"></span><strong>${isStar ? "★ " : ""}${esc(r.name)}</strong> <span class="sub">(@${maxStep})</span>: ${metrics}</span>`;
+      });
+      return `<span style="color:var(--accent);font-weight:700;">@ ${xSample}:</span> ` + parts.join(" &middot; ");
+    }
+
+    function syncHoverBarHeight() {
+      const bar = document.getElementById("hover-bar");
+      const sec = document.getElementById("sec-overview");
+      if (!bar || (sec && sec.style.display === "none")) return;
+
+      const prevScroll = bar.scrollTop || 0;
+      bar.style.height = "auto";
+      bar.style.minHeight = HOVER_BAR_MIN_PX + "px";
+
+      bar.innerHTML = DEFAULT_HOVER_HINT_HTML;
+      const hHint = Number(bar.offsetHeight) || 0;
+
+      bar.innerHTML = buildWorstCaseHoverHtml();
+      const hWorst = Number(bar.offsetHeight) || 0;
+
+      const targetPx = Math.min(
+        HOVER_BAR_MAX_PX,
+        Math.max(HOVER_BAR_MIN_PX, hHint, hWorst)
+      );
+      lockedHoverBarPx = targetPx;
+      bar.style.height = targetPx + "px";
+      bar.style.minHeight = targetPx + "px";
+      bar.innerHTML = lastHoverHtml || DEFAULT_HOVER_HINT_HTML;
+      if (prevScroll) bar.scrollTop = prevScroll;
+    }
+
     function syncChartsCrosshair(dataX, spanX) {
       const tolX = Math.max(1e-6, spanX * 0.045);
       Object.values(chartControllers).forEach(ctrl => ctrl.showCrosshair(dataX, tolX));
@@ -3012,6 +3069,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     function updateHoverBar(dataX, tolX) {
       const bar = document.getElementById("hover-bar");
+      if (!bar) return;
       const runs = visibleRuns();
       const anchor = getAnchorRun();
       const entries = [];
@@ -3051,7 +3109,16 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (ev.canaryPct != null) bits.push(`Can=${ev.canaryPct.toFixed(0)}%`);
         return `<span><span class="sub">#${idx + 1}</span> <span class="run-dot" style="background:${runColor(r)};margin:0 4px;"></span><strong>${isStar ? "★ " : ""}${esc(r.name)}</strong> <span class="sub">(@${ev.step})</span>: ${bits.join(" · ")}</span>`;
       });
-      bar.innerHTML = `<span style="color:var(--accent);font-weight:700;">@ ${esc(fmtX(dataX))}:</span> ` + parts.join(" &middot; ");
+      lastHoverHtml = `<span style="color:var(--accent);font-weight:700;">@ ${esc(fmtX(dataX))}:</span> ` + parts.join(" &middot; ");
+      bar.innerHTML = lastHoverHtml;
+
+      // Upward-only ratchet guard: never shrink during hover so charts beneath never jump
+      const sh = Number(bar.scrollHeight) || 0;
+      if (sh > lockedHoverBarPx && lockedHoverBarPx < HOVER_BAR_MAX_PX) {
+        lockedHoverBarPx = Math.min(HOVER_BAR_MAX_PX, sh + 2);
+        bar.style.height = lockedHoverBarPx + "px";
+        bar.style.minHeight = lockedHoverBarPx + "px";
+      }
     }
 
     function drawInteractiveSvgChart(containerId, seriesList, opts = {}) {
@@ -3414,6 +3481,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const metricField = cmode === "nll" ? "valLoss" : "valBpb";
 
       updateZoomIndicators();
+      syncHoverBarHeight();
 
       const anchorSortedBpb = anchor
         ? Object.values(anchor.evals).filter(e => e.valBpb != null)
@@ -4455,6 +4523,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const sb = document.getElementById("prompt-search");
       if (sb.value !== state.search) sb.value = state.search;
       updateZoomIndicators();
+      syncHoverBarHeight();
     }
 
     function renderVisibleModules() {
@@ -4576,6 +4645,16 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (ev.key === "Escape" && isChartZoomed() && document.activeElement !== document.getElementById("prompt-search")) {
           resetChartZoom();
         }
+      });
+
+      let _hoverResizeTimer = null;
+      window.addEventListener("resize", () => {
+        if (_hoverResizeTimer) clearTimeout(_hoverResizeTimer);
+        _hoverResizeTimer = setTimeout(() => {
+          if (state.module === "overview" || state.module === "all") {
+            syncHoverBarHeight();
+          }
+        }, 90);
       });
 
       document.querySelectorAll("#cap-btns button[data-cap]").forEach(btn => {
