@@ -34,6 +34,7 @@ from polyglot.data import (
 )
 from polyglot.hardware import describe_devices, resolve_device
 from polyglot.inference import Translator, infer_target_language
+from polyglot.llm.cli import app as llm_app
 from polyglot.model import Seq2SeqTransformer
 from polyglot.optim import partition_parameters
 from polyglot.reporting import DEFAULT_ARCHIVE_DIR, discover_run_dirs, write_comparison_reports
@@ -42,10 +43,11 @@ from polyglot.training import Trainer, compute_corpus_metrics, compute_paired_si
 
 app = typer.Typer(
     name="polyglot",
-    help="Polyglot: A clean, modular ~60M Danish <-> English Transformer in PyTorch with Muon + AdamW.",
+    help="Polyglot: Modular Encoder-Decoder Translator & Decoder-Only Causal LLM in PyTorch with Muon + AdamW.",
     add_completion=False,
     no_args_is_help=True,
 )
+app.add_typer(llm_app, name="llm", help="Decoder-Only Causal LLM pretraining, CORE/BPB eval, and reporting.")
 console = Console()
 
 DEFAULT_CHECKPOINT_CANDIDATES: tuple[str, ...] = (

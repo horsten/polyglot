@@ -1,0 +1,629 @@
+"""Modular Pre-Norm Decoder-Only Causal Transformer built from Polyglot's native blocks.
+
+Composes `polyglot.model.norm.build_norm`, `polyglot.model.attention.MultiHeadAttention`
+(`is_causal=True`, GQA, `KVCache`), `polyglot.model.ffn.build_ffn` (`SwiGLU` / `ReLU²` /
+`GELU` / `ReLU`), and `polyglot.model.positional` (`RotaryEmbedding` / sinusoidal / learned),
+including recursive `Prelude + Looped Causal Core + Coda` (`Law 14c`) with untied per-loop
+norm gains and distinct per-effective-layer KV cache slots.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Literal
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from polyglot.llm.config import LLMModelConfig
+from polyglot.model.attention import KVCache, MultiHeadAttention
+from polyglot.model.ffn import StandardFFN, SwiGLUFFN, build_ffn
+from polyglot.model.norm import build_norm
+from polyglot.model.positional import RotaryEmbedding, build_input_positional_encoding
+
+__all__ = [
+    "CausalCache",
+    "CausalLMOutput",
+    "CausalLayer",
+    "CausalTransformer",
+]
+
+
+@dataclass
+class CausalCache:
+    """Per-effective-layer causal self-attention KV caches for incremental decoding."""
+
+    self_caches: list[KVCache | None]
+    seq_len: int = 0
+
+    @classmethod
+    def empty(cls, n_layers: int) -> CausalCache:
+        return cls(
+            self_caches=[None] * n_layers,
+            seq_len=0,
+        )
+
+    def reorder_beams(self, beam_idx: torch.Tensor) -> CausalCache:
+        """Reorder cached key/value states across active hypotheses during beam search."""
+        return CausalCache(
+            self_caches=[c.reorder(beam_idx) if c is not None else None for c in self.self_caches],
+            seq_len=self.seq_len,
+        )
+
+
+@dataclass
+class CausalLMOutput:
+    """Structured return object from `CausalTransformer.forward`."""
+
+    logits: torch.Tensor  # (batch, seq_len, vocab_size)
+    loss: torch.Tensor | None = None  # scalar if loss_reduction == "mean", (batch, seq_len) if "none"
+    cache: CausalCache | None = None
+
+
+class CausalLayer(nn.Module):
+    """Single Pre-Norm Decoder-Only Causal Transformer block (Causal Self-Attention + FFN)."""
+
+    def __init__(self, cfg: LLMModelConfig) -> None:
+        super().__init__()
+        compat = cfg.to_seq2seq_compat()
+        self.self_attn_norm = build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps)
+        self.self_attn = MultiHeadAttention(compat, is_causal=True, is_cross_attention=False)
+        self.ffn_norm = build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps)
+        self.ffn = build_ffn(compat)
+        self.resid_dropout = nn.Dropout(cfg.dropout)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        key_padding_mask: torch.Tensor | None = None,
+        rope: RotaryEmbedding | None = None,
+        kv_cache: KVCache | None = None,
+        use_cache: bool = False,
+        attn_norm_override: nn.Module | None = None,
+        ffn_norm_override: nn.Module | None = None,
+    ) -> tuple[torch.Tensor, KVCache | None]:
+        a_norm = self.self_attn_norm if attn_norm_override is None else attn_norm_override
+        f_norm = self.ffn_norm if ffn_norm_override is None else ffn_norm_override
+
+        attn_out, next_cache = self.self_attn(
+            a_norm(x),
+            key_padding_mask=key_padding_mask,
+            rope=rope,
+            kv_cache=kv_cache,
+            use_cache=use_cache,
+        )
+        x = x + self.resid_dropout(attn_out)
+        x = x + self.resid_dropout(self.ffn(f_norm(x)))
+        return x, next_cache
+
+
+class CausalTransformer(nn.Module):
+    """Modular Pre-Norm Decoder-Only Causal Transformer in clean PyTorch."""
+
+    def __init__(self, cfg: LLMModelConfig, *, _skip_init: bool = False) -> None:
+        super().__init__()
+        self.cfg = cfg
+        compat = cfg.to_seq2seq_compat()
+        self.embed_scale = math.sqrt(cfg.d_model) if cfg.scale_embeddings else 1.0
+
+        # No padding_idx: all 0..vocab_size-1 BPE token IDs in tiktoken are valid tokens.
+        self.token_embedding = nn.Embedding(cfg.vocab_size, cfg.d_model)
+
+        self.rope = (
+            RotaryEmbedding(cfg.head_dim, max(cfg.max_seq_len * 2, 4096), cfg.rope_theta)
+            if cfg.pos_encoding == "rope"
+            else None
+        )
+        self.input_pos = build_input_positional_encoding(compat)
+        self.embed_dropout = nn.Dropout(cfg.dropout)
+
+        self.layers = nn.ModuleList([CausalLayer(cfg) for _ in range(cfg.n_layers)])
+
+        # Untied per-loop [attn_norm, ffn_norm] pairs for passes 1 .. n_loops - 1 (`Law 14c`)
+        self.loop_norms: nn.ModuleList | None = None
+        if cfg.n_loops > 1 and cfg.n_layers > 0:
+            inner_count = cfg.n_layers - 2 if cfg.n_layers >= 3 else cfg.n_layers
+            self.loop_norms = nn.ModuleList(
+                [
+                    nn.ModuleList(
+                        [
+                            nn.ModuleList(
+                                [
+                                    build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps),
+                                    build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps),
+                                ]
+                            )
+                            for _ in range(inner_count)
+                        ]
+                    )
+                    for _ in range(cfg.n_loops - 1)
+                ]
+            )
+
+        self.final_norm = build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps)
+        self.lm_head = nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)
+        if cfg.tie_embeddings:
+            self.lm_head.weight = self.token_embedding.weight
+
+        if not _skip_init:
+            self._init_weights()
+
+    def _init_weights(self) -> None:
+        """Initialize weights with `1/sqrt(d_model)` std and residual depth scaling."""
+        base_std = self.cfg.d_model ** -0.5
+        total_sublayers = 2 * self.cfg.effective_layers
+        resid_std = base_std / math.sqrt(max(1, 2 * total_sublayers))
+
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.normal_(module.weight, mean=0.0, std=base_std)
+                if module.bias is not None:
+                    nn.init.zeros_(module.bias)
+            elif isinstance(module, nn.Embedding):
+                nn.init.normal_(module.weight, mean=0.0, std=base_std)
+
+        # Apply residual depth scaling to sublayer output projections
+        for module in self.modules():
+            if isinstance(module, MultiHeadAttention):
+                nn.init.normal_(module.o_proj.weight, mean=0.0, std=resid_std)
+            elif isinstance(module, SwiGLUFFN):
+                nn.init.normal_(module.w_down.weight, mean=0.0, std=resid_std)
+            elif isinstance(module, StandardFFN):
+                nn.init.normal_(module.w_out.weight, mean=0.0, std=resid_std)
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        *,
+        labels: torch.Tensor | None = None,
+        ignore_index: int = -1,
+        key_padding_mask: torch.Tensor | None = None,
+        cache: CausalCache | None = None,
+        use_cache: bool = False,
+        loss_reduction: Literal["mean", "none"] = "mean",
+    ) -> CausalLMOutput:
+        """Run causal language model forward pass (with optional KV caching and FP32 CE loss)."""
+        offset = cache.seq_len if cache is not None else 0
+        x = self.token_embedding(input_ids) * self.embed_scale
+        if self.input_pos is not None:
+            x = self.input_pos(x, offset=offset)
+        x = self.embed_dropout(x)
+
+        n_eff = self.cfg.effective_layers
+        next_cache = CausalCache.empty(n_eff) if use_cache else None
+
+        if self.cfg.n_loops <= 1 or len(self.layers) == 0:
+            for idx, layer in enumerate(self.layers):
+                self_kv = cache.self_caches[idx] if cache is not None else None
+                x, new_self_kv = layer(
+                    x,
+                    key_padding_mask=key_padding_mask,
+                    rope=self.rope,
+                    kv_cache=self_kv,
+                    use_cache=use_cache,
+                )
+                if next_cache is not None:
+                    next_cache.self_caches[idx] = new_self_kv
+        elif len(self.layers) >= 3:
+            # 1 + (inner * K) + 1 recursive causal stack (`L_0 -> [L_1..L_{n-2}] * K -> L_{n-1}`)
+            # Integer indexing avoids ModuleList slicing in forward() for torch.compile safety.
+            eff_idx = 0
+            self_kv = cache.self_caches[eff_idx] if cache is not None else None
+            x, new_self_kv = self.layers[0](
+                x,
+                key_padding_mask=key_padding_mask,
+                rope=self.rope,
+                kv_cache=self_kv,
+                use_cache=use_cache,
+            )
+            if next_cache is not None:
+                next_cache.self_caches[eff_idx] = new_self_kv
+            eff_idx += 1
+
+            n_inner = len(self.layers) - 2
+            for pass_idx in range(self.cfg.n_loops):
+                for inner_idx in range(n_inner):
+                    layer = self.layers[inner_idx + 1]
+                    self_kv = cache.self_caches[eff_idx] if cache is not None else None
+                    if pass_idx == 0 or self.loop_norms is None:
+                        x, new_self_kv = layer(
+                            x,
+                            key_padding_mask=key_padding_mask,
+                            rope=self.rope,
+                            kv_cache=self_kv,
+                            use_cache=use_cache,
+                        )
+                    else:
+                        pair = self.loop_norms[pass_idx - 1][inner_idx]  # type: ignore[index]
+                        x, new_self_kv = layer(
+                            x,
+                            key_padding_mask=key_padding_mask,
+                            rope=self.rope,
+                            kv_cache=self_kv,
+                            use_cache=use_cache,
+                            attn_norm_override=pair[0],  # type: ignore[index]
+                            ffn_norm_override=pair[1],  # type: ignore[index]
+                        )
+                    if next_cache is not None:
+                        next_cache.self_caches[eff_idx] = new_self_kv
+                    eff_idx += 1
+
+            self_kv = cache.self_caches[eff_idx] if cache is not None else None
+            x, new_self_kv = self.layers[-1](
+                x,
+                key_padding_mask=key_padding_mask,
+                rope=self.rope,
+                kv_cache=self_kv,
+                use_cache=use_cache,
+            )
+            if next_cache is not None:
+                next_cache.self_caches[eff_idx] = new_self_kv
+        else:
+            eff_idx = 0
+            for pass_idx in range(self.cfg.n_loops):
+                for inner_idx, layer in enumerate(self.layers):
+                    self_kv = cache.self_caches[eff_idx] if cache is not None else None
+                    if pass_idx == 0 or self.loop_norms is None:
+                        x, new_self_kv = layer(
+                            x,
+                            key_padding_mask=key_padding_mask,
+                            rope=self.rope,
+                            kv_cache=self_kv,
+                            use_cache=use_cache,
+                        )
+                    else:
+                        pair = self.loop_norms[pass_idx - 1][inner_idx]  # type: ignore[index]
+                        x, new_self_kv = layer(
+                            x,
+                            key_padding_mask=key_padding_mask,
+                            rope=self.rope,
+                            kv_cache=self_kv,
+                            use_cache=use_cache,
+                            attn_norm_override=pair[0],  # type: ignore[index]
+                            ffn_norm_override=pair[1],  # type: ignore[index]
+                        )
+                    if next_cache is not None:
+                        next_cache.self_caches[eff_idx] = new_self_kv
+                    eff_idx += 1
+
+        if next_cache is not None:
+            next_cache.seq_len = offset + input_ids.size(1)
+
+        hidden = self.final_norm(x)
+        logits = self.lm_head(hidden)
+
+        loss: torch.Tensor | None = None
+        if labels is not None:
+            if loss_reduction not in ("mean", "none"):
+                raise ValueError(
+                    f"Unsupported loss_reduction {loss_reduction!r}; expected 'mean' or 'none'."
+                )
+            flat_loss = F.cross_entropy(
+                logits.float().reshape(-1, logits.size(-1)),
+                labels.reshape(-1),
+                ignore_index=ignore_index,
+                reduction=loss_reduction,
+            )
+            loss = flat_loss.view_as(labels) if loss_reduction == "none" else flat_loss
+
+        return CausalLMOutput(logits=logits, loss=loss, cache=next_cache)
+
+    @staticmethod
+    def _sample_single_token(
+        logits_1d: torch.Tensor,
+        *,
+        temperature: float,
+        top_k: int | None,
+        generator: torch.Generator | None,
+    ) -> int:
+        if temperature <= 0.0 or top_k == 1:
+            return int(logits_1d.argmax(dim=-1).item())
+        scaled = logits_1d.float() / temperature
+        if top_k is not None and top_k > 0:
+            k = min(int(top_k), scaled.size(-1))
+            top_vals, _ = torch.topk(scaled, k, dim=-1)
+            scaled = scaled.masked_fill(scaled < top_vals[..., -1], float("-inf"))
+        probs = F.softmax(scaled, dim=-1)
+        return int(torch.multinomial(probs, num_samples=1, generator=generator).item())
+
+    @torch.no_grad()
+    def generate(
+        self,
+        prompt_ids: list[int] | torch.Tensor,
+        *,
+        max_new_tokens: int = 32,
+        temperature: float = 0.0,
+        top_k: int | None = None,
+        eos_id: int | None = None,
+        seed: int | None = 42,
+    ) -> list[int]:
+        """Autoregressively decode `max_new_tokens` from `prompt_ids` via KV cache."""
+        if temperature < 0.0:
+            raise ValueError(f"temperature must be >= 0.0, got {temperature}.")
+
+        if isinstance(prompt_ids, torch.Tensor):
+            if prompt_ids.ndim == 2:
+                if prompt_ids.size(0) != 1:
+                    raise ValueError(
+                        f"generate() expects batch size 1, got shape {tuple(prompt_ids.shape)}; "
+                        "use generate_batch() for multiple prompts."
+                    )
+                ids = [int(x) for x in prompt_ids[0].tolist()]
+            elif prompt_ids.ndim == 1:
+                ids = [int(x) for x in prompt_ids.tolist()]
+            else:
+                raise ValueError(
+                    f"prompt_ids tensor must be 1D or 2D (1, T), got {prompt_ids.ndim}D."
+                )
+        else:
+            ids = [int(x) for x in prompt_ids]
+
+        if not ids:
+            raise ValueError("prompt_ids must be non-empty.")
+        if max_new_tokens <= 0:
+            return list(ids)
+
+        was_training = self.training
+        if was_training:
+            self.eval()
+
+        try:
+            device = self.token_embedding.weight.device
+            rng: torch.Generator | None = None
+            if temperature > 0.0 and seed is not None:
+                rng = torch.Generator(device=device)
+                rng.manual_seed(int(seed))
+
+            inp = torch.tensor([ids], dtype=torch.long, device=device)
+            out = self.forward(inp, use_cache=True)
+            cache = out.cache
+            last_logits = out.logits[0, -1, :]
+
+            result = list(ids)
+            for step in range(max_new_tokens):
+                tok_id = self._sample_single_token(
+                    last_logits,
+                    temperature=temperature,
+                    top_k=top_k,
+                    generator=rng,
+                )
+                if eos_id is not None and tok_id == eos_id:
+                    break
+                result.append(tok_id)
+                if step + 1 >= max_new_tokens:
+                    break
+                step_inp = torch.tensor([[tok_id]], dtype=torch.long, device=device)
+                out = self.forward(step_inp, cache=cache, use_cache=True)
+                cache = out.cache
+                last_logits = out.logits[0, -1, :]
+
+            return result
+        finally:
+            if was_training:
+                self.train()
+
+    @torch.no_grad()
+    def generate_batch(
+        self,
+        prompts: list[list[int]],
+        *,
+        max_new_tokens: int = 32,
+        temperature: float = 0.0,
+        top_k: int | None = None,
+        eos_id: int | None = None,
+        seed: int | None = 42,
+    ) -> list[list[int]]:
+        """Decode a batch of variable-length prompts via KV-cached generation.
+
+        For small ragged prompt lists (`<= 32` prompts of unequal lengths, e.g. inline canary
+        suites), loops `generate()` directly for 0-ulp bit-exactness with single-prompt calls.
+        For homogeneous batches (e.g. `[prompt] * k` pass@k sampling) or larger ragged batches,
+        runs prefix-aligned batched KV-cache generation (`(B, L_min)` prefill + `(B, 1)` steps),
+        preserving exact causal token positions across RoPE, sinusoidal, and learned encodings.
+        """
+        if temperature < 0.0:
+            raise ValueError(f"temperature must be >= 0.0, got {temperature}.")
+        if not prompts:
+            return []
+
+        cleaned_prompts = [[int(x) for x in p] for p in prompts]
+        if any(len(p) == 0 for p in cleaned_prompts):
+            raise ValueError("Every prompt in `prompts` must be non-empty.")
+        if max_new_tokens <= 0:
+            return [list(p) for p in cleaned_prompts]
+
+        lengths = [len(p) for p in cleaned_prompts]
+        min_prompt_len = min(lengths)
+        max_prompt_len = max(lengths)
+        is_ragged = min_prompt_len != max_prompt_len
+
+        if len(cleaned_prompts) == 1 or (is_ragged and len(cleaned_prompts) <= 32):
+            return [
+                self.generate(
+                    p,
+                    max_new_tokens=max_new_tokens,
+                    temperature=temperature,
+                    top_k=top_k,
+                    eos_id=eos_id,
+                    seed=(None if seed is None else int(seed) + idx),
+                )
+                for idx, p in enumerate(cleaned_prompts)
+            ]
+
+        was_training = self.training
+        if was_training:
+            self.eval()
+
+        try:
+            bsz = len(cleaned_prompts)
+            device = self.token_embedding.weight.device
+            rngs: list[torch.Generator | None]
+            if temperature > 0.0 and seed is not None:
+                rngs = []
+                for idx in range(bsz):
+                    g = torch.Generator(device=device)
+                    g.manual_seed(int(seed) + idx)
+                    rngs.append(g)
+            else:
+                rngs = [None] * bsz
+
+            results: list[list[int]] = [list(p) for p in cleaned_prompts]
+            finished = [False] * bsz
+            max_total_len = max(l + max_new_tokens for l in lengths)
+
+            prefill = torch.tensor(
+                [p[:min_prompt_len] for p in cleaned_prompts],
+                dtype=torch.long,
+                device=device,
+            )
+            out = self.forward(prefill, use_cache=True)
+            cache = out.cache
+            last_logits = out.logits[:, -1, :]
+
+            for pos in range(min_prompt_len, max_total_len):
+                next_col = [0] * bsz
+                for b in range(bsz):
+                    if pos < lengths[b]:
+                        next_col[b] = cleaned_prompts[b][pos]
+                    elif not finished[b]:
+                        if pos - lengths[b] >= max_new_tokens:
+                            finished[b] = True
+                        else:
+                            tok_id = self._sample_single_token(
+                                last_logits[b],
+                                temperature=temperature,
+                                top_k=top_k,
+                                generator=rngs[b],
+                            )
+                            if eos_id is not None and tok_id == eos_id:
+                                finished[b] = True
+                            else:
+                                results[b].append(tok_id)
+                                next_col[b] = tok_id
+                                if len(results[b]) - lengths[b] >= max_new_tokens:
+                                    finished[b] = True
+
+                if all(finished) or (pos + 1 >= max_total_len):
+                    break
+
+                step_inp = torch.tensor(next_col, dtype=torch.long, device=device).unsqueeze(1)
+                out = self.forward(step_inp, cache=cache, use_cache=True)
+                cache = out.cache
+                last_logits = out.logits[:, -1, :]
+
+            return results
+        finally:
+            if was_training:
+                self.train()
+
+    def count_parameters(self, trainable_only: bool = True) -> int:
+        """Return unique parameter count (respecting tied weights via `parameters()`)."""
+        return sum(
+            p.numel() for p in self.parameters() if (not trainable_only or p.requires_grad)
+        )
+
+    def parameter_breakdown(self) -> dict[str, int]:
+        """Group unique parameter counts by component, plus `circuit_2d` (2D Muon matrices)."""
+        embeddings_and_head = 0
+        attention = 0
+        ffn = 0
+        norms = 0
+        circuit_2d = 0
+
+        for name, param in self.named_parameters():
+            n = param.numel()
+            if "embedding" in name or "lm_head" in name:
+                embeddings_and_head += n
+            elif "norm" in name:
+                norms += n
+            elif "self_attn" in name:
+                attention += n
+                if param.ndim == 2:
+                    circuit_2d += n
+            elif "ffn" in name:
+                ffn += n
+                if param.ndim == 2:
+                    circuit_2d += n
+            else:
+                embeddings_and_head += n
+
+        total = embeddings_and_head + attention + ffn + norms
+        return {
+            "embeddings_and_head": embeddings_and_head,
+            "attention": attention,
+            "ffn": ffn,
+            "norms": norms,
+            "circuit_2d": circuit_2d,
+            "total": total,
+        }
+
+    def estimate_flops_per_token(self, seq_len: int | None = None) -> float:
+        """Estimate forward + backward FLOPs/token (`6 * effective_matmul_params + 12 * L_eff * H * D_h * T`)."""
+        t_len = int(self.cfg.max_seq_len if seq_len is None else seq_len)
+        eff_layers = self.cfg.effective_layers
+
+        if len(self.layers) == 0:
+            layer_matmul_params = 0
+        elif self.cfg.n_loops <= 1:
+            layer_matmul_params = sum(
+                m.weight.numel()
+                for layer in self.layers
+                for m in layer.modules()
+                if isinstance(m, nn.Linear)
+            )
+        elif len(self.layers) >= 3:
+            prelude = sum(
+                m.weight.numel() for m in self.layers[0].modules() if isinstance(m, nn.Linear)
+            )
+            coda = sum(
+                m.weight.numel() for m in self.layers[-1].modules() if isinstance(m, nn.Linear)
+            )
+            inner = sum(
+                m.weight.numel()
+                for idx in range(1, len(self.layers) - 1)
+                for m in self.layers[idx].modules()
+                if isinstance(m, nn.Linear)
+            )
+            layer_matmul_params = prelude + self.cfg.n_loops * inner + coda
+        else:
+            inner = sum(
+                m.weight.numel()
+                for layer in self.layers
+                for m in layer.modules()
+                if isinstance(m, nn.Linear)
+            )
+            layer_matmul_params = self.cfg.n_loops * inner
+
+        effective_matmul_params = layer_matmul_params + self.lm_head.weight.numel()
+        attn_flops = 12 * eff_layers * self.cfg.n_heads * self.cfg.head_dim * t_len
+        return float(6 * effective_matmul_params + attn_flops)
+
+    @torch.no_grad()
+    def loop_gain_profile(self) -> list[float]:
+        """Return `[Pass1_mean_gain, Pass2_mean_gain, ...]` across inner layers' 1D norm weights."""
+        inner_indices = (
+            range(1, len(self.layers) - 1) if len(self.layers) >= 3 else range(len(self.layers))
+        )
+        pass1_means: list[float] = []
+        for idx in inner_indices:
+            layer = self.layers[idx]
+            for norm_mod in (layer.self_attn_norm, layer.ffn_norm):
+                w = getattr(norm_mod, "weight", None)
+                if isinstance(w, torch.Tensor):
+                    pass1_means.append(float(w.detach().float().mean().item()))
+        gains = [sum(pass1_means) / max(1, len(pass1_means))]
+
+        if self.cfg.n_loops > 1 and self.loop_norms is not None:
+            for pass_idx in range(self.cfg.n_loops - 1):
+                pass_k_means: list[float] = []
+                for pair in self.loop_norms[pass_idx]:  # type: ignore[attr-defined]
+                    for norm_mod in pair:
+                        w = getattr(norm_mod, "weight", None)
+                        if isinstance(w, torch.Tensor):
+                            pass_k_means.append(float(w.detach().float().mean().item()))
+                gains.append(sum(pass_k_means) / max(1, len(pass_k_means)))
+
+        return gains
