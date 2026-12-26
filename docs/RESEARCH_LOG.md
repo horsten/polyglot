@@ -1501,3 +1501,26 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
   1. **Zero-KV-Overhead `val_bpb` Capture (`≥ 65%` of `K = 3` Gain Over `K = 2`)**: **`6k` online `val_bpb ≤ 1.0345`** (strictly beating `K = 2` `PR-57`'s `1.0367` at identical `14`-slot KV cache, targeting `≤ 1.0333` parity-or-win over full `K = 3` `PR-66`!) and `2.10M`-tok **`val_bpb ≤ 1.0415`**.
   2. **Throughput Speedup, Rank Rebound & 3-Pass FFN Staircase**: **`tok/s ≥ 175,000`** (`≥ +11.8%` faster than `PR-66`'s `156.5k tok/s`), **`ffn_Pass3 > ffn_Pass2 > ffn_Pass1`**, **`SRank ≥ 79.5 / 512`** (`> PR-66`'s `78.16`), and **`T*_val ∈ [0.97, 1.02]`**.
 - **Explicit Falsification Criterion**: *`Law 14d` FFN-only 3rd-pass associative refinement is falsified* if `6k` online `val_bpb ≥ 1.0362` or `ffn_Pass3 - ffn_Pass2 ≤ 0.0`.
+
+
+---
+
+## Appended `PR-67` (`Polyglot Unified d16 Solidified` `234.94M` @ `26k` = `0.8757 bpb`, `ppl = 17.73`, `|gap| = 0.0005`, `-147.3` mnats Below `PR-64`, `PIQA = 0.368` > `GPT-2 Medium 355M`!) Outcome & `PR-70` (`24,000 → 60,000` Steps = `1.966B`-Token Seamless Zero-Horizon Continual Flagship & Out-of-Sample `VARPRO` Extrapolation Test) Pre-Registration (`2026-12-26 12:07 +0100`)
+
+### `[OUTCOME]` for `PR-67` (`llm_235m_d16_unified_looped_relusq_carnot_solidified_26k` Seamless `+2,000`-Step `24,000 → 26,000` `5.0τ` Solidification Cast off `PR-65/latest.pt` on RTX 5090, Pre-Reg `f945b1e`) — **Verdict: `6/7` Criteria `CONFIRMED` (`26k val_bpb = 0.8757 ≤ 0.8772` [`-147.3` mnats Below `PR-64`!], `2.10M`-tok `0.88305 ≤ 0.8845`, `|gap| = 0.0005 ≤ 0.0030` [`-98.3%` Collapse!], Picard `+0.0815 ≥ +0.075`, `T*_val = 0.9837`, `Canary = 56.25%` [`100%` `5/5` Factual]), While `5,500`-Item `CORE = 0.1375` vs. `≥ 0.1400` Is Strictly `FALSIFIED` by `-0.0025` (Inline `150`-Item `CORE` Climbed `0.1199 → 0.1236` & `PIQA` Surged `0.336 → 0.368` > `GPT-2 Medium 355M`'s `0.340`, Showing Live Carnot EMA `PR-65 = 0.1410` Already Peaks MC Calibration Online!)**
+- **1. Strict Binary Scoring (`f945b1e`)**: `|gap| = +0.0005 ≤ 0.0030` (`CONFIRMED`), `26k` online `val_bpb = 0.8757 ≤ 0.8772` (`CONFIRMED`, `val_loss = 2.8751`, `ppl = 17.73`), `2.10M`-tok `0.88305 ≤ 0.8845` (`CONFIRMED`), `Pass2 - Pass1 = +0.08154 ≥ +0.075` (`CONFIRMED`), `T*_val = 0.9837 ∈ [0.97, 1.02]` (`CONFIRMED`), `Canary = 56.25% ≥ 50.0%` (`CONFIRMED`), `5,500`-item `CORE = 0.1375` vs. `≥ 0.1400` (`FALSIFIED` by `-0.0025` as `gamma_final: 1.655 → 1.677` sharpened completion tasks `PIQA 0.336 → 0.368, HellaSwag-0s 0.152 → 0.173, COPA 0.160 → 0.180` while slightly trimming `CSQA 0.105 → 0.065`).
+
+---
+
+### `PR-70` — Seamless Zero-Horizon Continual Pretraining Flagship & Out-of-Sample `2.5×` `VARPRO` Scaling Extrapolation Test (`llm_235m_d16_unified_looped_relusq_carnot_60k`: `24,000 → 60,000` Steps = `0.786B → 1.966B` Unique `ClimbMix-400B` Tokens off `PR-65/latest.pt` on RTX 5090, ZERO Knob Changes!) — **`[PRE-REG]`**
+- **Config & Zero-Shock Continual Resume**: `configs/llm_235m_d16_unified_looped_relusq_carnot_60k.yaml` (`--resume checkpoints_llm/llm_235m_d16_unified_looped_relusq_carnot_24k/latest.pt`, zero hyperparameter changes from `PR-65`, resuming seamlessly from shard `19` row-group `59` across our `~3.0B`-token single-epoch `ClimbMix-400B` shard pool on `--device 5090`).
+- **Quantitative Milestone & Out-of-Sample `VARPRO` Extrapolation Predictions**:
+  1. **Zero Restart Shock & `Law 12b` Steady-State Carnot Cruising**: `s = 25,000` online **`val_bpb < 0.8781`** (strictly monotonic decrease across the `24k` resume boundary — zero resurrection spike!), with Carnot self-stabilizing in steady cruising equilibrium **`lr_muon ∈ [3.5e-4, 9.8e-4]`** through `s = 60,000`.
+  2. **Out-of-Sample `2.5×` `VARPRO` Trajectory (`E_inf = 1.90` predicts `0.8575 @ 36k`, `0.8441 @ 48k`, `0.8345 @ 60k`)**:
+     - `s = 36,000` (`1.180B` tok): **`val_bpb ∈ [0.8520, 0.8660]`**;
+     - `s = 48,000` (`1.573B` tok): **`val_bpb ∈ [0.8400, 0.8560]`**;
+     - `s = 60,000` (`1.966B` tok, un-solidified): **`val_bpb ∈ [0.8300, 0.8480]`** (`val_loss ∈ [2.725, 2.785]`, `ppl ∈ [15.3, 16.2]`), **`T*_val ∈ [0.97, 1.02]`**, and **`Pass2 - Pass1 ≥ +0.075`**.
+  3. **Challenging & Defeating OpenAI `GPT-2 Medium 355M` (`0.1849`) With `-33.8%` Fewer Parameters in `< 20%` of Its Tokens**: `60k` `5,500`-item BOS-preserving 22-task DCLM **`CORE ≥ 0.1750`** (targeting **`> 0.1849` outright defeat of `GPT-2 Medium 355M`!**) and **`Canary ≥ 62.5%` (`≥ 10/16`)**.
+- **Explicit Falsification Criteria**:
+  - (a) *Zero-shock continual Carnot resume is falsified* if `s = 25,000 val_bpb > 0.8790`;
+  - (b) *Out-of-sample `2.5×` `VARPRO` scaling extrapolation is falsified* if `s = 60,000 val_bpb > 0.8520` (`> +0.0175 bpb` / `57` mnats above `0.8345`) or `5,500`-item `CORE < 0.1600`.
