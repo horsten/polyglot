@@ -1841,3 +1841,20 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
 - **Explicit Falsification Criteria**:
   - (a) *Cumulative Wake-Consolidate / Intermediate-Cooling advantage over standard Continuous Belay (`PR-84a`) is falsified* if **none** of `{PR-84b, PR-84c, PR-84d}` beats `PR-84a` by `≥ -0.5` mnats on matched `191k` solidified `2.10M`-tok `val_loss` AND `≥ +15` CORE points (`+0.0015`) on terminal/solidified `5,500`-item `CORE` (or if Stable Rank collapses `> 2%` below `PR-84a`);
   - (b) *Fractional / norm-preserving superiority (`PR-84c` vs. `PR-84d`) is falsified* if `PR-84d` ($\alpha = 1.00$) beats `PR-84c` ($\alpha_M = 0.50, \alpha_\gamma = 0.00$) on **both** solidified `191k` `val_bpb` (by `≥ -0.4` mnats) and `CORE` (by `≥ +0.0020`).
+
+
+---
+
+## Appended `PR-82` (`234.97M` `Polyglot Unified d16 K = 3` `44L_eff` @ `24,000` Steps: `5 / 7` Criteria `CONFIRMED`, `2 / 7` `FALSIFIED` — `24k val_bpb = 0.87296` [`-16.8` Millinats Below `K = 2` `PR-65` & `-8.9` Millinats Below Solidified `26k` `PR-67`!], `2.10M`-Tok `0.88049`, `T*_val = 0.9877`, Exact `Law 14d` Splitting `ffn_by_pass = [0.8720, 0.9520, 1.0233]`, & `CORE = 0.1396 < 0.1410` Due to `44L_eff` `BoolQ = -0.347` Attractor Resonance — Decisively Resolving `Law 14f` in Favor of `H2: L_eff* ≈ 30–32` Layers [`K* = 2` = `30L_eff` Optimal at `d16`]!) Outcome (`2026-12-27 23:18 +0100`)
+
+### `[OUTCOME]` for `PR-82` (`llm_235m_d16_unified_looped_k3_relusq_carnot_24k` `16L × 3 → 44L_eff` Scale-Invariance Test on RTX 4090, Pre-Reg `f0292a4`) — **Strict Binary Verdict: `5 / 7 CONFIRMED, 2 / 7 FALSIFIED` (Falsifying `H1: K* = 3` Pass-Count Invariance at `d16` and Confirming `H2: L_eff* ≈ 30–32` Effective-Depth Resonance Ceiling — Validating `K* = 2` [`30L_eff`] as Both `CORE`- and Compute-Optimal for `235M d16 Gold`)!**
+- **1. Strict Binary Scoring (`f0292a4`)**:
+  - `PR-64(24k = 0.9205)` crossover `s ≤ 11,400`: Observed **`s = 11,592` (`2.070×` data multiplier**, `786` steps earlier than `K = 2` `PR-65`'s `s = 12,378` = `1.94×`, missing `11,400` by `+192` steps) — **`FALSIFIED`**.
+  - `24k` online `val_bpb ∈ [0.8715, 0.8762]`: Observed **`0.87296 ∈ [0.8715, 0.8762]`** (`val_nll = 2.86615`, **`-16.75` millinats below `K = 2` `PR-65`'s `0.87807`** and beating `PR-65` `2,000` steps early at `s = 22,000 = 0.87719`) — **`CONFIRMED`**.
+  - `2.10M`-tok `val_bpb ≤ 0.8835`: Observed **`0.88049 ≤ 0.8835`** (`2.88889` nats, `ppl = 17.97`, `-16.3` mnats below `PR-65`'s `0.88548`; `S_Muon = 93.91`, `SRank = 134.70 / 1024 = 13.15%`) — **`CONFIRMED`**.
+  - Monotonic `ffn_by_pass[0] < ffn_by_pass[1] < ffn_by_pass[2]`: Observed **`[0.87203, 0.95196, 1.02334]`** (with `attn_by_pass = [0.93289, 0.97580, 0.96929]` peaking on Pass 2 per `Law 14d`) — **`CONFIRMED`**.
+  - `ffn_by_pass[2] - ffn_by_pass[0] ≥ +0.100`: Observed **`+0.15131 ≥ +0.100`** — **`CONFIRMED`**.
+  - `T*_val ∈ [0.97, 1.02]`: Observed **`0.9877 ∈ [0.97, 1.02]`** — **`CONFIRMED`**.
+  - `5,500`-item `CORE ≥ 0.1440` (Falsification gate `< 0.1410` supporting `H2`): Observed **`0.1396 < 0.1410`** — **`FALSIFIED`**.
+- **2. Physical Resolution of `H1` vs. `H2` (`Law 14f` Refined)**:
+  - Exactly mirroring `d12 K = 4` (`42L_eff`, `PR-80`: `boolq = -0.379`), pushing `d16` to `K = 3` (`44L_eff`) improved perplexity by `-16.8` mnats and lifted multi-hop QA (`CommonsenseQA: 0.105 → 0.270`, `CS Algorithms = 0.416`, `Winograd = 0.192`, `ARC-Challenge = +0.099 > GPT-2 XL 1.5B`) yet triggered 0-shot `BoolQ` attractor collapse (`boolq = -0.347`, dragging 22-task `CORE` to `0.1396` vs. `0.1627` across the other 21 tasks). Furthermore, because `K = 3` runs at `0.69×` step throughput of `K = 2`, at equal GPU wall-clock time `K = 2` (`30L_eff`) reaches `s = 34,800` (`PR-70: ~0.8640 bpb, CORE > 0.150`), winning on **both** perplexity and `CORE`. Thus **`Law 14f`'s optimal Picard recursion ceiling is governed by effective depth $L_{\text{eff}}^* \approx 30\text{–}32$** (`K* = 3` at `d8 [20L_eff]` and `d12 [32L_eff]`; **`K* = 2` at `d16 [30L_eff]`**).
