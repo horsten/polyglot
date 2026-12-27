@@ -88,12 +88,29 @@ def lookup_device_bf16_peak_flops(device: torch.device) -> float | None:
 
 
 @torch.no_grad()
+def _compute_group_frob_norm_tensor(
+    params: list[nn.Parameter],
+    *,
+    device: torch.device | None = None,
+) -> torch.Tensor:
+    """Compute joint Frobenius norm `sqrt(sum_i ||P_i||_F^2)` as a 0-D FP32 tensor without CPU sync."""
+    if not params:
+        dev = device if device is not None else torch.device("cpu")
+        return torch.zeros((), device=dev, dtype=torch.float32)
+    norms = torch._foreach_norm(params)
+    if norms[0].dtype == torch.float32 and all(n.dtype == torch.float32 for n in norms):
+        stacked = torch.stack(norms)
+    else:
+        stacked = torch.stack([n.float() for n in norms])
+    return torch.linalg.vector_norm(stacked)
+
+
+@torch.no_grad()
 def _compute_group_frob_norm(params: list[nn.Parameter]) -> float:
     """Compute joint Frobenius norm `sqrt(sum_i ||P_i||_F^2)` in FP32 across `params`."""
     if not params:
         return 0.0
-    norms = torch._foreach_norm(params)
-    return float(torch.linalg.vector_norm(torch.stack([n.float() for n in norms])).item())
+    return float(_compute_group_frob_norm_tensor(params).item())
 
 
 def resolve_llm_tokenizer(
@@ -439,7 +456,20 @@ class LLMTrainer:
         self._homeo_adamw_wd_eff: float = 0.0
         self._last_muon_frob: float = self.init_muon_frob
         self._last_adamw_frob: float = self.init_adamw_frob
-        self._refresh_homeostatic_norms()
+        self._last_muon_frob_t: torch.Tensor = torch.tensor(
+            self.init_muon_frob, device=self.device, dtype=torch.float32
+        )
+        self._last_adamw_frob_t: torch.Tensor = torch.tensor(
+            self.init_adamw_frob, device=self.device, dtype=torch.float32
+        )
+        self._homeo_muon_wd_t: torch.Tensor = torch.zeros(
+            (), device=self.device, dtype=torch.float64
+        )
+        self._homeo_adamw_wd_t: torch.Tensor = torch.zeros(
+            (), device=self.device, dtype=torch.float64
+        )
+        self._homeo_scalars_dirty: bool = False
+        self._refresh_homeostatic_norms(sync=True)
         if resume_trainer_state is not None:
             if resume_trainer_state.get("homeo_muon_wd_eff") is not None:
                 self._homeo_muon_wd_eff = float(resume_trainer_state["homeo_muon_wd_eff"])
@@ -449,12 +479,21 @@ class LLMTrainer:
                 self._last_muon_frob = float(resume_trainer_state["last_muon_frob"])
             if resume_trainer_state.get("last_adamw_frob") is not None:
                 self._last_adamw_frob = float(resume_trainer_state["last_adamw_frob"])
+            self._set_homeostatic_tensors_from_scalars()
 
         # 8. Neocortex FP32 EMA Moving-Belay Shadow Buffers
         self._ema_live_params: list[torch.Tensor] = []
         self._ema_shadow_fp32: list[torch.Tensor] = []
         self._ema_muon_idx: list[int] = []
         self._ema_adamw_idx: list[int] = []
+        self._ema_muon_live: list[torch.Tensor] = []
+        self._ema_muon_shadow: list[torch.Tensor] = []
+        self._ema_adamw_live: list[torch.Tensor] = []
+        self._ema_adamw_shadow: list[torch.Tensor] = []
+        self._ema_embed_live: list[torch.Tensor] = []
+        self._ema_embed_shadow: list[torch.Tensor] = []
+        self._ema_norm_live: list[torch.Tensor] = []
+        self._ema_norm_shadow: list[torch.Tensor] = []
         self._shadow_live_backup: list[torch.Tensor] | None = None
         self._last_ema_beta_eff: float = (
             float(resume_trainer_state["last_ema_beta_eff"])
@@ -489,27 +528,57 @@ class LLMTrainer:
                 )
         if self.cfg.training.ema_shadow_decay > 0.0:
             muon_ids = {id(p) for p in self.optimizer.routing.muon_params}
-            for idx, p in enumerate(self.raw_model.parameters()):
+            adamw_decay_ids = {id(p) for p in self.optimizer.routing.adamw_decay_params}
+            ema_idx = 0
+            for p in self.raw_model.parameters():
                 if not p.requires_grad:
                     continue
                 self._ema_live_params.append(p)
                 if (
                     resume_ema_shadow is not None
-                    and idx < len(resume_ema_shadow)
-                    and isinstance(resume_ema_shadow[idx], torch.Tensor)
-                    and resume_ema_shadow[idx].shape == p.shape
+                    and ema_idx < len(resume_ema_shadow)
+                    and isinstance(resume_ema_shadow[ema_idx], torch.Tensor)
+                    and resume_ema_shadow[ema_idx].shape == p.shape
                 ):
-                    self._ema_shadow_fp32.append(
-                        resume_ema_shadow[idx].detach().to(
-                            device=self.device, dtype=torch.float32
-                        ).clone()
+                    shad_t = (
+                        resume_ema_shadow[ema_idx]
+                        .detach()
+                        .to(device=self.device, dtype=torch.float32)
+                        .clone()
                     )
                 else:
-                    self._ema_shadow_fp32.append(p.detach().float().clone())
+                    shad_t = p.detach().float().clone()
+                self._ema_shadow_fp32.append(shad_t)
                 if id(p) in muon_ids:
-                    self._ema_muon_idx.append(idx)
+                    self._ema_muon_idx.append(ema_idx)
+                    self._ema_muon_live.append(p)
+                    self._ema_muon_shadow.append(shad_t)
                 else:
-                    self._ema_adamw_idx.append(idx)
+                    self._ema_adamw_idx.append(ema_idx)
+                    self._ema_adamw_live.append(p)
+                    self._ema_adamw_shadow.append(shad_t)
+                    if id(p) in adamw_decay_ids:
+                        self._ema_embed_live.append(p)
+                        self._ema_embed_shadow.append(shad_t)
+                    else:
+                        self._ema_norm_live.append(p)
+                        self._ema_norm_shadow.append(shad_t)
+                ema_idx += 1
+        self._ema_all_live_fp32: bool = all(
+            p.dtype == torch.float32 for p in self._ema_live_params
+        )
+        self._ema_muon_all_fp32: bool = all(
+            p.dtype == torch.float32 for p in self._ema_muon_live
+        )
+        self._ema_adamw_all_fp32: bool = all(
+            p.dtype == torch.float32 for p in self._ema_adamw_live
+        )
+        self._ema_embed_all_fp32: bool = all(
+            p.dtype == torch.float32 for p in self._ema_embed_live
+        )
+        self._ema_norm_all_fp32: bool = all(
+            p.dtype == torch.float32 for p in self._ema_norm_live
+        )
 
         # 9. Pre-build deterministic fixed evaluation & 0-VAL Carnot monitor batches
         val_num_seqs = max(
@@ -831,14 +900,14 @@ class LLMTrainer:
                     assert out.loss is not None
                     out.loss.mean().backward()
                 else:
-                    out = self.model(w_in, labels=w_lbl)
+                    out = self.model(w_in, labels=w_lbl, return_logits=False)
                     assert out.loss is not None
                     out.loss.backward()
             self.raw_model.zero_grad(set_to_none=True)
 
             self.model.eval()
             with torch.no_grad(), get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
-                _ = self.model(w_in, labels=w_lbl)
+                _ = self.model(w_in)
             self.model.train()
             del w_in, w_lbl, out
 
@@ -896,29 +965,71 @@ class LLMTrainer:
         return m_frob, a_frob
 
     @torch.no_grad()
-    def _refresh_homeostatic_norms(self) -> None:
-        """Refresh Muon & AdamW Frobenius norms and Law-12 dead-zone hoop stiffness."""
+    def _set_homeostatic_tensors_from_scalars(self) -> None:
+        """Restore 0-D device tensors from materialized homeostatic scalar state."""
+        self._last_muon_frob_t = torch.tensor(
+            self._last_muon_frob, device=self.device, dtype=torch.float32
+        )
+        self._last_adamw_frob_t = torch.tensor(
+            self._last_adamw_frob, device=self.device, dtype=torch.float32
+        )
+        self._homeo_muon_wd_t = torch.tensor(
+            self._homeo_muon_wd_eff, device=self.device, dtype=torch.float64
+        )
+        self._homeo_adamw_wd_t = torch.tensor(
+            self._homeo_adamw_wd_eff, device=self.device, dtype=torch.float64
+        )
+        self._homeo_scalars_dirty = False
+
+    @torch.no_grad()
+    def _sync_homeostatic_norms(self) -> None:
+        """Materialize pending async 0-D homeostatic tensors to Python floats without mutating them."""
+        if not self._homeo_scalars_dirty:
+            return
+        if self.optimizer.routing.muon_params:
+            self._last_muon_frob = float(self._last_muon_frob_t.item())
+            self._homeo_muon_wd_eff = float(self._homeo_muon_wd_t.item())
+        if self.optimizer.routing.adamw_decay_params:
+            self._last_adamw_frob = float(self._last_adamw_frob_t.item())
+            self._homeo_adamw_wd_eff = float(self._homeo_adamw_wd_t.item())
+        self._homeo_scalars_dirty = False
+
+    @torch.no_grad()
+    def _refresh_homeostatic_norms(self, *, sync: bool = True) -> None:
+        """Refresh Muon & AdamW Frobenius norms and Law-12 dead-zone hoop stiffness.
+
+        When `sync=False`, computes 0-D device tensors asynchronously with zero `.item()`
+        synchronizations on CUDA; call `_sync_homeostatic_norms()` on log/eval/save steps.
+        """
         gain = float(self.cfg.training.homeostatic_wd_gain)
         if self.optimizer.routing.muon_params:
-            self._last_muon_frob = _compute_group_frob_norm(
-                self.optimizer.routing.muon_params
+            self._last_muon_frob_t = _compute_group_frob_norm_tensor(
+                self.optimizer.routing.muon_params,
+                device=self.device,
             )
             if self.homeo_muon_cap > 0.0:
-                self._homeo_muon_wd_eff = gain * max(
-                    0.0, self._last_muon_frob / self.homeo_muon_cap - 1.0
-                )
+                self._homeo_muon_wd_t = (
+                    self._last_muon_frob_t.to(dtype=torch.float64) / self.homeo_muon_cap
+                    - 1.0
+                ).clamp_min_(0.0) * gain
             else:
-                self._homeo_muon_wd_eff = 0.0
+                self._homeo_muon_wd_t.zero_()
         if self.optimizer.routing.adamw_decay_params:
-            self._last_adamw_frob = _compute_group_frob_norm(
-                self.optimizer.routing.adamw_decay_params
+            self._last_adamw_frob_t = _compute_group_frob_norm_tensor(
+                self.optimizer.routing.adamw_decay_params,
+                device=self.device,
             )
             if self.homeo_adamw_cap > 0.0:
-                self._homeo_adamw_wd_eff = gain * max(
-                    0.0, self._last_adamw_frob / self.homeo_adamw_cap - 1.0
-                )
+                self._homeo_adamw_wd_t = (
+                    self._last_adamw_frob_t.to(dtype=torch.float64)
+                    / self.homeo_adamw_cap
+                    - 1.0
+                ).clamp_min_(0.0) * gain
             else:
-                self._homeo_adamw_wd_eff = 0.0
+                self._homeo_adamw_wd_t.zero_()
+        self._homeo_scalars_dirty = True
+        if sync:
+            self._sync_homeostatic_norms()
 
     def _carnot_multipliers(self, state_c: float) -> tuple[float, float]:
         """Map scalar Carnot lever `c` onto `(m_muon, m_adamw)` with C0 hand-off at `c = 1.0`."""
@@ -995,23 +1106,39 @@ class LLMTrainer:
 
         with torch.no_grad():
             if (
-                self._homeo_muon_wd_eff > 0.0
+                self.homeo_muon_cap > 0.0
                 and lr_m > 0.0
                 and self.optimizer.routing.muon_params
             ):
-                torch._foreach_mul_(
-                    self.optimizer.routing.muon_params,
-                    max(0.5, 1.0 - lr_m * self._homeo_muon_wd_eff),
-                )
+                if not self._homeo_scalars_dirty:
+                    if self._homeo_muon_wd_eff > 0.0:
+                        torch._foreach_mul_(
+                            self.optimizer.routing.muon_params,
+                            max(0.5, 1.0 - lr_m * self._homeo_muon_wd_eff),
+                        )
+                else:
+                    mul_m = (1.0 - lr_m * self._homeo_muon_wd_t).clamp_min(0.5).to(
+                        dtype=torch.float32
+                    )
+                    torch._foreach_mul_(self.optimizer.routing.muon_params, mul_m)
             if (
-                self._homeo_adamw_wd_eff > 0.0
+                self.homeo_adamw_cap > 0.0
                 and lr_a > 0.0
                 and self.optimizer.routing.adamw_decay_params
             ):
-                torch._foreach_mul_(
-                    self.optimizer.routing.adamw_decay_params,
-                    max(0.5, 1.0 - lr_a * self._homeo_adamw_wd_eff),
-                )
+                if not self._homeo_scalars_dirty:
+                    if self._homeo_adamw_wd_eff > 0.0:
+                        torch._foreach_mul_(
+                            self.optimizer.routing.adamw_decay_params,
+                            max(0.5, 1.0 - lr_a * self._homeo_adamw_wd_eff),
+                        )
+                else:
+                    mul_a = (1.0 - lr_a * self._homeo_adamw_wd_t).clamp_min(0.5).to(
+                        dtype=torch.float32
+                    )
+                    torch._foreach_mul_(
+                        self.optimizer.routing.adamw_decay_params, mul_a
+                    )
 
             if self._ema_live_params:
                 pull = float(self.cfg.training.ema_elastic_pull)
@@ -1021,22 +1148,34 @@ class LLMTrainer:
                 ):
                     pull *= float(step + 1) / float(self.cfg.optim.warmup_steps)
                 if pull > 0.0:
-                    if self._ema_muon_idx and lr_m > 0.0:
-                        m_live = [
-                            self._ema_live_params[i] for i in self._ema_muon_idx
-                        ]
-                        m_shad = [
-                            self._ema_shadow_fp32[i].to(m_live[0].dtype)
-                            for i in self._ema_muon_idx
-                        ]
-                        torch._foreach_lerp_(
-                            m_live, m_shad, min(1.0, lr_m * pull)
+                    if self._ema_muon_live and lr_m > 0.0:
+                        m_shad = (
+                            self._ema_muon_shadow
+                            if self._ema_muon_all_fp32
+                            else [
+                                s if p.dtype == torch.float32 else s.to(p.dtype)
+                                for p, s in zip(
+                                    self._ema_muon_live, self._ema_muon_shadow
+                                )
+                            ]
                         )
-                    if self._ema_adamw_idx and lr_a > 0.0:
-                        w_a = min(1.0, lr_a * pull)
-                        for i in self._ema_adamw_idx:
-                            p = self._ema_live_params[i]
-                            p.lerp_(self._ema_shadow_fp32[i].to(p.dtype), w_a)
+                        torch._foreach_lerp_(
+                            self._ema_muon_live, m_shad, min(1.0, lr_m * pull)
+                        )
+                    if self._ema_adamw_live and lr_a > 0.0:
+                        adamw_shad = (
+                            self._ema_adamw_shadow
+                            if self._ema_adamw_all_fp32
+                            else [
+                                s if p.dtype == torch.float32 else s.to(p.dtype)
+                                for p, s in zip(
+                                    self._ema_adamw_live, self._ema_adamw_shadow
+                                )
+                            ]
+                        )
+                        torch._foreach_lerp_(
+                            self._ema_adamw_live, adamw_shad, min(1.0, lr_a * pull)
+                        )
 
                 raw_beta = float(self.cfg.training.ema_shadow_decay)
                 sync_pow = float(self.cfg.training.ema_action_sync_power)
@@ -1056,8 +1195,69 @@ class LLMTrainer:
                     )
                 beta = min(raw_beta, (1.0 + step) / (10.0 + step))
                 self._last_ema_beta_eff = beta
-                live_fp32 = [p.detach().float() for p in self._ema_live_params]
+                live_fp32 = (
+                    self._ema_live_params
+                    if self._ema_all_live_fp32
+                    else [
+                        p if p.dtype == torch.float32 else p.detach().float()
+                        for p in self._ema_live_params
+                    ]
+                )
                 torch._foreach_lerp_(self._ema_shadow_fp32, live_fp32, 1.0 - beta)
+
+    @torch.no_grad()
+    def _apply_punctuated_belay_condensation(self, done_step: int) -> bool:
+        """Execute deterministic post-Carnot Wake-Consolidate condensation stroke (`§6.14`)."""
+        tcfg = self.cfg.training
+        snap_every = int(tcfg.belay_snap_every)
+        if (
+            snap_every <= 0
+            or not self._ema_live_params
+            or done_step <= self.cfg.optim.warmup_steps
+            or done_step % snap_every != 0
+        ):
+            return False
+
+        did_snap = False
+        for live_list, shad_list, all_fp32, alpha in (
+            (
+                self._ema_muon_live,
+                self._ema_muon_shadow,
+                self._ema_muon_all_fp32,
+                float(tcfg.belay_snap_muon_alpha),
+            ),
+            (
+                self._ema_embed_live,
+                self._ema_embed_shadow,
+                self._ema_embed_all_fp32,
+                float(tcfg.belay_snap_embed_alpha),
+            ),
+            (
+                self._ema_norm_live,
+                self._ema_norm_shadow,
+                self._ema_norm_all_fp32,
+                float(tcfg.belay_snap_norm_alpha),
+            ),
+        ):
+            if not live_list or alpha <= 0.0:
+                continue
+            shad_cast = (
+                shad_list
+                if all_fp32
+                else [
+                    s if p.dtype == torch.float32 else s.to(dtype=p.dtype)
+                    for s, p in zip(shad_list, live_list)
+                ]
+            )
+            if alpha >= 1.0:
+                torch._foreach_copy_(live_list, shad_cast)
+            else:
+                torch._foreach_lerp_(live_list, shad_cast, alpha)
+            did_snap = True
+
+        if did_snap and (self.homeo_muon_cap > 0.0 or self.homeo_adamw_cap > 0.0):
+            self._refresh_homeostatic_norms(sync=False)
+        return did_snap
 
     @contextmanager
     def _shadow_weights_context(self) -> Iterator[None]:
@@ -1067,10 +1267,14 @@ class LLMTrainer:
             return
         with torch.no_grad():
             backup = [p.detach().clone() for p in self._ema_live_params]
-            shadow_cast = [
-                s.to(dtype=p.dtype)
-                for s, p in zip(self._ema_shadow_fp32, self._ema_live_params)
-            ]
+            shadow_cast = (
+                self._ema_shadow_fp32
+                if self._ema_all_live_fp32
+                else [
+                    s if p.dtype == torch.float32 else s.to(dtype=p.dtype)
+                    for s, p in zip(self._ema_shadow_fp32, self._ema_live_params)
+                ]
+            )
             torch._foreach_copy_(self._ema_live_params, shadow_cast)
             self._shadow_live_backup = backup
         try:
@@ -1150,6 +1354,7 @@ class LLMTrainer:
             pass
 
     def _build_trainer_state_payload(self) -> dict[str, Any]:
+        self._sync_homeostatic_norms()
         payload: dict[str, Any] = {
             "carnot_state_c": float(self._carnot_state_c),
             "carnot_val_history": [
@@ -1615,7 +1820,7 @@ class LLMTrainer:
                             w_eff = tok_w * valid_f
                             mb_loss = (out.loss * w_eff).sum() / w_eff.sum().clamp_min(1.0)
                         else:
-                            out = self.model(x_mb, labels=y_mb)
+                            out = self.model(x_mb, labels=y_mb, return_logits=False)
                             assert out.loss is not None
                             mb_loss = out.loss
                         scaled_loss = (
@@ -1656,7 +1861,7 @@ class LLMTrainer:
                 if (
                     self.homeo_muon_cap > 0.0 or self.homeo_adamw_cap > 0.0
                 ) and (done_step % homeo_refresh_interval == 0 or done_step == 1):
-                    self._refresh_homeostatic_norms()
+                    self._refresh_homeostatic_norms(sync=False)
 
                 self._apply_post_step_substrate_hooks(step)
 
@@ -1682,7 +1887,11 @@ class LLMTrainer:
                     )
                     self._last_tok_per_sec = tok_s
                     self._last_mfu_pct = mfu_pct
-                    self._refresh_homeostatic_norms()
+                    self._sync_homeostatic_norms()
+                    log_m_frob, log_a_frob = self._compute_current_frob_norms()
+                    if self.homeo_muon_cap <= 0.0 and self.homeo_adamw_cap <= 0.0:
+                        self._last_muon_frob = log_m_frob
+                        self._last_adamw_frob = log_a_frob
 
                     lrs = self.optimizer.current_lrs()
                     vram_str = ""
@@ -1710,8 +1919,8 @@ class LLMTrainer:
                         "lr_adamw": lrs.get("adamw", 0.0),
                         "muon": lrs.get("muon", 0.0),
                         "adamw": lrs.get("adamw", 0.0),
-                        "muon_frob": round(self._last_muon_frob, 4),
-                        "adamw_frob": round(self._last_adamw_frob, 4),
+                        "muon_frob": round(log_m_frob, 4),
+                        "adamw_frob": round(log_a_frob, 4),
                         "homeo_muon_wd": round(self._homeo_muon_wd_eff, 6),
                         "homeo_adamw_wd": round(self._homeo_adamw_wd_eff, 6),
                         "tok_per_sec": round(tok_s, 1),
@@ -1759,7 +1968,8 @@ class LLMTrainer:
                 best_core_path = self.output_dir / "best_core.pt"
                 latest_path = self.output_dir / "latest.pt"
 
-                if is_any_eval or is_save_step:
+                if is_any_eval:
+                    self._sync_homeostatic_norms()
                     mon_batches = (
                         self.carnot_mon_batches
                         if self.carnot_mon_batches
@@ -1778,163 +1988,176 @@ class LLMTrainer:
                         live_mon_loss, _, _ = self._extract_loss_bpb(live_mon_res)
 
                     with self._shadow_weights_context():
-                        if is_any_eval:
-                            shad_m_frob, shad_a_frob = self._compute_current_frob_norms()
-                            lrs = self.optimizer.current_lrs()
-                            eval_rec: dict[str, Any] = {
-                                "type": "eval",
-                                "step": done_step,
-                                "epoch": self.epoch,
-                                "tokens_seen": self.tokens_seen,
-                                "flops_so_far": round(self.flops_so_far, 1),
-                                "lr_muon": lrs.get("muon", 0.0),
-                                "lr_adamw": lrs.get("adamw", 0.0),
-                                "muon_frob": round(shad_m_frob, 4),
-                                "adamw_frob": round(shad_a_frob, 4),
-                                "loop_gains": [
-                                    round(float(g), 5)
-                                    for g in self.raw_model.loop_gain_profile()
-                                ],
-                                "tok_per_sec": round(self._last_tok_per_sec, 1),
-                                "mfu_pct": round(self._last_mfu_pct, 2),
-                            }
+                        shad_m_frob, shad_a_frob = self._compute_current_frob_norms()
+                        lrs = self.optimizer.current_lrs()
+                        eval_rec: dict[str, Any] = {
+                            "type": "eval",
+                            "step": done_step,
+                            "epoch": self.epoch,
+                            "tokens_seen": self.tokens_seen,
+                            "flops_so_far": round(self.flops_so_far, 1),
+                            "lr_muon": lrs.get("muon", 0.0),
+                            "lr_adamw": lrs.get("adamw", 0.0),
+                            "muon_frob": round(shad_m_frob, 4),
+                            "adamw_frob": round(shad_a_frob, 4),
+                            "loop_gains": [
+                                round(float(g), 5)
+                                for g in self.raw_model.loop_gain_profile()
+                            ],
+                            "tok_per_sec": round(self._last_tok_per_sec, 1),
+                            "mfu_pct": round(self._last_mfu_pct, 2),
+                        }
 
-                            if is_bpb_step:
-                                self.model.eval()
-                                val_res = evaluate_nll_and_bpb(
+                        if is_bpb_step:
+                            self.model.eval()
+                            val_res = evaluate_nll_and_bpb(
+                                self.model,
+                                self.val_batches,
+                                self.token_bytes,
+                                device=self.device,
+                                precision=self.precision,  # type: ignore[arg-type]
+                            )
+                            val_nll, val_bpb, val_ppl = self._extract_loss_bpb(
+                                val_res
+                            )
+                            eval_rec["val_loss"] = round(val_nll, 5)
+                            eval_rec["val_bpb"] = round(val_bpb, 5)
+                            eval_rec["val_ppl"] = round(val_ppl, 3)
+
+                            if val_nll < self.best_val_loss:
+                                self.best_val_loss = val_nll
+                            if val_bpb < self.best_val_bpb:
+                                self.best_val_bpb = val_bpb
+                                is_new_best_bpb = True
+
+                            if mon_batches:
+                                mon_res = evaluate_nll_and_bpb(
                                     self.model,
-                                    self.val_batches,
+                                    mon_batches,
                                     self.token_bytes,
                                     device=self.device,
                                     precision=self.precision,  # type: ignore[arg-type]
                                 )
-                                val_nll, val_bpb, val_ppl = self._extract_loss_bpb(
-                                    val_res
+                                mon_nll, mon_bpb, _ = self._extract_loss_bpb(
+                                    mon_res
                                 )
-                                eval_rec["val_loss"] = round(val_nll, 5)
-                                eval_rec["val_bpb"] = round(val_bpb, 5)
-                                eval_rec["val_ppl"] = round(val_ppl, 3)
-
-                                if val_nll < self.best_val_loss:
-                                    self.best_val_loss = val_nll
-                                if val_bpb < self.best_val_bpb:
-                                    self.best_val_bpb = val_bpb
-                                    is_new_best_bpb = True
-
-                                if mon_batches:
-                                    mon_res = evaluate_nll_and_bpb(
-                                        self.model,
-                                        mon_batches,
-                                        self.token_bytes,
-                                        device=self.device,
-                                        precision=self.precision,  # type: ignore[arg-type]
+                                eff_live_nll = (
+                                    live_mon_loss
+                                    if live_mon_loss is not None
+                                    else mon_nll
+                                )
+                                t_gap = eff_live_nll - mon_nll
+                                eval_rec["carnot_mon_loss"] = round(mon_nll, 5)
+                                eval_rec["carnot_mon_bpb"] = round(mon_bpb, 5)
+                                eval_rec["carnot_live_mon_loss"] = round(
+                                    eff_live_nll, 5
+                                )
+                                eval_rec["carnot_thermal_gap"] = round(t_gap, 5)
+                                if tcfg.carnot_control:
+                                    prog_1k, target_gap = (
+                                        self._step_carnot_controller(
+                                            done_step, mon_nll, t_gap
+                                        )
                                     )
-                                    mon_nll, mon_bpb, _ = self._extract_loss_bpb(
-                                        mon_res
+                                    eval_rec["carnot_prog_1k"] = round(prog_1k, 5)
+                                    eval_rec["carnot_target_gap"] = round(
+                                        target_gap, 5
                                     )
-                                    eff_live_nll = (
-                                        live_mon_loss
-                                        if live_mon_loss is not None
-                                        else mon_nll
-                                    )
-                                    t_gap = eff_live_nll - mon_nll
-                                    eval_rec["carnot_mon_loss"] = round(mon_nll, 5)
-                                    eval_rec["carnot_mon_bpb"] = round(mon_bpb, 5)
-                                    eval_rec["carnot_live_mon_loss"] = round(
-                                        eff_live_nll, 5
-                                    )
-                                    eval_rec["carnot_thermal_gap"] = round(t_gap, 5)
-                                    if tcfg.carnot_control:
-                                        prog_1k, target_gap = (
-                                            self._step_carnot_controller(
-                                                done_step, mon_nll, t_gap
-                                            )
-                                        )
-                                        eval_rec["carnot_prog_1k"] = round(prog_1k, 5)
-                                        eval_rec["carnot_target_gap"] = round(
-                                            target_gap, 5
-                                        )
-                                        eval_rec["carnot_c"] = round(
-                                            self._carnot_state_c, 5
-                                        )
-                                        eval_rec["carnot_muon_mult"] = round(
-                                            self._carnot_muon_mult, 5
-                                        )
-                                        eval_rec["carnot_adamw_mult"] = round(
-                                            self._carnot_adamw_mult, 5
-                                        )
-                                        next_s = min(done_step, max(0, max_steps - 1))
-                                        if next_s >= self.cfg.optim.warmup_steps:
-                                            eval_rec["lr_muon"] = (
-                                                float(self.cfg.optim.muon_lr)
-                                                * self.scheduler.multiplier(next_s)
-                                                * self._carnot_muon_mult
-                                            )
-                                            eval_rec["lr_adamw"] = (
-                                                float(self.cfg.optim.adamw_lr)
-                                                * self.scheduler.adamw_multiplier(next_s)
-                                                * self._carnot_adamw_mult
-                                            )
-                                elif tcfg.carnot_control:
                                     eval_rec["carnot_c"] = round(
                                         self._carnot_state_c, 5
                                     )
-
-                            # Variable-shape CORE & canary generation ALWAYS run on unwrapped `self.raw_model`!
-                            if is_core_step:
-                                bundle_path = Path(self.cfg.data.eval_bundle_dir)
-                                if bundle_path.exists():
-                                    self.raw_model.eval()
-                                    core_res = evaluate_core_benchmark(
-                                        self.raw_model,
-                                        self.tokenizer,
-                                        bundle_path,
-                                        device=self.device,
-                                        precision=self.precision,  # type: ignore[arg-type]
-                                        max_per_task=tcfg.core_max_per_task,
+                                    eval_rec["carnot_muon_mult"] = round(
+                                        self._carnot_muon_mult, 5
                                     )
-                                    cm_val, cm_centered = self._extract_core_result(
-                                        core_res
+                                    eval_rec["carnot_adamw_mult"] = round(
+                                        self._carnot_adamw_mult, 5
                                     )
-                                    eval_rec["core_metric"] = round(cm_val, 5)
-                                    eval_rec["core_centered"] = cm_centered
-                                    if cm_val > self.best_core_metric:
-                                        self.best_core_metric = cm_val
-                                        is_new_best_core = True
+                                    next_s = min(done_step, max(0, max_steps - 1))
+                                    if next_s >= self.cfg.optim.warmup_steps:
+                                        eval_rec["lr_muon"] = (
+                                            float(self.cfg.optim.muon_lr)
+                                            * self.scheduler.multiplier(next_s)
+                                            * self._carnot_muon_mult
+                                        )
+                                        eval_rec["lr_adamw"] = (
+                                            float(self.cfg.optim.adamw_lr)
+                                            * self.scheduler.adamw_multiplier(next_s)
+                                            * self._carnot_adamw_mult
+                                        )
+                            elif tcfg.carnot_control:
+                                eval_rec["carnot_c"] = round(
+                                    self._carnot_state_c, 5
+                                )
 
-                            if is_sample_step:
+                        # Variable-shape CORE & canary generation ALWAYS run on unwrapped `self.raw_model`!
+                        if is_core_step:
+                            bundle_path = Path(self.cfg.data.eval_bundle_dir)
+                            if bundle_path.exists():
                                 self.raw_model.eval()
-                                raw_can = evaluate_canary_completions(
+                                core_res = evaluate_core_benchmark(
                                     self.raw_model,
                                     self.tokenizer,
-                                    tcfg.canary_prompts,
-                                    max_new_tokens=tcfg.sample_max_new_tokens,
+                                    bundle_path,
                                     device=self.device,
                                     precision=self.precision,  # type: ignore[arg-type]
+                                    max_per_task=tcfg.core_max_per_task,
                                 )
-                                norm_can = self._normalize_canary_eval(raw_can)
-                                eval_rec["canary_mastery_pct"] = norm_can[
-                                    "canary_mastery_pct"
-                                ]
-                                eval_rec["canary_category_scores"] = norm_can[
-                                    "canary_category_scores"
-                                ]
-                                eval_rec["samples"] = norm_can["samples"]
+                                cm_val, cm_centered = self._extract_core_result(
+                                    core_res
+                                )
+                                eval_rec["core_metric"] = round(cm_val, 5)
+                                eval_rec["core_centered"] = cm_centered
+                                if cm_val > self.best_core_metric:
+                                    self.best_core_metric = cm_val
+                                    is_new_best_core = True
 
-                            self._print_eval_summary(done_step, eval_rec)
-                            last_eval_metrics = {
-                                k: v for k, v in eval_rec.items() if k != "type"
-                            }
-                            self._in_critical_io = True
-                            try:
-                                self._log_metrics(eval_rec)
-                            finally:
-                                self._in_critical_io = False
-                            self.model.train()
-                            window_t0 = time.perf_counter()
+                        if is_sample_step:
+                            self.raw_model.eval()
+                            raw_can = evaluate_canary_completions(
+                                self.raw_model,
+                                self.tokenizer,
+                                tcfg.canary_prompts,
+                                max_new_tokens=tcfg.sample_max_new_tokens,
+                                device=self.device,
+                                precision=self.precision,  # type: ignore[arg-type]
+                            )
+                            norm_can = self._normalize_canary_eval(raw_can)
+                            eval_rec["canary_mastery_pct"] = norm_can[
+                                "canary_mastery_pct"
+                            ]
+                            eval_rec["canary_category_scores"] = norm_can[
+                                "canary_category_scores"
+                            ]
+                            eval_rec["samples"] = norm_can["samples"]
 
-                        any_new_champ = is_new_best_bpb or is_new_best_core
-                        if is_save_step or any_new_champ:
+                        self._print_eval_summary(done_step, eval_rec)
+                        last_eval_metrics = {
+                            k: v for k, v in eval_rec.items() if k != "type"
+                        }
+                        self._in_critical_io = True
+                        try:
+                            self._log_metrics(eval_rec)
+                        finally:
+                            self._in_critical_io = False
+                        self.model.train()
+                        window_t0 = time.perf_counter()
+
+                # Execute deterministic post-Carnot Wake-Consolidate condensation BEFORE saving
+                # checkpoints so Carnot always reads the true pre-snap thermal gap while any checkpoint
+                # saved on `done_step` captures the exact post-snap `live_model_state_dict` (`0-ULP` resume).
+                if self._apply_punctuated_belay_condensation(done_step):
+                    self.console.print(
+                        f"  [magenta][Condense][/magenta] step {done_step:,} post-Carnot stroke "
+                        f"(M={tcfg.belay_snap_muon_alpha:g}, E={tcfg.belay_snap_embed_alpha:g}, "
+                        f"N={tcfg.belay_snap_norm_alpha:g})"
+                    )
+                    window_t0 = time.perf_counter()
+
+                any_new_champ = is_new_best_bpb or is_new_best_core
+                if is_save_step or any_new_champ:
+                    self._sync_homeostatic_norms()
+                    with self._shadow_weights_context():
+                        if True:
                             ckpt_metrics_payload = {
                                 **last_eval_metrics,
                                 "carnot_c": round(self._carnot_state_c, 5),

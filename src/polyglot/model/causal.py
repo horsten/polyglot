@@ -57,7 +57,7 @@ class CausalCache:
 class CausalLMOutput:
     """Structured return object from `CausalTransformer.forward`."""
 
-    logits: torch.Tensor  # (batch, seq_len, vocab_size)
+    logits: torch.Tensor | None  # (batch, seq_len, vocab_size), or None when return_logits=False
     loss: torch.Tensor | None = None  # scalar if loss_reduction == "mean", (batch, seq_len) if "none"
     cache: CausalCache | None = None
 
@@ -210,6 +210,8 @@ class CausalTransformer(nn.Module):
         cache: CausalCache | None = None,
         use_cache: bool = False,
         loss_reduction: Literal["mean", "none"] = "mean",
+        return_logits: bool = True,
+        loss_chunk_tokens: int = 2048,
     ) -> CausalLMOutput:
         """Run causal language model forward pass (with optional KV caching and FP32 CE loss)."""
         offset = cache.seq_len if cache is not None else 0
@@ -331,6 +333,64 @@ class CausalTransformer(nn.Module):
             next_cache.seq_len = offset + input_ids.size(1)
 
         hidden = self.final_norm(x)
+
+        if not return_logits:
+            if labels is None:
+                return CausalLMOutput(logits=None, loss=None, cache=next_cache)
+            if loss_reduction not in ("mean", "none"):
+                raise ValueError(
+                    f"Unsupported loss_reduction {loss_reduction!r}; expected 'mean' or 'none'."
+                )
+            flat_hidden = hidden.reshape(-1, hidden.size(-1))
+            flat_labels = labels.reshape(-1)
+            num_tokens = flat_hidden.size(0)
+            chunk_size = (
+                num_tokens
+                if loss_chunk_tokens <= 0
+                else min(num_tokens, int(loss_chunk_tokens))
+            )
+            if loss_reduction == "mean":
+                if num_tokens == 0:
+                    zero_loss = (
+                        flat_hidden.sum() * 0.0 + self.lm_head.weight.sum() * 0.0
+                    ).float()
+                    return CausalLMOutput(logits=None, loss=zero_loss, cache=next_cache)
+                total_loss: torch.Tensor | None = None
+                for start in range(0, num_tokens, chunk_size):
+                    end = min(num_tokens, start + chunk_size)
+                    chunk_logits = self.lm_head(flat_hidden[start:end]).float()
+                    chunk_loss = F.cross_entropy(
+                        chunk_logits,
+                        flat_labels[start:end],
+                        ignore_index=ignore_index,
+                        reduction="sum",
+                    )
+                    total_loss = (
+                        chunk_loss if total_loss is None else (total_loss + chunk_loss)
+                    )
+                assert total_loss is not None
+                valid_tokens = (flat_labels != ignore_index).sum().clamp_min(1)
+                loss = total_loss / valid_tokens.to(dtype=total_loss.dtype)
+                return CausalLMOutput(logits=None, loss=loss, cache=next_cache)
+
+            if num_tokens == 0:
+                empty_loss = flat_hidden.sum(dim=-1).float().view_as(labels) * 0.0
+                return CausalLMOutput(logits=None, loss=empty_loss, cache=next_cache)
+            loss_chunks: list[torch.Tensor] = []
+            for start in range(0, num_tokens, chunk_size):
+                end = min(num_tokens, start + chunk_size)
+                chunk_logits = self.lm_head(flat_hidden[start:end]).float()
+                loss_chunks.append(
+                    F.cross_entropy(
+                        chunk_logits,
+                        flat_labels[start:end],
+                        ignore_index=ignore_index,
+                        reduction="none",
+                    )
+                )
+            loss = torch.cat(loss_chunks, dim=0).view_as(labels)
+            return CausalLMOutput(logits=None, loss=loss, cache=next_cache)
+
         logits = self.lm_head(hidden)
 
         loss: torch.Tensor | None = None
@@ -417,6 +477,7 @@ class CausalTransformer(nn.Module):
 
             inp = torch.tensor([ids], dtype=torch.long, device=device)
             out = self.forward(inp, use_cache=True)
+            assert out.logits is not None
             cache = out.cache
             last_logits = out.logits[0, -1, :]
 
@@ -435,6 +496,7 @@ class CausalTransformer(nn.Module):
                     break
                 step_inp = torch.tensor([[tok_id]], dtype=torch.long, device=device)
                 out = self.forward(step_inp, cache=cache, use_cache=True)
+                assert out.logits is not None
                 cache = out.cache
                 last_logits = out.logits[0, -1, :]
 
@@ -518,6 +580,7 @@ class CausalTransformer(nn.Module):
                 device=device,
             )
             out = self.forward(prefill, use_cache=True)
+            assert out.logits is not None
             cache = out.cache
             last_logits = out.logits[:, -1, :]
 
@@ -549,6 +612,7 @@ class CausalTransformer(nn.Module):
 
                 step_inp = torch.tensor(next_col, dtype=torch.long, device=device).unsqueeze(1)
                 out = self.forward(step_inp, cache=cache, use_cache=True)
+                assert out.logits is not None
                 cache = out.cache
                 last_logits = out.logits[:, -1, :]
 

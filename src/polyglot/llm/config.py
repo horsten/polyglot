@@ -357,11 +357,15 @@ class LLMTrainingConfig:
     sample_max_new_tokens: int = 24
     canary_prompts: list[dict[str, Any]] = field(default_factory=default_llm_canaries)
 
-    # Neocortex EMA Moving-Belay (`Theorem 11a` / `Law 10c`):
+    # Neocortex EMA Moving-Belay (`Theorem 11a` / `Law 10c`) & Wake-Consolidate Condensation (`§6.14`):
     ema_shadow_decay: float = 0.0
     ema_elastic_pull: float = 0.0
     ema_action_sync_power: float = 0.0
     ema_max_decay: float = 0.9997
+    belay_snap_every: int = 0  # > 0 executes periodic post-Carnot condensation W_live <- (1 - a)*W_live + a*W_EMA
+    belay_snap_muon_alpha: float = 0.0
+    belay_snap_embed_alpha: float = 0.0
+    belay_snap_norm_alpha: float = 0.0
 
     # Law 12 Homeostatic Dead-Zone Sphere-Cap Weight Decay & Closed-Loop Carnot Control:
     homeostatic_muon_norm: float = 0.0  # 0 = off; < 0 (e.g. -1.125) auto-sets `abs(val) * ||W_0||_F`!
@@ -403,6 +407,27 @@ class LLMTrainingConfig:
             raise ValueError(f"ema_shadow_decay must be in [0, 1), got {self.ema_shadow_decay}")
         if self.ema_elastic_pull < 0.0:
             raise ValueError(f"ema_elastic_pull must be >= 0, got {self.ema_elastic_pull}")
+        if isinstance(self.belay_snap_every, bool) or self.belay_snap_every < 0:
+            raise ValueError(f"belay_snap_every must be an int >= 0, got {self.belay_snap_every!r}")
+        for field_name, alpha_val in (
+            ("belay_snap_muon_alpha", self.belay_snap_muon_alpha),
+            ("belay_snap_embed_alpha", self.belay_snap_embed_alpha),
+            ("belay_snap_norm_alpha", self.belay_snap_norm_alpha),
+        ):
+            if not (0.0 <= float(alpha_val) <= 1.0):
+                raise ValueError(f"{field_name} must be in [0, 1], got {alpha_val}")
+        if (
+            self.belay_snap_every > 0
+            and (
+                self.belay_snap_muon_alpha > 0.0
+                or self.belay_snap_embed_alpha > 0.0
+                or self.belay_snap_norm_alpha > 0.0
+            )
+            and self.ema_shadow_decay <= 0.0
+        ):
+            raise ValueError(
+                "training.belay_snap_every > 0 with non-zero alpha requires training.ema_shadow_decay > 0."
+            )
         if self.homeostatic_wd_gain < 0.0:
             raise ValueError(f"homeostatic_wd_gain must be >= 0, got {self.homeostatic_wd_gain}")
         if not (0.0 < self.carnot_gap_min <= self.carnot_gap_max):

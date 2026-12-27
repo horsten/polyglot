@@ -657,6 +657,12 @@ def extract_llm_feature_tags(
             "good",
             f"Closed-loop Carnot thermal-gap controller ({mon_note}, gap=[{t.carnot_gap_min:g}..{t.carnot_gap_max:g}], knee={t.carnot_muon_knee_mult:g}, p={t.carnot_muon_phase2_power:g}/{t.carnot_adamw_phase2_power:g})",
         )
+        if all(abs(t.carnot_gap_min - std_g) > 1e-6 for std_g in (0.006, 0.012, 0.015)):
+            _add(
+                f"GapMin {t.carnot_gap_min:g}",
+                "info",
+                f"Custom Carnot steady-state thermal-gap floor carnot_gap_min={t.carnot_gap_min:g} nats",
+            )
 
     if t.homeostatic_muon_norm != 0.0 or t.homeostatic_adamw_norm != 0.0:
         w_str = (
@@ -685,6 +691,22 @@ def extract_llm_feature_tags(
             "EMA Belay",
             "violet",
             f"Neocortex FP32 EMA Moving-Belay (decay={t.ema_shadow_decay:g}, elastic_pull={t.ema_elastic_pull:g})",
+        )
+
+    snap_every = int(getattr(t, "belay_snap_every", 0) or 0)
+    a_m = float(getattr(t, "belay_snap_muon_alpha", 0.0) or 0.0)
+    a_e = float(getattr(t, "belay_snap_embed_alpha", 0.0) or 0.0)
+    a_n = float(getattr(t, "belay_snap_norm_alpha", 0.0) or 0.0)
+    if snap_every > 0 and (a_m > 0.0 or a_e > 0.0 or a_n > 0.0):
+        k_lbl = f"{snap_every // 1000}k" if snap_every % 1000 == 0 else str(snap_every)
+        if a_m == a_e == a_n:
+            a_lbl = f"α={a_m:g}"
+        else:
+            a_lbl = f"M={a_m:g}/E={a_e:g}/N={a_n:g}"
+        _add(
+            f"Condense {k_lbl} ({a_lbl})",
+            "good",
+            f"Wake-Consolidate post-Carnot condensation every {snap_every:,} steps (Muon α={a_m:g}, Embed α={a_e:g}, Norm α={a_n:g})",
         )
 
     if getattr(t, "epistemic_scoreboard", False):

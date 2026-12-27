@@ -13,8 +13,9 @@ Implements:
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+import array
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 import os
 from pathlib import Path
 import random
@@ -191,15 +192,158 @@ def download_climbmix_shards(
     return [resolved[idx] for idx in wanted_indices]
 
 
+class _BestFitDocBuffer:
+    """Fast C/NumPy document buffer for bit-exact BOS-aligned Best-Fit row packing."""
+
+    def __init__(self, initial_capacity: int = 2048) -> None:
+        cap = max(64, int(initial_capacity))
+        self.docs: list[np.ndarray] = []
+        self._lens: np.ndarray = np.empty(cap, dtype=np.int32)
+        self._scratch: np.ndarray = np.empty(cap, dtype=np.int32)
+        self._mask: np.ndarray = np.empty(cap, dtype=np.bool_)
+
+    def __len__(self) -> int:
+        return len(self.docs)
+
+    def _ensure_capacity(self, needed: int) -> None:
+        cur_cap = int(self._lens.shape[0])
+        if needed <= cur_cap:
+            return
+        new_cap = max(needed, cur_cap * 2)
+        new_lens = np.empty(new_cap, dtype=np.int32)
+        n = len(self.docs)
+        if n > 0:
+            new_lens[:n] = self._lens[:n]
+        self._lens = new_lens
+        self._scratch = np.empty(new_cap, dtype=np.int32)
+        self._mask = np.empty(new_cap, dtype=np.bool_)
+
+    def extend(self, encoded_docs: Sequence[Sequence[int] | np.ndarray]) -> None:
+        m = len(encoded_docs)
+        if m == 0:
+            return
+        n = len(self.docs)
+        self._ensure_capacity(n + m)
+        docs = self.docs
+        lens = self._lens
+        frombuf = np.frombuffer
+        arr_cls = array.array
+        i32 = np.int32
+        for idx, doc in enumerate(encoded_docs):
+            if isinstance(doc, np.ndarray):
+                arr = np.ascontiguousarray(doc, dtype=i32).reshape(-1)
+            else:
+                arr = frombuf(arr_cls("i", doc), dtype=i32)
+            docs.append(arr)
+            lens[n + idx] = arr.shape[0]
+
+    def restore_from_bytes(
+        self,
+        lens_b: bytes | bytearray,
+        toks_b: bytes | bytearray,
+    ) -> None:
+        lens = np.frombuffer(lens_b, dtype=np.int32)
+        toks = np.frombuffer(toks_b, dtype=np.int32).copy()
+        m = int(lens.shape[0])
+        self.docs = []
+        self._ensure_capacity(max(64, m))
+        if m == 0:
+            return
+        self._lens[:m] = lens
+        docs = self.docs
+        pos = 0
+        for ln in lens.tolist():
+            nxt = pos + int(ln)
+            docs.append(toks[pos:nxt])
+            pos = nxt
+
+    def to_state_bytes(self) -> tuple[bytes, bytes]:
+        n = len(self.docs)
+        if n == 0:
+            return b"", b""
+        lens_bytes = self._lens[:n].astype(np.int32, copy=False).tobytes()
+        toks_bytes = np.concatenate(self.docs).astype(np.int32, copy=False).tobytes()
+        return lens_bytes, toks_bytes
+
+    def pop_at(self, idx: int) -> np.ndarray:
+        n = len(self.docs)
+        doc = self.docs.pop(idx)
+        if idx < n - 1:
+            self._lens[idx : n - 1] = self._lens[idx + 1 : n]
+        return doc
+
+    def pack_row_into(
+        self,
+        row_out_np: np.ndarray,
+        refill_fn: Callable[[], None],
+        *,
+        row_capacity: int,
+        buffer_size: int,
+    ) -> None:
+        pos = 0
+        docs = self.docs
+        while pos < row_capacity:
+            while len(docs) < buffer_size:
+                refill_fn()
+
+            n = len(docs)
+            lens = self._lens[:n]
+            remaining = row_capacity - pos
+
+            mask = self._mask[:n]
+            scratch = self._scratch[:n]
+            np.less_equal(lens, remaining, out=mask)
+            np.multiply(lens, mask, out=scratch)
+            best_idx = int(scratch.argmax())
+            best_len = int(scratch[best_idx])
+
+            if best_len > 0:
+                doc = self.pop_at(best_idx)
+                row_out_np[pos : pos + best_len] = doc
+                pos += best_len
+            else:
+                shortest_idx = int(lens.argmin())
+                doc = self.pop_at(shortest_idx)
+                row_out_np[pos : pos + remaining] = doc[:remaining]
+                pos += remaining
+
+
+def _read_parquet_row_group(shard_path: Path, rg_idx: int) -> tuple[list[str], int]:
+    """Read `(valid_texts, num_row_groups)` from `(shard_path, rg_idx)` without shared state."""
+    pf = pq.ParquetFile(shard_path)
+    if pf.schema_arrow.get_field_index("text") < 0:
+        raise ValueError(
+            f"Parquet shard {shard_path} does not contain a 'text' column "
+            f"(columns: {pf.schema_arrow.names})."
+        )
+    num_rgs = pf.num_row_groups
+    if rg_idx >= num_rgs:
+        return [], num_rgs
+    rg_table = pf.read_row_group(rg_idx, columns=["text"])
+    raw_texts = rg_table.column("text").to_pylist()
+    texts = [t for t in raw_texts if isinstance(t, str)]
+    return texts, num_rgs
+
+
 def _pack_bestfit_row(
     row_out: torch.Tensor,
-    doc_buffer: list[list[int]],
-    refill_fn: callable,
+    doc_buffer: _BestFitDocBuffer | list[list[int]] | list[np.ndarray],
+    refill_fn: Callable[[], None],
     *,
     row_capacity: int,
     buffer_size: int,
 ) -> None:
     """Fill `row_out` (length `row_capacity`) in-place using BOS-aligned Best-Fit packing."""
+    if isinstance(doc_buffer, _BestFitDocBuffer):
+        doc_buffer.pack_row_into(
+            row_out.numpy(),
+            refill_fn,
+            row_capacity=row_capacity,
+            buffer_size=buffer_size,
+        )
+        return
+
+    row_out_np = row_out.numpy()
     pos = 0
     while pos < row_capacity:
         while len(doc_buffer) < buffer_size:
@@ -219,12 +363,12 @@ def _pack_bestfit_row(
         if best_idx >= 0:
             doc = doc_buffer.pop(best_idx)
             doc_len = len(doc)
-            row_out[pos : pos + doc_len] = torch.tensor(doc, dtype=torch.long)
+            row_out_np[pos : pos + doc_len] = doc
             pos += doc_len
         else:
             shortest_idx = min(range(len(doc_buffer)), key=lambda i: len(doc_buffer[i]))
             doc = doc_buffer.pop(shortest_idx)
-            row_out[pos : pos + remaining] = torch.tensor(doc[:remaining], dtype=torch.long)
+            row_out_np[pos : pos + remaining] = doc[:remaining]
             pos += remaining
 
 
@@ -263,7 +407,13 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
         self.tokenizer_batch_size: int = max(1, int(tokenizer_batch_size))
 
         self._row_capacity: int = self.seq_len + 1
-        self._doc_buffer: list[list[int]] = []
+        self._doc_buffer: _BestFitDocBuffer = _BestFitDocBuffer(
+            max(2048, self.buffer_size + self.tokenizer_batch_size * 2)
+        )
+        self._closed: bool = False
+        self._prefetch_pool: ThreadPoolExecutor | None = None
+        self._prefetch_key: tuple[int, int] | None = None
+        self._prefetch_future: Future[tuple[list[str], int]] | None = None
 
         init_pq = int(resume_state.get("pq_idx", 0)) if resume_state else 0
         init_rg = int(resume_state.get("rg_idx", 0)) if resume_state else 0
@@ -297,15 +447,7 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
             if isinstance(lens_b, (bytes, bytearray)) and isinstance(
                 toks_b, (bytes, bytearray)
             ):
-                lens = np.frombuffer(lens_b, dtype=np.int32).tolist()
-                toks = np.frombuffer(toks_b, dtype=np.int32).tolist()
-                restored: list[list[int]] = []
-                pos = 0
-                for ln in lens:
-                    nxt = pos + int(ln)
-                    restored.append(toks[pos:nxt])
-                    pos = nxt
-                self._doc_buffer = restored
+                self._doc_buffer.restore_from_bytes(lens_b, toks_b)
 
         self._use_pinned_cuda: bool = (
             self.device.type == "cuda" and torch.cuda.is_available()
@@ -314,6 +456,7 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
             (self.batch_size, self._row_capacity),
             dtype=torch.long,
         )
+        self._row_buffer_np: np.ndarray = self._row_buffer.numpy()
         self._staging_ring_size: int = 4
         self._staging_ring_idx: int = 0
         self._cpu_staging_ring: list[torch.Tensor] | None = (
@@ -334,24 +477,106 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
             else None
         )
 
-    def _load_rg_texts(self, pq_idx: int, rg_idx: int) -> tuple[list[str], int]:
-        if self._cached_rg_key == (pq_idx, rg_idx):
-            return self._cached_rg_texts, self._cached_num_rgs[pq_idx]
-        pf = pq.ParquetFile(self.shards[pq_idx])
-        if pf.schema_arrow.get_field_index("text") < 0:
-            raise ValueError(
-                f"Parquet shard {self.shards[pq_idx]} does not contain a 'text' column "
-                f"(columns: {pf.schema_arrow.names})."
+        self._prefetch_pool = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="llm-rg-prefetch",
+        )
+        self._schedule_prefetch(self._pq_idx, self._rg_idx)
+
+    @staticmethod
+    def _consume_unused_future_exception(
+        fut: Future[tuple[list[str], int]] | None,
+    ) -> None:
+        if fut is not None and fut.done() and not fut.cancelled():
+            try:
+                _ = fut.exception()
+            except Exception:
+                pass
+
+    def _shutdown_prefetch(self, *, wait: bool) -> None:
+        self._closed = True
+        fut = getattr(self, "_prefetch_future", None)
+        self._prefetch_future = None
+        self._prefetch_key = None
+        pool = getattr(self, "_prefetch_pool", None)
+        self._prefetch_pool = None
+        if pool is not None:
+            pool.shutdown(wait=wait, cancel_futures=True)
+        self._consume_unused_future_exception(fut)
+
+    def close(self) -> None:
+        """Cleanly shut down the background row-group prefetch executor."""
+        self._shutdown_prefetch(wait=True)
+
+    def __del__(self) -> None:
+        try:
+            self._shutdown_prefetch(wait=False)
+        except Exception:
+            pass
+
+    def _next_rg_coordinates(
+        self,
+        pq_idx: int,
+        rg_idx: int,
+        num_rgs: int,
+    ) -> tuple[int, int]:
+        if rg_idx + 1 < num_rgs:
+            return pq_idx, rg_idx + 1
+        return (pq_idx + 1) % len(self.shards), 0
+
+    def _schedule_prefetch(self, pq_idx: int, rg_idx: int) -> None:
+        if self._closed or self._prefetch_pool is None:
+            return
+        if not (0 <= pq_idx < len(self.shards)):
+            return
+        key = (pq_idx, rg_idx)
+        if self._cached_rg_key == key or self._prefetch_key == key:
+            return
+        cached_n = self._cached_num_rgs.get(pq_idx)
+        if cached_n is not None and rg_idx >= cached_n:
+            return
+        old_fut = self._prefetch_future
+        if old_fut is not None and not old_fut.done():
+            old_fut.cancel()
+        self._consume_unused_future_exception(old_fut)
+        try:
+            self._prefetch_future = self._prefetch_pool.submit(
+                _read_parquet_row_group,
+                self.shards[pq_idx],
+                rg_idx,
             )
-        num_rgs = pf.num_row_groups
+            self._prefetch_key = key
+        except RuntimeError:
+            self._prefetch_future = None
+            self._prefetch_key = None
+
+    def _load_rg_texts(self, pq_idx: int, rg_idx: int) -> tuple[list[str], int]:
+        key = (pq_idx, rg_idx)
+        if self._cached_rg_key == key:
+            return self._cached_rg_texts, self._cached_num_rgs[pq_idx]
+
+        cached_n = self._cached_num_rgs.get(pq_idx)
+        if cached_n is not None and rg_idx >= cached_n:
+            self._schedule_prefetch((pq_idx + 1) % len(self.shards), 0)
+            return [], cached_n
+
+        if self._prefetch_key == key and self._prefetch_future is not None:
+            fut = self._prefetch_future
+            self._prefetch_future = None
+            self._prefetch_key = None
+            texts, num_rgs = fut.result()
+        else:
+            texts, num_rgs = _read_parquet_row_group(self.shards[pq_idx], rg_idx)
+
         self._cached_num_rgs[pq_idx] = num_rgs
         if rg_idx >= num_rgs:
+            self._schedule_prefetch((pq_idx + 1) % len(self.shards), 0)
             return [], num_rgs
-        rg_table = pf.read_row_group(rg_idx, columns=["text"])
-        raw_texts = rg_table.column("text").to_pylist()
-        texts = [t for t in raw_texts if isinstance(t, str)]
-        self._cached_rg_key = (pq_idx, rg_idx)
+
+        self._cached_rg_key = key
         self._cached_rg_texts = texts
+        next_pq, next_rg = self._next_rg_coordinates(pq_idx, rg_idx, num_rgs)
+        self._schedule_prefetch(next_pq, next_rg)
         return texts, num_rgs
 
     def _next_text_chunk(self) -> list[str]:
@@ -418,30 +643,26 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
         }
         if include_buffer:
             st["text_offset"] = int(self._text_offset)
-            lens_arr = np.fromiter(
-                (len(d) for d in self._doc_buffer),
-                dtype=np.int32,
-                count=len(self._doc_buffer),
-            )
-            flat_toks: list[int] = []
-            for d in self._doc_buffer:
-                flat_toks.extend(d)
-            toks_arr = np.asarray(flat_toks, dtype=np.int32)
-            st["doc_buffer_lens"] = lens_arr.tobytes()
-            st["doc_buffer_toks"] = toks_arr.tobytes()
+            lens_b, toks_b = self._doc_buffer.to_state_bytes()
+            st["doc_buffer_lens"] = lens_b
+            st["doc_buffer_toks"] = toks_b
         return st
 
     def __iter__(self) -> BOSBestFitStream:
         return self
 
     def __next__(self) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
+        row_buf_np = self._row_buffer_np
+        doc_buf = self._doc_buffer
+        refill_fn = self._refill_once
+        row_cap = self._row_capacity
+        buf_sz = self.buffer_size
         for row_idx in range(self.batch_size):
-            _pack_bestfit_row(
-                self._row_buffer[row_idx],
-                self._doc_buffer,
-                self._refill_once,
-                row_capacity=self._row_capacity,
-                buffer_size=self.buffer_size,
+            doc_buf.pack_row_into(
+                row_buf_np[row_idx],
+                refill_fn,
+                row_capacity=row_cap,
+                buffer_size=buf_sz,
             )
 
         state = self.state_dict(include_buffer=False)
@@ -538,7 +759,7 @@ def build_fixed_eval_batches(
                 raise ValueError(f"Parquet shards contain zero valid text rows: {shard_paths}")
 
     chunk_iter = _iter_rg_chunks()
-    doc_buffer: list[list[int]] = []
+    doc_buffer = _BestFitDocBuffer(max(2048, eff_buffer_size + tok_batch_size * 2))
 
     def refill() -> None:
         chunk = next(chunk_iter)
@@ -548,10 +769,10 @@ def build_fixed_eval_batches(
 
     row_capacity = int(seq_len) + 1
     packed = torch.empty((int(num_sequences), row_capacity), dtype=torch.long)
+    packed_np = packed.numpy()
     for row_i in range(int(num_sequences)):
-        _pack_bestfit_row(
-            packed[row_i],
-            doc_buffer,
+        doc_buffer.pack_row_into(
+            packed_np[row_i],
             refill,
             row_capacity=row_capacity,
             buffer_size=eff_buffer_size,
