@@ -205,6 +205,10 @@ def _load_checkpoint_payload(
         del unpickler
 
         payload.pop("optimizer_state_dict", None)
+        payload.pop("live_model_state_dict", None)
+        payload.pop("ema_shadow_fp32", None)
+        payload.pop("trainer_state", None)
+        payload.pop("epistemic_state", None)
         meta_cdata_to_spec = {
             ts._untyped_storage._cdata: (key, dtype, nbytes)
             for key, (ts, dtype, nbytes) in meta_map.items()
@@ -239,6 +243,10 @@ def _load_checkpoint_payload(
     except Exception:
         fallback: dict[str, Any] = torch.load(path, map_location="cpu", weights_only=True)
         fallback.pop("optimizer_state_dict", None)
+        fallback.pop("live_model_state_dict", None)
+        fallback.pop("ema_shadow_fp32", None)
+        fallback.pop("trainer_state", None)
+        fallback.pop("epistemic_state", None)
         return fallback
 
 

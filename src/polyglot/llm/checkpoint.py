@@ -75,6 +75,9 @@ def save_llm_checkpoint(
     tokenizer_meta: dict[str, Any] | None = None,
     optimizer: Any | None = None,
     dataloader_state: dict[str, Any] | None = None,
+    live_model_state_dict: dict[str, torch.Tensor] | None = None,
+    ema_shadow_fp32: list[torch.Tensor] | None = None,
+    trainer_state: dict[str, Any] | None = None,
     step: int = 0,
     epoch: int = 1,
     tokens_seen: int = 0,
@@ -97,6 +100,21 @@ def save_llm_checkpoint(
         "config": cfg.to_dict(),
         "tokenizer_meta": _sanitize_for_weights_only(tokenizer_meta or {}),
         "model_state_dict": clean_state_dict(raw_model.state_dict()),
+        "live_model_state_dict": (
+            clean_state_dict(live_model_state_dict)
+            if live_model_state_dict is not None
+            else None
+        ),
+        "ema_shadow_fp32": (
+            [t.detach().cpu().to(dtype=torch.float32).clone() for t in ema_shadow_fp32]
+            if ema_shadow_fp32 is not None
+            else None
+        ),
+        "trainer_state": (
+            _sanitize_for_weights_only(trainer_state)
+            if trainer_state is not None
+            else None
+        ),
         "optimizer_state_dict": optimizer.state_dict() if optimizer is not None else None,
         "dataloader_state": (
             _sanitize_for_weights_only(dataloader_state)
@@ -165,6 +183,15 @@ def load_llm_checkpoint(
         "git_dirty": payload.get("git_dirty"),
         "optimizer_state_dict": (
             payload.pop("optimizer_state_dict", None) if include_optimizer else None
+        ),
+        "live_model_state_dict": (
+            payload.pop("live_model_state_dict", None) if include_optimizer else None
+        ),
+        "ema_shadow_fp32": (
+            payload.pop("ema_shadow_fp32", None) if include_optimizer else None
+        ),
+        "trainer_state": (
+            payload.pop("trainer_state", None) if include_optimizer else None
         ),
     }
     del payload

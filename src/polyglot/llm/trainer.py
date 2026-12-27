@@ -20,18 +20,20 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import shutil
 import signal
 import threading
 import time
 from typing import Any
 
+import numpy as np
 from rich.console import Console
 from rich.table import Table
 import torch
 import torch.nn as nn
 
-from polyglot.checkpoint import get_git_provenance
+from polyglot.checkpoint import clean_state_dict, get_git_provenance
 from polyglot.hardware import (
     configure_cuda_performance,
     get_autocast_context,
@@ -183,7 +185,10 @@ class LLMTrainer:
 
         seed_everything(self.cfg.training.seed)
         self.device = resolve_device(self.cfg.training.device)
-        configure_cuda_performance(self.device)
+        configure_cuda_performance(
+            self.device,
+            deterministic=bool(self.cfg.training.deterministic),
+        )
         self.precision: str = (
             "fp32" if self.device.type == "cpu" else self.cfg.training.precision
         )
@@ -250,9 +255,15 @@ class LLMTrainer:
         self._carnot_val_history: list[tuple[int, float]] = []
         resume_opt_state: dict[str, Any] | None = None
         resume_ema_shadow: list[torch.Tensor] | None = None
+        resume_trainer_state: dict[str, Any] | None = None
+        self._resume_rng_state: dict[str, Any] | None = None
 
         if loaded_model is not None:
-            self.raw_model.load_state_dict(loaded_model.state_dict(), strict=True)
+            raw_live_sd = ckpt_meta.get("live_model_state_dict")
+            if isinstance(raw_live_sd, dict) and raw_live_sd:
+                self.raw_model.load_state_dict(clean_state_dict(raw_live_sd), strict=True)
+            else:
+                self.raw_model.load_state_dict(loaded_model.state_dict(), strict=True)
             self.start_step = int(ckpt_meta.get("step", 0))
             self.epoch = int(ckpt_meta.get("epoch", 0))
             self.tokens_seen = int(
@@ -288,31 +299,62 @@ class LLMTrainer:
             if isinstance(ckpt_meta.get("ema_shadow_fp32"), list):
                 resume_ema_shadow = ckpt_meta["ema_shadow_fp32"]
 
-            if (self.output_dir / "metrics.jsonl").is_file():
-                try:
-                    for raw_ln in (
-                        (self.output_dir / "metrics.jsonl")
-                        .read_text(encoding="utf-8", errors="ignore")
-                        .splitlines()
-                    ):
-                        if not raw_ln.strip():
-                            continue
-                        row = json.loads(raw_ln)
-                        if row.get("type") != "eval":
-                            continue
-                        r_step = int(row.get("step", 0))
-                        if r_step <= self.start_step:
-                            h_val = row.get("carnot_mon_loss", row.get("val_loss"))
-                            if h_val is not None:
-                                self._carnot_val_history.append((r_step, float(h_val)))
-                            c_logged = row.get("carnot_c", row.get("carnot_state_c"))
-                            if c_logged is not None:
-                                self._carnot_state_c = float(c_logged)
-                                self._carnot_muon_mult, self._carnot_adamw_mult = (
-                                    self._carnot_multipliers(self._carnot_state_c)
-                                )
-                except Exception:
-                    pass
+            raw_ts = ckpt_meta.get("trainer_state")
+            if isinstance(raw_ts, dict):
+                resume_trainer_state = raw_ts
+                if raw_ts.get("carnot_state_c") is not None:
+                    self._carnot_state_c = float(raw_ts["carnot_state_c"])
+                    self._carnot_muon_mult, self._carnot_adamw_mult = (
+                        self._carnot_multipliers(self._carnot_state_c)
+                    )
+                raw_hist = raw_ts.get("carnot_val_history")
+                if isinstance(raw_hist, (list, tuple)):
+                    self._carnot_val_history = [
+                        (int(item[0]), float(item[1]))
+                        for item in raw_hist
+                        if isinstance(item, (list, tuple)) and len(item) == 2
+                    ]
+                if isinstance(raw_ts.get("rng_state"), dict):
+                    self._resume_rng_state = raw_ts["rng_state"]
+
+            # Fallback to metrics.jsonl ONLY for legacy checkpoints lacking trainer_state
+            if not self._carnot_val_history:
+                cand_logs = [self.output_dir / "metrics.jsonl"]
+                if resume_from is not None:
+                    parent_log = Path(resume_from).parent / "metrics.jsonl"
+                    if parent_log not in cand_logs:
+                        cand_logs.append(parent_log)
+                for log_p in cand_logs:
+                    if not log_p.is_file():
+                        continue
+                    try:
+                        for raw_ln in log_p.read_text(
+                            encoding="utf-8", errors="ignore"
+                        ).splitlines():
+                            if not raw_ln.strip():
+                                continue
+                            row = json.loads(raw_ln)
+                            if row.get("type") != "eval":
+                                continue
+                            r_step = int(row.get("step", 0))
+                            if r_step <= self.start_step:
+                                h_val = row.get("carnot_mon_loss", row.get("val_loss"))
+                                if h_val is not None:
+                                    self._carnot_val_history.append((r_step, float(h_val)))
+                                if (
+                                    resume_trainer_state is None
+                                    or resume_trainer_state.get("carnot_state_c") is None
+                                ):
+                                    c_logged = row.get("carnot_c", row.get("carnot_state_c"))
+                                    if c_logged is not None:
+                                        self._carnot_state_c = float(c_logged)
+                                        self._carnot_muon_mult, self._carnot_adamw_mult = (
+                                            self._carnot_multipliers(self._carnot_state_c)
+                                        )
+                        if self._carnot_val_history:
+                            break
+                    except Exception:
+                        pass
 
             resume_opt_state = ckpt_meta.get("optimizer_state_dict")
             del loaded_model
@@ -385,18 +427,43 @@ class LLMTrainer:
         self.homeo_adamw_cap: float = max(
             0.0, float(self.cfg.training.homeostatic_adamw_norm)
         )
+        if resume_trainer_state is not None:
+            if resume_trainer_state.get("homeo_muon_cap") is not None:
+                self.homeo_muon_cap = float(resume_trainer_state["homeo_muon_cap"])
+                self.cfg.training.homeostatic_muon_norm = self.homeo_muon_cap
+            if resume_trainer_state.get("homeo_adamw_cap") is not None:
+                self.homeo_adamw_cap = float(resume_trainer_state["homeo_adamw_cap"])
+                self.cfg.training.homeostatic_adamw_norm = self.homeo_adamw_cap
+
         self._homeo_muon_wd_eff: float = 0.0
         self._homeo_adamw_wd_eff: float = 0.0
         self._last_muon_frob: float = self.init_muon_frob
         self._last_adamw_frob: float = self.init_adamw_frob
         self._refresh_homeostatic_norms()
+        if resume_trainer_state is not None:
+            if resume_trainer_state.get("homeo_muon_wd_eff") is not None:
+                self._homeo_muon_wd_eff = float(resume_trainer_state["homeo_muon_wd_eff"])
+            if resume_trainer_state.get("homeo_adamw_wd_eff") is not None:
+                self._homeo_adamw_wd_eff = float(resume_trainer_state["homeo_adamw_wd_eff"])
+            if resume_trainer_state.get("last_muon_frob") is not None:
+                self._last_muon_frob = float(resume_trainer_state["last_muon_frob"])
+            if resume_trainer_state.get("last_adamw_frob") is not None:
+                self._last_adamw_frob = float(resume_trainer_state["last_adamw_frob"])
 
         # 8. Neocortex FP32 EMA Moving-Belay Shadow Buffers
         self._ema_live_params: list[torch.Tensor] = []
         self._ema_shadow_fp32: list[torch.Tensor] = []
         self._ema_muon_idx: list[int] = []
         self._ema_adamw_idx: list[int] = []
-        self._last_ema_beta_eff: float = 0.0
+        self._shadow_live_backup: list[torch.Tensor] | None = None
+        self._last_ema_beta_eff: float = (
+            float(resume_trainer_state["last_ema_beta_eff"])
+            if (
+                resume_trainer_state is not None
+                and resume_trainer_state.get("last_ema_beta_eff") is not None
+            )
+            else 0.0
+        )
         self.epistemic_board: EpistemicScoreboard | None = None
         if self.cfg.training.epistemic_scoreboard:
             t_ep = self.cfg.training
@@ -414,6 +481,12 @@ class LLMTrainer:
                 min_weight=t_ep.epistemic_min_weight,
                 probation_capacity=t_ep.epistemic_probation_capacity,
             )
+            if resume_trainer_state is not None and isinstance(
+                resume_trainer_state.get("epistemic_state"), dict
+            ):
+                self.epistemic_board.load_state_dict(
+                    resume_trainer_state["epistemic_state"]
+                )
         if self.cfg.training.ema_shadow_decay > 0.0:
             muon_ids = {id(p) for p in self.optimizer.routing.muon_params}
             for idx, p in enumerate(self.raw_model.parameters()):
@@ -450,9 +523,11 @@ class LLMTrainer:
             batch_size=self.cfg.training.device_batch_size,
             seed=0,
         )
+        # Anchor 0-VAL Carnot monitor sequences to shard #0 so appending future training shards
+        # (`extra_data_dirs`) on a continuation run never shifts `carnot_mon_batches`.
         self.carnot_mon_batches = (
             build_fixed_eval_batches(
-                self.train_shards,
+                self.train_shards[:1],
                 self.tokenizer,
                 num_sequences=self.cfg.training.carnot_monitor_sequences,
                 seq_len=self.cfg.data.seq_len,
@@ -806,6 +881,21 @@ class LLMTrainer:
         )
 
     @torch.no_grad()
+    def _compute_current_frob_norms(self) -> tuple[float, float]:
+        """Compute current `(muon_frob, adamw_frob)` without mutating live homeostatic WD state."""
+        m_frob = (
+            _compute_group_frob_norm(self.optimizer.routing.muon_params)
+            if self.optimizer.routing.muon_params
+            else 0.0
+        )
+        a_frob = (
+            _compute_group_frob_norm(self.optimizer.routing.adamw_decay_params)
+            if self.optimizer.routing.adamw_decay_params
+            else 0.0
+        )
+        return m_frob, a_frob
+
+    @torch.no_grad()
     def _refresh_homeostatic_norms(self) -> None:
         """Refresh Muon & AdamW Frobenius norms and Law-12 dead-zone hoop stiffness."""
         gain = float(self.cfg.training.homeostatic_wd_gain)
@@ -926,8 +1016,7 @@ class LLMTrainer:
             if self._ema_live_params:
                 pull = float(self.cfg.training.ema_elastic_pull)
                 if (
-                    self.start_step == 0
-                    and self.cfg.optim.warmup_steps > 0
+                    self.cfg.optim.warmup_steps > 0
                     and step < self.cfg.optim.warmup_steps
                 ):
                     pull *= float(step + 1) / float(self.cfg.optim.warmup_steps)
@@ -983,11 +1072,101 @@ class LLMTrainer:
                 for s, p in zip(self._ema_shadow_fp32, self._ema_live_params)
             ]
             torch._foreach_copy_(self._ema_live_params, shadow_cast)
+            self._shadow_live_backup = backup
         try:
             yield
         finally:
+            self._shadow_live_backup = None
             with torch.no_grad():
                 torch._foreach_copy_(self._ema_live_params, backup)
+
+    @torch.no_grad()
+    def _export_live_model_state_dict(self) -> dict[str, torch.Tensor] | None:
+        """Snapshot exact live plastic weights even while `_shadow_weights_context` is active."""
+        if not self._ema_live_params:
+            return None
+        backup = self._shadow_live_backup
+        if backup is None:
+            return clean_state_dict(self.raw_model.state_dict())
+        cur_shadow = [p.detach().clone() for p in self._ema_live_params]
+        torch._foreach_copy_(self._ema_live_params, backup)
+        try:
+            return {
+                k: t.clone()
+                for k, t in clean_state_dict(self.raw_model.state_dict()).items()
+            }
+        finally:
+            torch._foreach_copy_(self._ema_live_params, cur_shadow)
+
+    def _capture_rng_state(self) -> dict[str, Any]:
+        np_st = np.random.get_state()
+        rng: dict[str, Any] = {
+            "python": random.getstate(),
+            "numpy": [
+                str(np_st[0]),
+                np.asarray(np_st[1], dtype=np.uint32).tobytes(),
+                int(np_st[2]),
+                int(np_st[3]),
+                float(np_st[4]),
+            ],
+            "torch_cpu": torch.get_rng_state(),
+        }
+        if self.device.type == "cuda" and torch.cuda.is_available():
+            rng["torch_cuda"] = torch.cuda.get_rng_state(self.device)
+        return rng
+
+    def _restore_rng_state(self, rng: dict[str, Any] | None) -> None:
+        if not isinstance(rng, dict):
+            return
+        try:
+            if "python" in rng and rng["python"] is not None:
+                py_st = rng["python"]
+                if isinstance(py_st, (list, tuple)) and len(py_st) == 3:
+                    st_inner = (
+                        tuple(py_st[1]) if isinstance(py_st[1], list) else py_st[1]
+                    )
+                    random.setstate((int(py_st[0]), st_inner, py_st[2]))
+            if "numpy" in rng and isinstance(rng["numpy"], (list, tuple)) and len(rng["numpy"]) == 5:
+                np_st = rng["numpy"]
+                raw_keys = np_st[1]
+                keys_arr = (
+                    np.frombuffer(raw_keys, dtype=np.uint32).copy()
+                    if isinstance(raw_keys, (bytes, bytearray))
+                    else np.asarray(raw_keys, dtype=np.uint32)
+                )
+                np.random.set_state((str(np_st[0]), keys_arr, int(np_st[2]), int(np_st[3]), float(np_st[4])))
+            if isinstance(rng.get("torch_cpu"), torch.Tensor):
+                torch.set_rng_state(rng["torch_cpu"].to(device="cpu", dtype=torch.uint8))
+            if (
+                self.device.type == "cuda"
+                and torch.cuda.is_available()
+                and isinstance(rng.get("torch_cuda"), torch.Tensor)
+            ):
+                torch.cuda.set_rng_state(
+                    rng["torch_cuda"].to(device="cpu", dtype=torch.uint8),
+                    self.device,
+                )
+        except Exception:
+            pass
+
+    def _build_trainer_state_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "carnot_state_c": float(self._carnot_state_c),
+            "carnot_val_history": [
+                (int(s), float(v)) for s, v in self._carnot_val_history
+            ],
+            "homeo_muon_cap": float(self.homeo_muon_cap),
+            "homeo_adamw_cap": float(self.homeo_adamw_cap),
+            "homeo_muon_wd_eff": float(self._homeo_muon_wd_eff),
+            "homeo_adamw_wd_eff": float(self._homeo_adamw_wd_eff),
+            "last_muon_frob": float(self._last_muon_frob),
+            "last_adamw_frob": float(self._last_adamw_frob),
+            "last_ema_beta_eff": float(self._last_ema_beta_eff),
+            "rng_state": self._capture_rng_state(),
+        }
+        if self.epistemic_board is not None:
+            payload["epistemic_state"] = self.epistemic_board.state_dict()
+        return payload
 
     def _next_microbatch(
         self, stream_iter: Iterator[Any]
@@ -1013,7 +1192,8 @@ class LLMTrainer:
         else:
             raise TypeError(f"Unsupported BOSBestFitStream batch type: {type(item)!r}")
 
-        if hasattr(self.train_stream, "state_dict") and callable(
+        got_tuple_state = isinstance(item, tuple) and len(item) == 3
+        if not got_tuple_state and hasattr(self.train_stream, "state_dict") and callable(
             getattr(self.train_stream, "state_dict")
         ):
             st = self.train_stream.state_dict()  # type: ignore[attr-defined]
@@ -1223,7 +1403,7 @@ class LLMTrainer:
             live_mon_loss, _, _ = self._extract_loss_bpb(live_mon_res)
 
         with self._shadow_weights_context():
-            self._refresh_homeostatic_norms()
+            shad_m_frob, shad_a_frob = self._compute_current_frob_norms()
             lrs = self.optimizer.current_lrs()
             eval_rec: dict[str, Any] = {
                 "type": "eval",
@@ -1234,8 +1414,8 @@ class LLMTrainer:
                 "flops_so_far": round(self.flops_so_far, 1),
                 "lr_muon": lrs.get("muon", 0.0),
                 "lr_adamw": lrs.get("adamw", 0.0),
-                "muon_frob": round(self._last_muon_frob, 4),
-                "adamw_frob": round(self._last_adamw_frob, 4),
+                "muon_frob": round(shad_m_frob, 4),
+                "adamw_frob": round(shad_a_frob, 4),
                 "loop_gains": [
                     round(float(g), 5) for g in self.raw_model.loop_gain_profile()
                 ],
@@ -1388,6 +1568,11 @@ class LLMTrainer:
             ):
                 last_eval_metrics = self._run_resume_baseline_eval()
                 window_t0 = time.perf_counter()
+
+            if self._resume_rng_state is not None:
+                self._restore_rng_state(self._resume_rng_state)
+                self._resume_rng_state = None
+            self.model.train()
 
             for step in range(self.start_step, max_steps):
                 self.scheduler.step_optimizer(self.optimizer, step)
@@ -1594,7 +1779,7 @@ class LLMTrainer:
 
                     with self._shadow_weights_context():
                         if is_any_eval:
-                            self._refresh_homeostatic_norms()
+                            shad_m_frob, shad_a_frob = self._compute_current_frob_norms()
                             lrs = self.optimizer.current_lrs()
                             eval_rec: dict[str, Any] = {
                                 "type": "eval",
@@ -1604,8 +1789,8 @@ class LLMTrainer:
                                 "flops_so_far": round(self.flops_so_far, 1),
                                 "lr_muon": lrs.get("muon", 0.0),
                                 "lr_adamw": lrs.get("adamw", 0.0),
-                                "muon_frob": round(self._last_muon_frob, 4),
-                                "adamw_frob": round(self._last_adamw_frob, 4),
+                                "muon_frob": round(shad_m_frob, 4),
+                                "adamw_frob": round(shad_a_frob, 4),
                                 "loop_gains": [
                                     round(float(g), 5)
                                     for g in self.raw_model.loop_gain_profile()
@@ -1678,6 +1863,18 @@ class LLMTrainer:
                                         eval_rec["carnot_adamw_mult"] = round(
                                             self._carnot_adamw_mult, 5
                                         )
+                                        next_s = min(done_step, max(0, max_steps - 1))
+                                        if next_s >= self.cfg.optim.warmup_steps:
+                                            eval_rec["lr_muon"] = (
+                                                float(self.cfg.optim.muon_lr)
+                                                * self.scheduler.multiplier(next_s)
+                                                * self._carnot_muon_mult
+                                            )
+                                            eval_rec["lr_adamw"] = (
+                                                float(self.cfg.optim.adamw_lr)
+                                                * self.scheduler.adamw_multiplier(next_s)
+                                                * self._carnot_adamw_mult
+                                            )
                                 elif tcfg.carnot_control:
                                     eval_rec["carnot_c"] = round(
                                         self._carnot_state_c, 5
@@ -1747,6 +1944,21 @@ class LLMTrainer:
                                 if math.isfinite(self.best_core_metric)
                                 else float("-inf")
                             )
+                            full_dl_state = self._dataloader_state
+                            if hasattr(self.train_stream, "state_dict") and callable(
+                                getattr(self.train_stream, "state_dict")
+                            ):
+                                try:
+                                    full_dl_state = self.train_stream.state_dict(  # type: ignore[attr-defined]
+                                        include_buffer=True
+                                    )
+                                except TypeError:
+                                    full_dl_state = self.train_stream.state_dict()  # type: ignore[attr-defined]
+                            live_sd_payload = self._export_live_model_state_dict()
+                            ema_fp32_payload = (
+                                self._ema_shadow_fp32 if self._ema_shadow_fp32 else None
+                            )
+                            trainer_state_payload = self._build_trainer_state_payload()
                             self._in_critical_io = True
                             try:
                                 if is_save_step:
@@ -1756,7 +1968,10 @@ class LLMTrainer:
                                         cfg=self.cfg,
                                         tokenizer_meta=self.tokenizer.metadata(),
                                         optimizer=self.optimizer,
-                                        dataloader_state=self._dataloader_state,
+                                        dataloader_state=full_dl_state,
+                                        live_model_state_dict=live_sd_payload,
+                                        ema_shadow_fp32=ema_fp32_payload,
+                                        trainer_state=trainer_state_payload,
                                         step=done_step,
                                         epoch=self.epoch,
                                         tokens_seen=self.tokens_seen,
@@ -1823,7 +2038,10 @@ class LLMTrainer:
                                                 cfg=self.cfg,
                                                 tokenizer_meta=self.tokenizer.metadata(),
                                                 optimizer=self.optimizer,
-                                                dataloader_state=self._dataloader_state,
+                                                dataloader_state=full_dl_state,
+                                                live_model_state_dict=live_sd_payload,
+                                                ema_shadow_fp32=ema_fp32_payload,
+                                                trainer_state=trainer_state_payload,
                                                 step=done_step,
                                                 epoch=self.epoch,
                                                 tokens_seen=self.tokens_seen,

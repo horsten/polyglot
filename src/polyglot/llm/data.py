@@ -22,7 +22,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from typing import Any
 
+import numpy as np
 import pyarrow.parquet as pq
 import torch
 
@@ -226,8 +228,8 @@ def _pack_bestfit_row(
             pos += remaining
 
 
-class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, int]]]):
-    """Infinite BOS-aligned Best-Fit pretraining stream with `{pq_idx, rg_idx, epoch}` state."""
+class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]]]):
+    """Infinite BOS-aligned Best-Fit pretraining stream with bit-exact checkpointable state."""
 
     def __init__(
         self,
@@ -240,7 +242,7 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, int]
         buffer_size: int = 1000,
         tokenizer_threads: int = 4,
         tokenizer_batch_size: int = 128,
-        resume_state: dict[str, int] | None = None,
+        resume_state: dict[str, Any] | None = None,
     ) -> None:
         if not shards:
             raise ValueError("BOSBestFitStream requires at least 1 parquet shard.")
@@ -265,20 +267,45 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, int]
 
         init_pq = int(resume_state.get("pq_idx", 0)) if resume_state else 0
         init_rg = int(resume_state.get("rg_idx", 0)) if resume_state else 0
+        init_off = int(resume_state.get("text_offset", 0)) if resume_state else 0
         init_epoch = max(1, int(resume_state.get("epoch", 1))) if resume_state else 1
         if init_pq < 0:
             init_pq = 0
         if init_rg < 0:
             init_rg = 0
+        if init_off < 0:
+            init_off = 0
+
+        num_shards = len(self.shards)
+        if init_pq >= num_shards:
+            init_epoch += init_pq // num_shards
+            init_pq = init_pq % num_shards
+            init_rg = 0
+            init_off = 0
 
         self._pq_idx: int = init_pq
         self._rg_idx: int = init_rg
+        self._text_offset: int = init_off
         self._epoch: int = init_epoch
-        self._doc_iter: Iterator[tuple[list[str], int, int, int]] = self._iter_text_batches(
-            start_pq_idx=init_pq,
-            start_rg_idx=init_rg,
-            start_epoch=init_epoch,
-        )
+        self._cached_rg_key: tuple[int, int] | None = None
+        self._cached_rg_texts: list[str] = []
+        self._cached_num_rgs: dict[int, int] = {}
+
+        if resume_state:
+            lens_b = resume_state.get("doc_buffer_lens")
+            toks_b = resume_state.get("doc_buffer_toks")
+            if isinstance(lens_b, (bytes, bytearray)) and isinstance(
+                toks_b, (bytes, bytearray)
+            ):
+                lens = np.frombuffer(lens_b, dtype=np.int32).tolist()
+                toks = np.frombuffer(toks_b, dtype=np.int32).tolist()
+                restored: list[list[int]] = []
+                pos = 0
+                for ln in lens:
+                    nxt = pos + int(ln)
+                    restored.append(toks[pos:nxt])
+                    pos = nxt
+                self._doc_buffer = restored
 
         self._use_pinned_cuda: bool = (
             self.device.type == "cuda" and torch.cuda.is_available()
@@ -307,53 +334,75 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, int]
             else None
         )
 
-    def _iter_text_batches(
-        self,
-        *,
-        start_pq_idx: int,
-        start_rg_idx: int,
-        start_epoch: int,
-    ) -> Iterator[tuple[list[str], int, int, int]]:
+    def _load_rg_texts(self, pq_idx: int, rg_idx: int) -> tuple[list[str], int]:
+        if self._cached_rg_key == (pq_idx, rg_idx):
+            return self._cached_rg_texts, self._cached_num_rgs[pq_idx]
+        pf = pq.ParquetFile(self.shards[pq_idx])
+        if pf.schema_arrow.get_field_index("text") < 0:
+            raise ValueError(
+                f"Parquet shard {self.shards[pq_idx]} does not contain a 'text' column "
+                f"(columns: {pf.schema_arrow.names})."
+            )
+        num_rgs = pf.num_row_groups
+        self._cached_num_rgs[pq_idx] = num_rgs
+        if rg_idx >= num_rgs:
+            return [], num_rgs
+        rg_table = pf.read_row_group(rg_idx, columns=["text"])
+        raw_texts = rg_table.column("text").to_pylist()
+        texts = [t for t in raw_texts if isinstance(t, str)]
+        self._cached_rg_key = (pq_idx, rg_idx)
+        self._cached_rg_texts = texts
+        return texts, num_rgs
+
+    def _next_text_chunk(self) -> list[str]:
         num_shards = len(self.shards)
-        epoch = start_epoch
-        first_epoch = True
-
-        if start_pq_idx >= num_shards:
-            epoch += start_pq_idx // num_shards
-            start_pq_idx = start_pq_idx % num_shards
-            start_rg_idx = 0
-
+        empty_wraps = 0
         while True:
-            yielded_in_pass = False
-            pq_start = start_pq_idx if first_epoch else 0
-            for pq_idx in range(pq_start, num_shards):
-                pf = pq.ParquetFile(self.shards[pq_idx])
-                if pf.schema_arrow.get_field_index("text") < 0:
+            if self._pq_idx >= num_shards:
+                self._pq_idx = 0
+                self._rg_idx = 0
+                self._text_offset = 0
+                self._epoch += 1
+                empty_wraps += 1
+                if empty_wraps > 2:
                     raise ValueError(
-                        f"Parquet shard {self.shards[pq_idx]} does not contain a 'text' column "
-                        f"(columns: {pf.schema_arrow.names})."
+                        f"Parquet shards contain zero valid text rows: {self.shards}"
                     )
-                rg_start = start_rg_idx if (first_epoch and pq_idx == pq_start) else 0
-                for rg_idx in range(rg_start, pf.num_row_groups):
-                    rg_table = pf.read_row_group(rg_idx, columns=["text"])
-                    raw_texts = rg_table.column("text").to_pylist()
-                    texts = [t for t in raw_texts if isinstance(t, str)]
-                    if not texts:
-                        continue
-                    yielded_in_pass = True
-                    for offset in range(0, len(texts), self.tokenizer_batch_size):
-                        chunk = texts[offset : offset + self.tokenizer_batch_size]
-                        yield chunk, pq_idx, rg_idx, epoch
-            if not yielded_in_pass and not first_epoch:
-                raise ValueError(f"Parquet shards contain zero valid text rows: {self.shards}")
-            first_epoch = False
-            epoch += 1
+
+            texts, num_rgs = self._load_rg_texts(self._pq_idx, self._rg_idx)
+            if self._rg_idx >= num_rgs:
+                self._pq_idx += 1
+                self._rg_idx = 0
+                self._text_offset = 0
+                continue
+
+            if self._text_offset >= len(texts):
+                self._rg_idx += 1
+                self._text_offset = 0
+                if self._rg_idx >= num_rgs:
+                    self._pq_idx += 1
+                    self._rg_idx = 0
+                    if self._pq_idx >= num_shards:
+                        self._pq_idx = 0
+                        self._epoch += 1
+                continue
+
+            end = min(len(texts), self._text_offset + self.tokenizer_batch_size)
+            chunk = texts[self._text_offset : end]
+            self._text_offset = end
+            if self._text_offset >= len(texts):
+                self._rg_idx += 1
+                self._text_offset = 0
+                if self._rg_idx >= num_rgs:
+                    self._pq_idx += 1
+                    self._rg_idx = 0
+                    if self._pq_idx >= num_shards:
+                        self._pq_idx = 0
+                        self._epoch += 1
+            return chunk
 
     def _refill_once(self) -> None:
-        text_batch, pq_idx, rg_idx, epoch = next(self._doc_iter)
-        self._pq_idx = pq_idx
-        self._rg_idx = rg_idx
-        self._epoch = epoch
+        text_batch = self._next_text_chunk()
         encoded = self.tokenizer.encode(
             text_batch,
             prepend_bos=True,
@@ -361,17 +410,31 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, int]
         )
         self._doc_buffer.extend(encoded)
 
-    def state_dict(self) -> dict[str, int]:
-        return {
+    def state_dict(self, *, include_buffer: bool = True) -> dict[str, Any]:
+        st: dict[str, Any] = {
             "pq_idx": int(self._pq_idx),
             "rg_idx": int(self._rg_idx),
             "epoch": int(self._epoch),
         }
+        if include_buffer:
+            st["text_offset"] = int(self._text_offset)
+            lens_arr = np.fromiter(
+                (len(d) for d in self._doc_buffer),
+                dtype=np.int32,
+                count=len(self._doc_buffer),
+            )
+            flat_toks: list[int] = []
+            for d in self._doc_buffer:
+                flat_toks.extend(d)
+            toks_arr = np.asarray(flat_toks, dtype=np.int32)
+            st["doc_buffer_lens"] = lens_arr.tobytes()
+            st["doc_buffer_toks"] = toks_arr.tobytes()
+        return st
 
     def __iter__(self) -> BOSBestFitStream:
         return self
 
-    def __next__(self) -> tuple[torch.Tensor, torch.Tensor, dict[str, int]]:
+    def __next__(self) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
         for row_idx in range(self.batch_size):
             _pack_bestfit_row(
                 self._row_buffer[row_idx],
@@ -381,7 +444,7 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, int]
                 buffer_size=self.buffer_size,
             )
 
-        state = self.state_dict()
+        state = self.state_dict(include_buffer=False)
 
         if self._cpu_staging_ring is not None and self._staging_events is not None:
             slot = self._staging_ring_idx

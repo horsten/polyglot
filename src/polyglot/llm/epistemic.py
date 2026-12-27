@@ -388,3 +388,50 @@ class EpistemicScoreboard:
             "epistemic_mean_damped_w": round(mean_damped_w, 4),
             "epistemic_probation_checked": prob_done,
         }
+
+    @torch.no_grad()
+    def state_dict(self) -> dict[str, Any]:
+        """Serialize full scoreboard tables, window counters, and probation queue for resume."""
+        return {
+            "table_bits": self.table_bits,
+            "slot_tag": self.slot_tag.detach().cpu().clone(),
+            "slot_nll": self.slot_nll.detach().cpu().clone(),
+            "slot_step": self.slot_step.detach().cpu().clone(),
+            "slot_weight": self.slot_weight.detach().cpu().clone(),
+            "win_valid": int(self._win_valid.item()),
+            "win_recorded": int(self._win_recorded.item()),
+            "win_hits": int(self._win_hits.item()),
+            "win_rejected": int(self._win_rejected.item()),
+            "win_exonerated": int(self._win_exonerated.item()),
+            "win_damped_active": int(self._win_damped_active.item()),
+            "win_damped_w_sum": float(self._win_damped_w_sum.item()),
+            "probation_rechecks": int(self._probation_rechecks),
+            "probation_queue": [
+                (int(s), x.detach().cpu().clone(), y.detach().cpu().clone())
+                for s, x, y in self._probation_queue
+            ],
+        }
+
+    @torch.no_grad()
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        """Restore scoreboard tables, window counters, and probation queue in-place."""
+        if int(state.get("table_bits", -1)) != self.table_bits:
+            return
+        self.slot_tag.copy_(state["slot_tag"].to(device=self.device, dtype=torch.int32))
+        self.slot_nll.copy_(state["slot_nll"].to(device=self.device, dtype=torch.float16))
+        self.slot_step.copy_(state["slot_step"].to(device=self.device, dtype=torch.int32))
+        self.slot_weight.copy_(state["slot_weight"].to(device=self.device, dtype=torch.float16))
+        self._win_valid.fill_(int(state.get("win_valid", 0)))
+        self._win_recorded.fill_(int(state.get("win_recorded", 0)))
+        self._win_hits.fill_(int(state.get("win_hits", 0)))
+        self._win_rejected.fill_(int(state.get("win_rejected", 0)))
+        self._win_exonerated.fill_(int(state.get("win_exonerated", 0)))
+        self._win_damped_active.fill_(int(state.get("win_damped_active", 0)))
+        self._win_damped_w_sum.fill_(float(state.get("win_damped_w_sum", 0.0)))
+        self._probation_rechecks = int(state.get("probation_rechecks", 0))
+        self._probation_queue.clear()
+        for item in state.get("probation_queue", []) or []:
+            if isinstance(item, (list, tuple)) and len(item) == 3:
+                self._probation_queue.append(
+                    (int(item[0]), item[1].detach().cpu().clone(), item[2].detach().cpu().clone())
+                )

@@ -342,6 +342,7 @@ class LLMTrainingConfig:
     device: str = "auto"
     precision: PrecisionType = "bf16"
     compile: bool = True
+    deterministic: bool = True  # Enforce bitwise-deterministic CUDA/Inductor kernels for bit-exact stop/resume parity
     max_steps: int = 10_000
     device_batch_size: int = 32  # Sequences per micro-batch; tokens/step = device_batch_size * seq_len * grad_accum_steps
     grad_accum_steps: int = 1

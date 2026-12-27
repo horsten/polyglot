@@ -13,6 +13,7 @@ from typing import Any
 os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 import numpy as np
 import torch
@@ -94,13 +95,29 @@ def describe_devices(selected: torch.device | None = None) -> list[dict[str, Any
     return rows
 
 
-def configure_cuda_performance(device: torch.device) -> None:
-    """Bind current CUDA device (avoiding stray contexts on idle GPUs) and enable TF32."""
+def configure_cuda_performance(
+    device: torch.device,
+    *,
+    deterministic: bool = False,
+) -> None:
+    """Bind current CUDA device (avoiding stray contexts on idle GPUs) and configure TF32 / determinism."""
     if device.type == "cuda":
         torch.cuda.set_device(device)
         torch.set_float32_matmul_precision("high")
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
+        if deterministic:
+            os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+            torch.backends.cudnn.deterministic = True
+            torch.backends.cudnn.benchmark = False
+            torch.use_deterministic_algorithms(True, warn_only=False)
+        else:
+            torch.backends.cudnn.deterministic = False
+            torch.use_deterministic_algorithms(False)
+    elif deterministic:
+        torch.use_deterministic_algorithms(True, warn_only=False)
+    else:
+        torch.use_deterministic_algorithms(False)
 
 
 def get_autocast_context(
