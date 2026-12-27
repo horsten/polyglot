@@ -13,12 +13,14 @@ This machine (`hal9001`) has two NVIDIA GPUs whose **PCI bus order** (`nvidia-sm
 | **NVIDIA GeForce RTX 5090** (Blackwell `sm_120`, 32 GB) | `Device 0` | `cuda:1` | `--device 5090` (`auto`) | Primary training GPU (`~335k–368k tok/s` BF16) |
 | **NVIDIA GeForce RTX 4090** (Ada `sm_89`, 24 GB) | `Device 1` | `cuda:0` | `--device 4090` | Evaluation, report backfilling, canary probes & tests |
 
-- **Never disturb an active training run on the RTX 5090**:
-  - For CLI inference, evaluation, or report generation while the 5090 is training, always pass `--device 4090` (or `--device cpu`).
+- **Never disturb an active training run on the RTX 5090 (or RTX 4090)**:
+  - For CLI inference, evaluation, or report generation while the 5090 is training, always pass `--device 4090` (or `--device cpu` / `CUDA_VISIBLE_DEVICES=""` when both GPUs are busy).
   - For `pytest` runs that include CUDA tests while the 5090 is active, restrict visibility to the 4090 in PCI bus order:
     ```bash
     CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 .venv/bin/pytest -q
     ```
+- **Subagent Isolation Default During Live Runs**:
+  - Whenever either GPU is actively training, default code-editing subagents to `Workspace: "branch"` with strict `CUDA_VISIBLE_DEVICES=""` CPU-only execution so the live workspace and GPUs stay untouched; cherry-pick/apply verified subagent commits only at clean run turnovers.
 
 ---
 
@@ -62,6 +64,17 @@ When asked to refresh the inline/side-pane `canary_comparison.html` artifact ins
 1. Run `uv run polyglot report --device 4090 --beams 4` to update `reports/canary_comparison.html` and `reports/canary_comparison.md`.
 2. Serialize the fresh bundle JSON via `polyglot.reporting._bundle_to_json_dict(build_comparison_bundle(...))` and update `<Artifact Directory Path>/canary_comparison.html` using `edit_file` or `write_file` (with `ArtifactMetadata: {UserFacing: true, RequestFeedback: false}` and the allowlisted `https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js` + semantic CSS theme variables).
 
+### Causal Decoder-Only LLM Lane (`polyglot-llm`, `checkpoints_llm/`, `reports/llm_comparison.{html,md}`)
+
+The unified repository also hosts the open-domain causal LLM pretraining & evaluation lane (`ClimbMix-400B` + 22-task DCLM `CORE` + 16-probe Canary v2):
+- **Train / Resume / Report**:
+  ```bash
+  CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 uv run polyglot-llm train --config configs/<preset>.yaml --device 5090
+  CUDA_VISIBLE_DEVICES="" uv run polyglot-llm report   # zero-GPU refresh of reports/llm_comparison.{html,md}
+  ```
+- **Bit-for-Bit Continuation Parity Invariant (`training.deterministic: true`)**: Every post-`35892de` checkpoint serializes full `model_state_dict` ($W_{\text{EMA}}$), `live_model_state_dict` ($W_{\text{live}}$), `ema_shadow_fp32`, `optimizer_state_dict`, `trainer_state`, and buffered `BOSBestFitStream` cursor state so any stop/resume continuation is bit-for-bit indistinguishable (`torch.equal`, `0` ULP) from an uninterrupted run (`tests/test_llm_bit_exact_resume.py`).
+- **Distractor-Guarded Canary Scoring**: Base-model completion canaries (`configs/llm_canaries.yaml`) score on scoped `first_sentence` / `first_line` clauses with `forbidden_before` distractor guards so self-contradictory enumerations (e.g., `"Saturday... Sunday"`) never register false passes.
+
 ---
 
 ## 3. Retired Checkpoint Archiving (`/run/media/th/Library/scratch`)
@@ -73,8 +86,9 @@ Internal NVMe SSD free space is limited (~90 GB), whereas an **8 TB external USB
   - Set `training.archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints` and `training.save_every: 1000` (matching `eval_every: 1000`) in YAML presets.
   - Every `save_every` (`1,000`) steps, `Trainer` atomically renames the outgoing `latest.pt` on the local NVMe SSD (`<0.1 ms`) and moves it to `/run/media/th/Library/scratch/polyglot/checkpoints/<run_name>/step_XXXXXX.pt` on a background thread (`ThreadPoolExecutor(max_workers=1)`).
   - Local NVMe usage stays capped at `best.pt` + `latest.pt` (`~1.2 GB` per active run), GPU training never stalls on USB magnetic disk I/O, and every 1,000-step eval checkpoint remains available for future canary backfilling or retrospective evaluation.
-- **Manual Retirement of Completed Runs**:
-  - Once a run finishes, `latest.pt` can be moved to `/run/media/th/Library/scratch/polyglot/checkpoints/<run_name>/step_050000.pt` while keeping `best.pt`, `config.yaml`, and `metrics.jsonl` in `checkpoints/<run_name>/`.
+- **Manual Retirement of Completed Runs & Pre-Launch NVMe Circuit Breaker (`> 35 GB` Floor)**:
+  - Once a run finishes, `latest.pt` (and inactive `.pt` weights once archived) can be moved to `/run/media/th/Library/scratch/polyglot/{checkpoints,checkpoints_llm}/<run_name>/` (leaving symlinks if convenient for CLI lookups) while keeping `config.yaml` and `metrics.jsonl` locally.
+  - **Pre-Launch NVMe Circuit Breaker**: Check `df -h . /run/media/th/Library` on every autonomous wakeup and before every `train` launch. Whenever local NVMe `/` drops below **`35 GB` free**, proactively retire inactive completed `.pt` files to `/run/media/th/Library/scratch/polyglot/` (`ionice -c 3`) before starting the next run.
   - Note for sandboxed agents: `/run/media/th/Library` is outside the workspace directory, so commands reading or writing `/run/media/th/Library/scratch` require `BypassSandbox: true`.
 
 ---
@@ -108,6 +122,7 @@ All augmented dataset configs (`configs/augmented_60m.yaml`) MUST keep `Helsinki
 
 ## 5. Living Research Monograph, Executive Summary, Append-Only Ledger & Architecture Docs
 
+- **`STATE.md`**: Concise (`< 80`-line) live operational snapshot at repo root updated at run turnovers (helm status, active `tmux %1` / `%3` jobs, `HEAD` SHA, NVMe/archive free space, last 3 `[OUTCOME]`s, and queued runs) for 1-read post-compaction rehydration and quick PI status checks.
 - **`docs/EXECUTIVE_SUMMARY.md`**: High-level executive summary of `polyglot`'s headline quantitative leaderboard, core theoretical & architectural laws, canonical production flagship recipes across all scale brackets, and verbatim side-by-side qualitative translation breakthroughs. Keep this document updated whenever significant new milestones, laws, or flagship records are achieved.
 - **`docs/OPTIMIZER_LAWS_AND_DYNAMICS.md`**: Canonical theoretical monograph containing all empirical findings, derived dynamical laws ($R^* \propto \sqrt{\eta/\lambda}$, $\Delta\theta^* = \sqrt{2\eta\lambda}$, power-law Decay-to-Zero angular cooling, Muon:AdamW interface impedance matching / output inverse-temperature $\beta_{\text{out}} \propto \|e_v\|_2 \cdot \bar{\gamma}_{\text{dec}}$, Neocortex EMA Moving-Belay dynamics, and Law 12 Homeostatic Sphere-Cap WD + Closed-Loop Carnot Thermal-Gap Control), internal SVD/Frobenius audits, and sub-surface qualitative logit analyses. Update this document whenever new controlled ablations or theoretical refinements are completed.
 - **`docs/RESEARCH_LOG.md`**: Strictly **append-only** ledger of immutable pre-registered experimental predictions, falsification criteria, Git commit hashes, and observed outcomes.
@@ -132,8 +147,9 @@ Before starting any controlled ablation, probe, horizon extension, or flagship r
 
 ### 6.2 Append-Only Outcome Recording & Falsification Discipline
 1. **Never Rewrite Past Predictions**: Committed `[PRE-REG]` entries in `docs/RESEARCH_LOG.md` and pre-registered prediction tables in `docs/OPTIMIZER_LAWS_AND_DYNAMICS.md` are **immutable**. Never retroactively adjust predicted bands, delete failed probes, or reframe post-hoc observations as prior predictions.
-2. **Append `[OUTCOME]` Verdicts Explicitly**: When milestones arrive or a run finishes/aborts, append an `[OUTCOME]` block referencing the `[PRE-REG]` ID and marking each claim **`CONFIRMED`**, **`PARTIAL`**, or **`FALSIFIED`** with exact numbers.
+2. **Append Strict Binary `[OUTCOME]` Verdicts**: When milestones arrive or a run finishes/aborts, append an `[OUTCOME]` block referencing the `[PRE-REG]` ID and scoring **every individual numeric prediction strictly `CONFIRMED` or `FALSIFIED`** with exact observed numbers (do not soften a missed numeric threshold as `PARTIAL`; if summarizing a multi-criterion bundle where some passed and some failed, report exact counts e.g. `7/8 CONFIRMED, 1/8 FALSIFIED`).
 3. **Treat Falsifications as First-Class Discoveries**: When a prediction fails (e.g., `evergreen_neocortex_v2`'s `s = 34,000` crossover or `Arm E3`'s container-inertia slowdown), perform an internal tensor/SVD/logit forensic audit to uncover the violated assumption before designing the next experiment.
+4. **Null-Model & Sample-Size Gates Before Naming a Law**: Before elevating an empirical metric correlation or multi-parameter curve fit to a named Law, test against the appropriate stochastic/algebraic null baseline (e.g., zero-drift Brownian/OU window-overlap expectation for EMA inner products) and require Leave-One-Run-Out stability with $N_{\text{runs}} \ge 5 \times \text{DOF}$ across distinct runs for multi-parameter scaling fits.
 
 ### 6.3 Evaluation Hygiene & Proper-Scoring Comparisons
 1. **Compare Proper Unsmoothed `VAL` NLL (`val_loss`)**: Always evaluate and rank runs on unsmoothed `T = 1.0` cross-entropy (`val_loss`), never label-smoothed training/eval loss (`val_smoothed_loss`). When comparing schedules or regularizers with different logit norms, check post-hoc temperature scaling ($T^*$) to separate genuine conditional-distribution improvement from logit miscalibration.
