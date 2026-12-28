@@ -1,22 +1,23 @@
 # STATE.md — Live Operational Snapshot (`polyglot`)
 
-- **Updated**: `2026-12-28 21:44 +0100`
+- **Updated**: `2026-12-29 00:08 +0100`
 - **Helm Status**: **ACTIVE** (`"you have the helm"` — Orchestrator `9de72506-78f8-4195-a46a-28c60dfaf744`)
-- **Git `HEAD`**: committing `PR-92` `[OUTCOME]` (`6/8`, `Law 12m` `6.85x` `2x2` ANOVA synergy), `Review 06` (`53/53` runs), & `PR-93` `[PRE-REG]` (on top of `d897d2b`)
-- **Disk Headroom**: Local NVMe `/` = **`56 GB` free** (`> 35 GB` circuit-breaker floor); Archive `/run/media/th/Library` = **`2.6 TB` free**
+- **Git `HEAD`**: committing `PR-86 @ 300k` `[OUTCOME-MILESTONE]` + `Review 05` `PR-15` `[OUTCOME-ERRATUM]` (on top of `2c17b27`)
+- **Disk Headroom**: Local NVMe `/` = **`52 GB` free** (`> 35 GB` circuit-breaker floor); Archive `/run/media/th/Library` = **`2.6 TB` free**
 
 ## Active GPU Jobs (`tmux`)
 - **`tmux %1` — RTX 5090 (`PCI_BUS_ID=0`, `32 GB`)**:
   - **Run**: **`PR-86`** (`configs/llm_235m_d16_unified_gold_cool_condense_360k.yaml`, `196,000 -> 360,000` `11.80B`-Token Gold Marathon running `Law 12k`)
-  - **Progress**: Passed **`s = 287,200 / 360,000` (`79.8%` complete = `9.41B` unique tokens, `val_bpb = 0.81512`, `val_nll = 2.67620`, `ppl = 14.53`, cleared `360k <= 0.8155` falsification bar `76k` steps early!, `280k CORE = 0.1875`, `285k CORE = 0.1858`, peak `0.1903 @ 215k`; `~2h 15m` to `s = 300,000` `9.83B`-token iso-`GPT-2` milestone!)**
+  - **Progress**: **CONFIRMED `s = 300,000` (`9.830B` unique tokens = iso-OpenAI `GPT-2`!) milestone (`3/3` thresholds: `val_bpb = 0.81474` in `[0.8065, 0.8150]`, `ppl = 14.512`, `CORE = 0.18769 > GPT-2 Medium 355M`, `lr_muon = 1.011e-4`, `SRank = 126.64`, peak `CORE = 0.1903 @ 215k`; ETA `~06:40 +0100` for `360k`)**
 - **`tmux %3` — RTX 4090 (`PCI_BUS_ID=1`, `24 GB`)**:
-  - **Run**: Launching **`PR-93`** (`configs/llm_235m_d16_condense_i_full2d_nonorm_cool_1k_196k.yaml`, `234.94M` `d16 K* = 2` `184,000 -> 196,000` Full `2D` Reset With Protected Norms `M=1.00, E=1.00, N=0.00` vs. `PR-85b` `M=0.50, E=0.50, N=0.00`, deconfounding `alpha in {0.0, 0.5, 1.0}` at fixed `N=0.0`), ETA `~00:50 +0100`
+  - **Run**: **`PR-93`** (`configs/llm_235m_d16_condense_i_full2d_nonorm_cool_1k_196k.yaml`, `234.94M` `d16 K* = 2` `184,000 -> 196,000` Full `2D` Reset With Protected Norms `M=1.00, E=1.00, N=0.00` vs. `PR-85b` `M=0.50, E=0.50, N=0.00`)
+  - **Progress**: Passed **`s = 193,500 / 196,000` (`192k = 0.82130 bpb, CORE = 0.18753`; `193k = 0.82114 bpb`; ETA `~00:44 +0100`)**
 - **`tmux %0`**: Antigravity host session (**never touch**)
 
-## Last 3 Recorded `[OUTCOME]`s (`docs/RESEARCH_LOG.md`)
-1. **`PR-92` (`234.94M` `d16` `184k -> 196k` Pure `Embed`-Only Condensation `M=0.00, E=0.50, N=0.00`, Pre-Reg `d897d2b`)**: `6/8 CONFIRMED, 2/8 FALSIFIED` — Closed the `2 x 2` `(Muon x Embed)` ANOVA (**`Law 12m`**): `190k` interaction **`I_{M x E} = -0.760` mnats (`85.4%` of `-0.890`-mnat gain = `6.85x` sum-of-parts!)**, while omitting `Muon` condensation prevented `CORE` from reaching `GPT-2 Medium 355M` at `0 / 4` evals (`196k CORE = 0.1838` vs `PR-91` `0.1875` & `PR-85b` `0.1888`) and reached `0.82083 bpb` (`2.10M = 0.82848`).
-2. **`PR-91` (`234.94M` `d16` `184k -> 196k` Pure `Muon`-Only Condensation `M=0.50, E=0.00, N=0.00`, Pre-Reg `af27648`)**: `6/9 CONFIRMED, 3/9 FALSIFIED` — `0.82103 bpb` (`+1.13` mnats vs `PR-85b`) & `CORE = 0.1875 > GPT-2 Medium 355M`.
-3. **`PR-90` (`110.15M` `d12 K* = 3` `0 -> 24k` From-Scratch Step-0 Wake-Consolidate Probe, Pre-Reg `ed27bcc`)**: `4/8 CONFIRMED, 4/8 FALSIFIED` — `+13.91`-mnat drag uncovered **`Law 12l`** sign-inversion transition (`61/72 > 0` $\to$ `71/72 < 0`).
+## Last 3 Recorded `[OUTCOME]`s & Reviews (`docs/RESEARCH_LOG.md`)
+1. **`PR-86 @ 300,000` (`9.83B`-Token Iso-`GPT-2` Milestone, Pre-Reg `80df5a2`)**: `3/3` intermediate `300k` thresholds `CONFIRMED` (`0.81474 bpb`, `ppl = 14.512`, `CORE = 0.1877`, `SRank = 126.64`).
+2. **`Review 06` (`f2bb5de`) & `Review 05` Pass 1+2 (`2c17b27`)**: Both external reviews + symmetric counter-audits + CoT-redaction governance (`docs/REVIEWER_TRUST_AND_AUDIT_GOVERNANCE.md`, `0/167` redactions on `Review 05`) + CPU `Law 13c` band-stop dissociation proof (`Neo -25.9 pp p=0.001` vs. `PR-11 -0.9 pp p=1.00`) completed and committed.
+3. **`PR-92` (`234.94M` `d16` `184k -> 196k` Pure `Embed`-Only `M=0.00, E=0.50, N=0.00`, Pre-Reg `d897d2b`)**: `6/8 CONFIRMED, 2/8 FALSIFIED` (`190k` interaction `I_{M x E} = -0.760` mnats; `196k = 0.82083 bpb, CORE = 0.1838`).
 
-## Queued Next
-- Check **`PR-86` `s = 300,000` (`9.83B`-token = iso-OpenAI `GPT-2`!)** pre-registered milestone (`[0.8065, 0.8150 bpb]`) in `~2h 18m` and fold `PR-93` (`alpha in {0.0, 0.5, 1.0}` at fixed `N=0.0`) into `Review 06` (`54/54` runs).
+## Queued Next (At `PR-93` `196k` RTX 4090 Turnover, `~00:44 +0100`)
+1. Score `PR-93` (`196k`), execute `scratch/run_review06_p1_p2_p3_4090.py` (`P1` cross-Hessian/norm snap, `P3` `ReLU^2` matched-norm random null, `P2` same-4090 paired per-item `CORE` bootstrap + calibrated `BoolQ`), cherry-pick verified `muon_equipartition` branch from subagent `dd044992`, and pre-register + launch **`PR-94` (Angular Equipartition Muon)** on RTX 4090!
