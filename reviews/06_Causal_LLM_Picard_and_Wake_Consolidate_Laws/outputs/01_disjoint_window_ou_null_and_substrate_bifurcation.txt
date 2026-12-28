@@ -141,3 +141,15 @@ Decomposing 1D norm vectors by architectural role exposes a surgical Law-8 vs. s
   softmax readout directly (Law 8 inverse-temperature servo beta_out ~ ||e_v||_2 * gamma_final),
   accounting for 81.0%-87.2% of squared 1D norm motion at cos = +0.996 to +0.998, whereas internal
   scale-invariant `inner_loop_norms` mean-revert slightly (cos = -0.12 to -0.13)!
+
+
+6. LAW 12l — EARLY-TO-LATE SIGN-INVERSION PHASE TRANSITION OF DISJOINT-WINDOW AUTOCORRELATION (PR-90, 4k -> 24k)
+----------------------------------------------------------------------------------------------------------------
+  Archived full-state `(W_live, W_EMA)` checkpoints from from-scratch `PR-90` (`110.15M d12 K*=3`, `0 -> 24,000`,
+  `belay_snap_every = 2000, M=0.50, E=0.50, N=0.00` vs. `PR-78` `0.90895 vs 0.90471 bpb` = `+13.91` mnats drag):
+   4000-> 8000->12000 | Muon cos(Δ1L,Δ2L)=-0.1045 cos(δW1,Δ2L)=-0.0333 (69/72<0, ||δW1_pre||=81.9, ||Δ2L||=242.1) | Embed cos(δW1,Δ2L)=+0.1306 | final_norm=+0.9727 | loop_norms=+0.2355
+   8000->12000->16000 | Muon cos(Δ1L,Δ2L)=-0.0463 cos(δW1,Δ2L)=-0.0122 (60/72<0, ||δW1_pre||=51.2, ||Δ2L||=146.4) | Embed cos(δW1,Δ2L)=+0.1752 | final_norm=+0.9937 | loop_norms=+0.1227
+  12000->16000->20000 | Muon cos(Δ1L,Δ2L)=-0.0074 cos(δW1,Δ2L)=+0.0022 (22/72<0 [50/72>0!], ||δW1_pre||=34.1, ||Δ2L||=95.5) | Embed cos(δW1,Δ2L)=+0.1990 | final_norm=+0.9967 | loop_norms=+0.0931
+  16000->20000->24000 | Muon cos(Δ1L,Δ2L)=+0.0122 cos(δW1,Δ2L)=+0.0065 (11/72<0 [61/72>0!], ||δW1_pre||=25.3, ||Δ2L||=69.8) | Embed cos(δW1,Δ2L)=+0.2037 | final_norm=+0.9972 | loop_norms=+0.0783
+  (Compare late-stage PR-87a 62000->64000->66000 on identical 110.15M d12 K*=3 container:
+   62000->64000->66000 | Muon cos(Δ1L,Δ2L)=-0.0826 cos(δW1,Δ2L)=-0.0835 (71/72<0, -23.3σ) | Embed cos(δW1,Δ2L)=+0.0024 | final_norm=+0.9975 | loop_norms=-0.1215)

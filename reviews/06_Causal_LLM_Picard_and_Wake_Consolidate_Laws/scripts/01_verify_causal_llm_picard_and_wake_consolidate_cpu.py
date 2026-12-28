@@ -31,7 +31,7 @@ CKPT_ROOT = (
     else Path("/home/th/src/polyglot/checkpoints_llm")
 )
 
-# 50 completed Causal LLM pre-registered runs (PR-50 .. PR-89; note PR-83 superseded at 184k by PR-84..86)
+# 51 completed Causal LLM pre-registered runs (PR-50 .. PR-90; note PR-83 superseded at 184k by PR-84..86)
 COMPLETED_PREREG_RUNS: list[tuple[str, str, str]] = [
     ("PR-50", "664957b", "llm_47m_wsd_baseline_6k"),
     ("PR-51", "664957b", "llm_47m_carnot_v43_6k"),
@@ -83,6 +83,7 @@ COMPLETED_PREREG_RUNS: list[tuple[str, str, str]] = [
     ("PR-88a", "d3cab4f", "llm_110m_d12_k3_condense_a_control_72k"),
     ("PR-88b", "d3cab4f", "llm_110m_d12_k3_condense_b_law12k_72k"),
     ("PR-89", "7df7da6", "llm_110m_d12_k3_condense_c_unthrottled_2k_72k"),
+    ("PR-90", "ed27bcc", "llm_110m_d12_k3_fromscratch_condense_2k_24k"),
 ]
 
 
@@ -299,6 +300,7 @@ def main() -> None:
     _, ev88a = load_metrics("llm_110m_d12_k3_condense_a_control_72k")
     _, ev88b = load_metrics("llm_110m_d12_k3_condense_b_law12k_72k")
     _, ev89 = load_metrics("llm_110m_d12_k3_condense_c_unthrottled_2k_72k")
+    _, ev90 = load_metrics("llm_110m_d12_k3_fromscratch_condense_2k_24k")
 
     # Post-snap residual thermal gap entering 190k->191k linear cooldown:
     # PR-84d full alpha=1.0 snap zeroes gap_0; PR-84c alpha_M=alpha_E=0.5 quenches ~75% of 13.1 mnat pre-snap gap (~3.27 mnats)
@@ -358,6 +360,12 @@ def main() -> None:
         f"Ctrl(87a+88a)={ev88a[72000]['val_bpb']:.5f} (meanCORE={m88a:.5f}) | "
         f"UnThrottled2k(89)={ev89[72000]['val_bpb']:.5f} ({(ev89[72000]['val_loss']-ev88a[72000]['val_loss'])*1000:+.2f}m, meanCORE={m89:.5f}) | "
         f"Cool1k(87b+88b)={ev88b[72000]['val_bpb']:.5f} ({(ev88b[72000]['val_loss']-ev88a[72000]['val_loss'])*1000:+.2f}m, meanCORE={m88b:.5f})"
+    )
+    _, ev78_early = load_metrics("llm_110m_d12_unified_looped_k3_relusq_carnot_24k")
+    print(
+        f"  Law 12l Step-0 Negative-Control Sign Test (d12 K=3 0->24k): "
+        f"PR-78(ctrl)={ev78_early[24000]['val_bpb']:.5f} -> PR-90(step0_2k)={ev90[24000]['val_bpb']:.5f} "
+        f"({(ev90[24000]['val_loss']-ev78_early[24000]['val_loss'])*1000:+.2f} mnats drag while 16k->24k 61/72 Muon>0 & Embed=+0.204>0)"
     )
 
     # ------------------------------------------------------------------

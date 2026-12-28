@@ -3,7 +3,7 @@ REVIEW 06 — OUTPUT 02: ZERO-HARKING GIT PRE-REG LEDGER (PR-50..PR-88b), 65,536
 PASS-1->PASS-2 ReLU^2 AMBIGUITY X-RAY, & LAWS 12j / 12k FACTORIAL + CROSS-SCALE DATA
 ==========================================================================================
 
-1. IMMUTABLE GIT [PRE-REG] SHA VS. METRICS.JSONL WALL-TIME AUDIT (50/50 COMPLETED RUNS)
+1. IMMUTABLE GIT [PRE-REG] SHA VS. METRICS.JSONL WALL-TIME AUDIT (51/51 COMPLETED RUNS)
 ------------------------------------------------------------------------------------------
   PR-ID    | Pre-Reg  | Commit UTC           | Run First-Step UTC   | Final Eval UTC       | Steps  | Final bpb | Gate
   PR-50    | 664957b  | 2026-12-26 01:38:30Z | 2026-12-26 01:40:45Z | 2026-12-26 01:53:35Z |   6000 |   1.07402 | PASS (commit < step_start)
@@ -56,9 +56,10 @@ PASS-1->PASS-2 ReLU^2 AMBIGUITY X-RAY, & LAWS 12j / 12k FACTORIAL + CROSS-SCALE 
   PR-88a   | d3cab4f  | 2026-12-28 05:17:44Z | 2026-12-28 05:20:26Z | 2026-12-28 06:21:58Z |  72000 |   0.87640 | PASS (commit < step_start)
   PR-88b   | d3cab4f  | 2026-12-28 05:17:44Z | 2026-12-28 06:27:08Z | 2026-12-28 07:28:41Z |  72000 |   0.87537 | PASS (commit < step_start)
   PR-89    | 7df7da6  | 2026-12-28 07:41:37Z | 2026-12-28 07:43:39Z | 2026-12-28 09:46:44Z |  72000 |   0.87619 | PASS (commit < step_start)
+  PR-90    | ed27bcc  | 2026-12-28 10:00:05Z | 2026-12-28 10:00:38Z | 2026-12-28 13:56:05Z |  24000 |   0.90895 | PASS (commit < step_start)
   --- Superseded / Currently Active Autonomous Runs on hal9001 ---
   PR-83    | a955bd2  | 2026-12-27 15:46:16Z | Superseded at s=184,000 after serendipitous condensation discovery -> PR-84..86
-  PR-86    | 80df5a2  | 2026-12-28 02:57:38Z | ACTIVE on RTX 5090 (196k->360k Law 12k Gold Marathon; passed 231k @ 0.81744 bpb, CORE=0.1903@215k & 0.1900@225k)
+  PR-86    | 80df5a2  | 2026-12-28 02:57:38Z | ACTIVE on RTX 5090 (196k->360k Law 12k Gold Marathon; passed 253k @ 0.81649 bpb, 240k CONFIRMED, CORE=0.1903@215k)
 
 2. 0-ULP BIT-FOR-BIT CONTINUATION PARITY INVARIANT (COMMIT 35892de)
 ------------------------------------------------------------------------------------------
@@ -406,3 +407,7 @@ Bucket D. Truly Open Ambiguous (H_P1>3.8 & H_P2>3.8) [n=20688]:
   VAL 2M: bpb=0.88357 | nll=2.89898 (ppl=18.16, ΔNLL_2M=-0.71 mnats vs PR-88a) | T*_val(262k)=0.9850 | cal_gain_bpb=0.00021
   SVD   : #2D=72 | ||W||=526.36 | ||E||=281.01 | gamma_final=2.5370 | SRank=100.50 (13.09%) | GD_spikes=22.07
   CORE (22 tasks x 250 = 5,500 items): CORE=0.1481 ({66k..72k} 4-eval mean=0.14695 vs Ctrl 0.14698 & PR-88b 0.14450; boolq=-0.18947) | CANARY: 6/16 (37.5%)
+
+  F. Negative-Control From-Scratch Step-0 Condensation PR-90 (0 -> 24,000 vs PR-78, 4/8 CONFIRMED, 4/8 FALSIFIED -> Law 12l):
+    PR-78 (0->24k Control, snap=0)          : S_Muon=104.56 | 6k bpb=1.00766 (CORE=0.0779) | 18k bpb=0.91811 (CORE=0.1142) | 24k 1M bpb=0.90471 (2M=0.91220, CORE=0.1344, SRank=104.22)
+    PR-90 (0->24k Step-0 2k M=.5,E=.5,N=0)  : S_Muon= 97.48 | 6k bpb=1.00733 (CORE=0.0972) | 18k bpb=0.92146 (CORE=0.1304) | 24k 1M bpb=0.90895 (+13.91 mnat, 2M=0.91627 [+13.38 mnat], CORE=0.1291, SRank=103.10, T*=0.9873)
