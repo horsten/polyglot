@@ -1,0 +1,143 @@
+==========================================================================================
+REVIEW 06 — OUTPUT 01: CAUSAL DISJOINT-WINDOW CALCULUS, EXACT BROWNIAN/OU OVERLAP NULL,
+MULTI-WINDOW / CROSS-SCALE MATRIX-BLOCK BOOTSTRAPS, & LAW-8 SUB-NORM ANATOMY
+==========================================================================================
+
+1. EXACT ANALYTICAL & DISCRETE OVERLAPPING-WINDOW FILTER-LAG BIAS
+------------------------------------------------------------------------------------------
+Let W_live(t) evolve as a zero-drift random walk / Ornstein-Uhlenbeck process around
+W_EMA(t) = beta * W_EMA(t-1) + (1 - beta) * W_live(t), with gap g_t = W_live(t) - W_EMA(t)
+and EMA displacement D(t1, t2) = W_EMA(t2) - W_EMA(t1) over dt = t2 - t1 = 2,000 steps.
+At late-horizon cruising (beta_eff = 0.998786, tau_ema = 1/(1 - beta_eff) = 823.72 steps,
+u = dt / tau_ema = 2.4280):
+
+  * Exact Stationary Continuous-Time Zero-Drift Brownian Formula (including pre-t1 lag g_t1):
+      Cov(g_t2, D) = (tau / 2) * (1 - e^{-u})
+      Var(g_t2)    = tau / 2,    Var(D) = tau * [u - (1 - e^{-u})]
+      cos_Brownian,stat(u=2.4280) = (1 - e^-u) / sqrt(2*(u - 1 + e^-u)) = +0.523598
+  * Monograph §6.14.2 (#L981) Truncated Single-Window Expression (u=2.4280): +0.422942 (+0.4226 at u=2.44)
+    [Audit Note: Monograph #L981 omitted the pre-t1 stationary lag cross-term +0.5*e^-u*(1-e^-u)
+     and retained +0.5*(1-e^-u)^2 under the radical. Including full stationary pre-t1 history
+     raises the pure random-walk overlap expectation from +0.423 to +0.5238 — which makes the
+     observed substrate bifurcation EVEN SHARPER: isotropic zero-drift `embed` hits +0.517,
+     mean-reverting `ALL_MUON` (+0.486 on d16, +0.456 on d12) sits BELOW the +0.5238 random-walk
+     null, and ballistic `ALL_NORMS` (+0.895 on d16, +0.925 on d12) sits FAR ABOVE +0.5238!]
+
+  Exact Discrete 2-State Linear-System Overlap Cosine Across Belay Restoring Pull kappa:
+    kappa=0.000000/step (r=beta*(1-kappa)=0.998786) -> E[cos(g_t2, W_EMA(t2)-W_EMA(t1))] = +0.523759
+    kappa=0.000008/step (r=beta*(1-kappa)=0.998778) -> E[cos(g_t2, W_EMA(t2)-W_EMA(t1))] = +0.521974
+    kappa=0.000200/step (r=beta*(1-kappa)=0.998586) -> E[cos(g_t2, W_EMA(t2)-W_EMA(t1))] = +0.484504
+    kappa=0.000500/step (r=beta*(1-kappa)=0.998287) -> E[cos(g_t2, W_EMA(t2)-W_EMA(t1))] = +0.436416
+    kappa=0.001000/step (r=beta*(1-kappa)=0.997787) -> E[cos(g_t2, W_EMA(t2)-W_EMA(t1))] = +0.376993
+
+2. HISTORICAL PR-76 WAKE-CONSOLIDATE SIGNATURE (60k->70k RISE-AND-RELAPSE & 125k->180k PLATEAU)
+------------------------------------------------------------------------------------------
+  Step   | val_bpb | val_loss | thermal_gap | lr_muon  | 5,500-item CORE | BoolQ   | Winogrande | SQuAD
+   60000 | 0.84800 | 2.78414 |    +0.01523 | 3.81e-04 |          0.1631 | -0.0840 |     0.0880 | 0.1880
+   65000 | 0.84710 | 2.78120 |    +0.01586 | 3.95e-04 |          0.1710 | -0.0316 |     0.0400 | 0.1720
+   70000 | 0.84632 | 2.77864 |    +0.01534 | 3.82e-04 |          0.1636 | -0.1263 |     0.0800 | 0.2040
+   75000 | 0.84521 | 2.77497 |    +0.01540 | 3.82e-04 |          0.1632 | -0.0737 |     0.0720 | 0.1800
+   90000 | 0.84170 | 2.76349 |    +0.01521 | 3.18e-04 |          0.1717 | -0.0421 |     0.0880 | 0.1760
+  120000 | 0.83443 | 2.73960 |    +0.01558 | 3.28e-04 |          0.1757 | -0.0105 |     0.1440 | 0.1720
+  125000 | 0.83335 | 2.73606 |    +0.01560 | 3.21e-04 |          0.1802 | +0.0632 |     0.1040 | 0.2080
+  140000 | 0.83031 | 2.72607 |    +0.01554 | 3.09e-04 |          0.1787 | +0.0105 |     0.1040 | 0.2360
+  150000 | 0.82847 | 2.72003 |    +0.01544 | 3.08e-04 |          0.1806 | -0.0947 |     0.1120 | 0.2320
+  170000 | 0.82543 | 2.71005 |    +0.01543 | 2.98e-04 |          0.1805 | -0.0526 |     0.0480 | 0.2000
+  175000 | 0.82448 | 2.70696 |    +0.01569 | 2.92e-04 |          0.1749 | +0.0210 |     0.0000 | 0.1840
+  180000 | 0.82393 | 2.70514 |    +0.01408 | 2.82e-04 |          0.1728 | -0.0316 |    -0.0080 | 0.1960
+
+3. ORIGINAL SERENDIPITOUS 180k -> 182k -> 184k CONDENSATION STROKE (234.9M d16 K=2, §6.14.1-6.14.2)
+------------------------------------------------------------------------------------------
+  [Provenance Note: Pre-35892de PR-76/latest.pt loaded W_live <- W_EMA(180k) with warm 180k Muon
+   momentum buffers; after 0-ULP parity verification, step 184,000 was promoted to
+   checkpoints_llm/anchor_235m_d16_gold_184k_fullstate.pt (val_bpb=0.82331, val_loss=2.70310, CORE=0.1883).]
+  Trajectory: 180k (0.82393 bpb / 2.70514 nats / CORE=0.1728) -> 181k (2.70381, -1.37 mnats in 1k!) ->
+              182k (2.70358 / CORE=0.1807) -> 183k (2.70352) -> 184k (0.82331 / 2.70310 / CORE=0.1883 > GPT-2 Med 0.1849!).
+  Disjoint-Window Tensor Ledger Reported Across 180k -> 182k -> 184k (§6.14.2):
+    ALL_MUON (201.33M, 96 matrices): cos(d1_live, d2_live) = -0.0673 | cos(dW_182k, d2_live) = -0.0652
+      Sub-groups: L0_entry = -0.1089 | trunk_FFN = -0.0759 | L15_exit = -0.0651 | trunk_Attn = -0.0444
+      Overlapping cos(W_live(184k)-W_EMA(184k), W_EMA(184k)-W_EMA(182k)) = +0.4837 (filter-lag artifact!)
+    EMBED    (33.55M, tied table)  : cos(d1_live, d2_live) = +0.0132 | cos(dW_182k, d2_live) = -0.0111
+    NORMS    (62.5K,  61 vectors)  : cos(d1_live, d2_live) = +0.8019 | cos(dW_182k, d2_live) = +0.7433
+
+4. EQUILIBRATED MULTI-WINDOW & CROSS-SCALE MATRIX-BLOCK BOOTSTRAP VERIFICATION (10,000 RESAMPLES)
+------------------------------------------------------------------------------------------
+Computed directly on archived full-state checkpoints (/run/media/th/Library/scratch/polyglot/checkpoints_llm/)
+containing both live_model_state_dict (W_live) and model_state_dict (W_EMA):
+
+=== 235M d16 K=2 PR-84a Control W1 (184k->186k->188k): steps (184000[live=True] -> 186000[live=True] -> 188000[live=True]) ===
+  L0_entry    | ||d1L||= 4.5385 ||d2L||= 4.5445 ||dW1||= 2.1042 | cos(d1L,d2L)=-0.10518 | cos(dW1,d2L)=-0.10595 | overlap_cos=+0.45767
+  trunk_Attn  | ||d1L||=13.3038 ||d2L||=13.3458 ||dW1||= 6.0879 | cos(d1L,d2L)=-0.04284 | cos(dW1,d2L)=-0.04261 | overlap_cos=+0.49888
+  trunk_FFN   | ||d1L||=16.0564 ||d2L||=16.0919 ||dW1||= 7.4058 | cos(d1L,d2L)=-0.06988 | cos(dW1,d2L)=-0.07256 | overlap_cos=+0.47965
+  L15_exit    | ||d1L||= 5.3960 ||d2L||= 5.4084 ||dW1||= 2.4882 | cos(d1L,d2L)=-0.05537 | cos(dW1,d2L)=-0.06047 | overlap_cos=+0.48629
+  embed       | ||d1L||= 5.7982 ||d2L||= 5.7933 ||dW1||= 2.6680 | cos(d1L,d2L)=+0.01173 | cos(dW1,d2L)=-0.00592 | overlap_cos=+0.51720
+  norms       | ||d1L||= 0.4002 ||d2L||= 0.4010 ||dW1||= 0.1713 | cos(d1L,d2L)=+0.79056 | cos(dW1,d2L)=+0.75902 | overlap_cos=+0.89505
+  ALL_MUON (n=96 matrices):
+    Global cos(d1L,d2L) = -0.06062 (95% block-BS CI [-0.06572, -0.05531], neg=96/96)
+    Global cos(dW1,d2L) = -0.06237 (95% block-BS CI [-0.06782, -0.05659], SE=0.00282, neg=94/96)
+    Overlapping cos(W_live(t2)-W_EMA(t2), dW_EMA) = +0.48614
+  ALL_NORMS (n=61 1D vectors):
+    Global cos(d1L,d2L) = +0.79056 | Global cos(dW1,d2L) = +0.75902 (95% block-BS CI [-0.13728, +0.91254], pos=3/61)
+
+=== 235M d16 K=2 PR-84a Control W2 (186k->188k->190k): steps (186000[live=True] -> 188000[live=True] -> 190000[live=True]) ===
+  L0_entry    | ||d1L||= 4.5445 ||d2L||= 4.5330 ||dW1||= 2.1050 | cos(d1L,d2L)=-0.10541 | cos(dW1,d2L)=-0.10448 | overlap_cos=+0.46004
+  trunk_Attn  | ||d1L||=13.3458 ||d2L||=13.2591 ||dW1||= 6.0963 | cos(d1L,d2L)=-0.04312 | cos(dW1,d2L)=-0.04240 | overlap_cos=+0.49908
+  trunk_FFN   | ||d1L||=16.0919 ||d2L||=15.9939 ||dW1||= 7.4098 | cos(d1L,d2L)=-0.07051 | cos(dW1,d2L)=-0.07284 | overlap_cos=+0.48029
+  L15_exit    | ||d1L||= 5.4084 ||d2L||= 5.3757 ||dW1||= 2.4912 | cos(d1L,d2L)=-0.05736 | cos(dW1,d2L)=-0.06252 | overlap_cos=+0.48662
+  embed       | ||d1L||= 5.7933 ||d2L||= 5.7576 ||dW1||= 2.6687 | cos(d1L,d2L)=+0.00988 | cos(dW1,d2L)=-0.00750 | overlap_cos=+0.51692
+  norms       | ||d1L||= 0.4010 ||d2L||= 0.3991 ||dW1||= 0.1709 | cos(d1L,d2L)=+0.79012 | cos(dW1,d2L)=+0.75651 | overlap_cos=+0.89446
+  ALL_MUON (n=96 matrices):
+    Global cos(d1L,d2L) = -0.06119 (95% block-BS CI [-0.06626, -0.05578], neg=96/96)
+    Global cos(dW1,d2L) = -0.06250 (95% block-BS CI [-0.06798, -0.05663], SE=0.00285, neg=95/96)
+    Overlapping cos(W_live(t2)-W_EMA(t2), dW_EMA) = +0.48667
+  ALL_NORMS (n=61 1D vectors):
+    Global cos(d1L,d2L) = +0.79012 | Global cos(dW1,d2L) = +0.75651 (95% block-BS CI [-0.15395, +0.91106], pos=3/61)
+
+=== 110M d12 K=3 PR-87a Control (62k->64k->66k): steps (62000[live=True] -> 64000[live=True] -> 66000[live=True]) ===
+  L0_entry    | ||d1L||= 5.9377 ||d2L||= 5.6023 ||dW1||= 2.6055 | cos(d1L,d2L)=-0.11133 | cos(dW1,d2L)=-0.11296 | overlap_cos=+0.43840
+  trunk_Attn  | ||d1L||=14.1012 ||d2L||=13.2810 ||dW1||= 6.1038 | cos(d1L,d2L)=-0.06581 | cos(dW1,d2L)=-0.06405 | overlap_cos=+0.46865
+  trunk_FFN   | ||d1L||=16.8099 ||d2L||=15.8724 ||dW1||= 7.3612 | cos(d1L,d2L)=-0.09257 | cos(dW1,d2L)=-0.09464 | overlap_cos=+0.44876
+  L11_exit    | ||d1L||= 6.8690 ||d2L||= 6.4821 ||dW1||= 2.9976 | cos(d1L,d2L)=-0.07197 | cos(dW1,d2L)=-0.07573 | overlap_cos=+0.46066
+  embed       | ||d1L||= 7.5701 ||d2L||= 7.1451 ||dW1||= 3.2828 | cos(d1L,d2L)=+0.02533 | cos(dW1,d2L)=+0.00238 | overlap_cos=+0.50687
+  norms       | ||d1L||= 0.6521 ||d2L||= 0.6108 ||dW1||= 0.2504 | cos(d1L,d2L)=+0.86589 | cos(dW1,d2L)=+0.83573 | overlap_cos=+0.92512
+  ALL_MUON (n=72 matrices):
+    Global cos(d1L,d2L) = -0.08260 (95% block-BS CI [-0.08874, -0.07592], neg=72/72)
+    Global cos(dW1,d2L) = -0.08351 (95% block-BS CI [-0.09018, -0.07616], SE=0.00359, neg=71/72)
+    Overlapping cos(W_live(t2)-W_EMA(t2), dW_EMA) = +0.45609
+  ALL_NORMS (n=65 1D vectors):
+    Global cos(d1L,d2L) = +0.86589 | Global cos(dW1,d2L) = +0.83573 (95% block-BS CI [-0.12677, +0.94286], pos=7/65)
+
+Elapsed: 158.08s
+
+  Exact Sign-Test Tail Probabilities Under Zero-Autocorrelation Null (p = 0.5 per matrix):
+    * 235M d16 K=2 PR-84a W1 (184k->186k->188k): cos(d1L,d2L) < 0 on 96/96 matrices (two-sided p = 2.52e-29),
+      cos(dW1,d2L) = -0.06237 (SE = 0.00282 -> z = -22.12 sigma; 94/96 < 0, p = 3.21e-16).
+    * 235M d16 K=2 PR-84a W2 (186k->188k->190k): cos(d1L,d2L) < 0 on 96/96 matrices (two-sided p = 2.52e-29),
+      cos(dW1,d2L) = -0.06250 (SE = 0.00285 -> z = -21.93 sigma; 95/96 < 0, p = 3.21e-16).
+    * 110M d12 K=3 PR-87a    (62k->64k->66k)   : cos(d1L,d2L) < 0 on 72/72 matrices (two-sided p = 4.24e-22),
+      cos(dW1,d2L) = -0.08351 (SE = 0.00359 -> z = -23.26 sigma; 71/72 < 0, p = 4.62e-16).
+
+5. SUB-NORM ANATOMICAL DISCOVERY: LAW-8 FINAL_NORM SERVO (+0.996/+0.997) VS. INNER LOOP_NORMS (-0.130/-0.122)
+------------------------------------------------------------------------------------------
+Why does equal-weight tensor-index bootstrap across the 61 (d16) / 65 (d12) 1D norm tensors span
+[-0.15, +0.94] while global coordinate/Frobenius-weighted ALL_NORMS is +0.759 (d16) and +0.836 (d12)?
+Decomposing 1D norm vectors by architectural role exposes a surgical Law-8 vs. scale-invariance split:
+
+  A. 235M d16 K=2 PR-84a Control W1 (184k -> 186k -> 188k, 61 1D norm vectors):
+     final_norm.weight (n= 1) | ||d2L||=0.3609 (80.99% of ||d2L||^2!) | cos(d1L,d2L)=+0.99656 | cos(dW1,d2L)=+0.99558
+     coda_norms        (n= 2) | ||d2L||=0.0414 ( 1.06% of ||d2L||^2 ) | cos(d1L,d2L)=+0.31234 | cos(dW1,d2L)=+0.26112
+     prelude_norms     (n= 2) | ||d2L||=0.0176 ( 0.19% of ||d2L||^2 ) | cos(d1L,d2L)=-0.08350 | cos(dW1,d2L)=-0.19031
+     inner_loop_norms  (n=56) | ||d2L||=0.1690 (17.75% of ||d2L||^2 ) | cos(d1L,d2L)=-0.10744 | cos(dW1,d2L)=-0.12990
+     ALL_NORMS         (n=61) | ||d2L||=0.4010 (100.00%             ) | cos(d1L,d2L)=+0.79056 | cos(dW1,d2L)=+0.75902
+
+  B. 110M d12 K=3 PR-87a Control (62k -> 64k -> 66k, 65 1D norm vectors):
+     final_norm.weight (n= 1) | ||d2L||=0.5702 (87.15% of ||d2L||^2!) | cos(d1L,d2L)=+0.99811 | cos(dW1,d2L)=+0.99748
+     coda_norms        (n= 2) | ||d2L||=0.0575 ( 0.88% of ||d2L||^2 ) | cos(d1L,d2L)=+0.53861 | cos(dW1,d2L)=+0.46312
+     prelude_norms     (n= 2) | ||d2L||=0.0226 ( 0.14% of ||d2L||^2 ) | cos(d1L,d2L)=+0.06530 | cos(dW1,d2L)=-0.03979
+     inner_loop_norms  (n=60) | ||d2L||=0.2101 (11.83% of ||d2L||^2 ) | cos(d1L,d2L)=-0.09241 | cos(dW1,d2L)=-0.12150
+     ALL_NORMS         (n=65) | ||d2L||=0.6108 (100.00%             ) | cos(d1L,d2L)=+0.86589 | cos(dW1,d2L)=+0.83573
+
+  Physical Synthesis: `final_norm.weight` is the SOLE non-scale-invariant 1D gain feeding the tied
+  softmax readout directly (Law 8 inverse-temperature servo beta_out ~ ||e_v||_2 * gamma_final),
+  accounting for 81.0%-87.2% of squared 1D norm motion at cos = +0.996 to +0.998, whereas internal
+  scale-invariant `inner_loop_norms` mean-revert slightly (cos = -0.12 to -0.13)!

@@ -1,0 +1,76 @@
+==========================================================================================
+REVIEW 06 — OUTPUT 03: LAW 14d SUB-BLOCK HORIZON SPLITTING & LIE-TROTTER COUPLING (PR-69),
+PLUS LAW 14e RECURSIVE PICARD ORTHOGONALITY TO 2D STABLE RANK (CONFRONTING XIAO & LI 2026)
+==========================================================================================
+
+1. EXACT CPU SVDVALS & SUB-BLOCK UNTIE GAIN LEDGER ACROSS 18 CAUSAL LLM CHECKPOINTS
+------------------------------------------------------------------------------------------
+=== EXACT CPU SVDVALS & SUB-BLOCK LOOP GAIN LEDGER ===
+  PR-50 (d8 K=1 WSD @6k)             | s= 6000 | #2D=56 | ||W||=444.36 | SRank= 97.24/512 (18.99%: A=84.7, F=114.0) | GD= 5.80 | attn=[] | ffn=[]
+  PR-51 (d8 K=1 Carnot v4.3 @6k)     | s= 6000 | #2D=56 | ||W||=240.47 | SRank= 74.00/512 (14.45%: A=60.2, F=92.3) | GD=22.21 | attn=[] | ffn=[]
+  PR-52 (d8 K=2 SwiGLU WSD @6k)      | s= 6000 | #2D=56 | ||W||=443.37 | SRank= 91.52/512 (17.88%: A=80.8, F=105.9) | GD= 6.61 | attn=[0.92691, 0.95297] | ffn=[0.85968, 0.90845]
+  PR-53 (d8 K=1 Bilat gate=1.5 @6k)  | s= 6000 | #2D=56 | ||W||=401.25 | SRank= 66.71/512 (13.03%: A=57.8, F=78.6) | GD=31.20 | attn=[] | ffn=[]
+  PR-54 (d8 K=2 ReLU2 WSD @6k)       | s= 6000 | #2D=48 | ||W||=412.95 | SRank= 85.63/512 (16.73%: A=82.5, F=91.9) | GD= 7.77 | attn=[0.96902, 0.99144] | ffn=[0.91274, 0.94658]
+  PR-55 (d8 K=1 RankPure gate=0 @6k) | s= 6000 | #2D=56 | ||W||=442.53 | SRank= 90.57/512 (17.69%: A=81.9, F=102.1) | GD= 7.66 | attn=[] | ffn=[]
+  PR-57 (d8 K=2 Unified @6k)         | s= 6000 | #2D=48 | ||W||=402.78 | SRank= 80.27/512 (15.68%: A=80.1, F=80.7) | GD=10.44 | attn=[0.93518, 0.9622] | ffn=[0.86775, 0.93248]
+  PR-66 (d8 K=3 20L_eff @6k)         | s= 6000 | #2D=48 | ||W||=402.06 | SRank= 78.16/512 (15.26%: A=79.5, F=75.4) | GD= 9.85 | attn=[0.93236, 0.97923, 0.95904] | ffn=[0.86347, 0.91162, 0.94311]
+  PR-69 (d8 K=2+1F FFN-only @6k)     | s= 6000 | #2D=48 | ||W||=401.78 | SRank= 81.35/512 (15.89%: A=80.8, F=82.4) | GD= 9.90 | attn=[0.9366, 0.98467] | ffn=[0.85651, 0.87276, 0.8823]
+  PR-71 (d8 Wide 6Lx3 d=640 @6k)     | s= 6000 | #2D=36 | ||W||=339.72 | SRank= 91.86/640 (14.35%: A=96.1, F=83.3) | GD= 8.78 | attn=[0.91739, 0.94814, 0.92609] | ffn=[0.84947, 0.87373, 0.89275]
+  PR-72 (d8 Deep 12Lx2 d=448 @6k)    | s= 6000 | #2D=72 | ||W||=445.91 | SRank= 73.20/448 (16.34%: A=72.3, F=74.9) | GD= 8.07 | attn=[0.94768, 0.96312] | ffn=[0.87441, 0.95585]
+  PR-75 (d12 K=1 WSD @60k)           | s=60000 | #2D=72 | ||W||=678.88 | SRank=100.75/768 (13.12%: A=100.6, F=101.1) | GD=23.17 | attn=[] | ffn=[]
+  PR-73 (d12 K=2 22L_eff @60k)       | s=60000 | #2D=72 | ||W||=527.47 | SRank=101.02/768 (13.15%: A=99.9, F=103.3) | GD=21.85 | attn=[0.91321, 0.94714] | ffn=[0.81302, 0.96795]
+  PR-79 (d12 K=3 32L_eff @60k)       | s=60000 | #2D=72 | ||W||=526.83 | SRank=100.42/768 (13.08%: A=102.0, F=97.2) | GD=22.10 | attn=[0.92352, 0.96401, 0.95666] | ffn=[0.81655, 0.90947, 0.99607]
+  PR-78 (d12 K=3 32L_eff @24k)       | s=24000 | #2D=72 | ||W||=532.89 | SRank=103.03/768 (13.41%: A=105.7, F=97.6) | GD=18.47 | attn=[0.92474, 0.9617, 0.95245] | ffn=[0.82201, 0.917, 0.99313]
+  PR-80 (d12 K=4 42L_eff @24k)       | s=24000 | #2D=72 | ||W||=532.65 | SRank=101.67/768 (13.24%: A=105.6, F=93.8) | GD=18.47 | attn=[0.93, 0.95824, 0.98124, 0.95026] | ffn=[0.82351, 0.91212, 0.91749, 0.9939]
+  PR-65 (d16 K=2 30L_eff @24k)       | s=24000 | #2D=96 | ||W||=710.65 | SRank=137.02/1024 (13.38%: A=138.9, F=133.3) | GD=17.15 | attn=[0.93002, 0.95583] | ffn=[0.8693, 1.00597]
+  PR-82 (d16 K=3 44L_eff @24k)       | s=24000 | #2D=96 | ||W||=709.66 | SRank=134.68/1024 (13.15%: A=138.7, F=126.7) | GD=16.75 | attn=[0.93289, 0.9758, 0.96929] | ffn=[0.87203, 0.95196, 1.02334]
+
+
+2. LAW 14d — SUB-BLOCK PICARD HORIZON SPLITTING ACROSS ALL THREE WIDTH SCALES (d8, d12, d16)
+------------------------------------------------------------------------------------------
+  Run / Scale                       | L_eff | attn_by_pass                     | ffn_by_pass                      | FFN Step-Up
+  PR-57 (47M d8 K=2 @6k)            | 14L   | [0.93518, 0.96220]               | [0.86775, 0.93248]               | +0.06473
+  PR-66 (47M d8 K=3 @6k)            | 20L   | [0.93236, 0.97923, 0.95904] (P2^)| [0.86347, 0.91162, 0.94311] (P3^)| +0.07964
+  PR-73 (110M d12 K=2 @60k)         | 22L   | [0.91321, 0.94714]               | [0.81302, 0.96795]               | +0.15493
+  PR-78 (110M d12 K=3 @24k)         | 32L   | [0.92474, 0.96170, 0.95245] (P2^)| [0.82201, 0.91700, 0.99313] (P3^)| +0.17112
+  PR-79 (110M d12 K=3 @60k)         | 32L   | [0.92352, 0.96401, 0.95666] (P2^)| [0.81655, 0.90947, 0.99607] (P3^)| +0.17952
+  PR-80 (110M d12 K=4 @24k)         | 42L   | [0.93000, 0.95824, 0.98124, 0.95026] | [0.82351, 0.91212, 0.91749, 0.99390] | +0.17039
+  PR-65 (235M d16 K=2 @24k)         | 30L   | [0.93002, 0.95583]               | [0.86930, 1.00597]               | +0.13667
+  PR-82 (235M d16 K=3 @24k)         | 44L   | [0.93289, 0.97580, 0.96929] (P2^)| [0.87203, 0.95196, 1.02334] (P3^)| +0.15131
+
+3. PR-69 FALSIFICATION AUDIT — INTERLEAVED ATTN-FFN LIE-TROTTER COUPLING INVARIANT
+------------------------------------------------------------------------------------------
+  Hypothesis falsified in PR-69: Since `attn_by_pass` turns down on Pass 3 while `ffn_by_pass` rises,
+  can Pass 3 omit `SelfAttention` (`n_loops=2, ffn_extra_loops=1`: Pass-3 `[FFN_1 -> ... -> FFN_6]`)?
+  Step-by-step comparison (`47.2M d8`, identical seed=42, batch=32,768 tok, Carnot v4.5):
+    Step | PR-57 (K=2, 14L) bpb (nll) | PR-66 (K=3, 20L) bpb (nll) | PR-69 (K=2+1F) bpb (nll) | PR-69 vs PR-66 ΔNLL
+     250 |   1.7436 (5.7249)   |   1.7437 (5.7255)   |   1.8013 (5.9147)  |     +189.2 mnats
+     500 |   1.4744 (4.8411)   |   1.4745 (4.8412)   |   1.5633 (5.1332)  |     +291.9 mnats
+    1000 |   1.2486 (4.0998)   |   1.2477 (4.0966)   |   1.3266 (4.3558)  |     +259.2 mnats
+    2000 |   1.1479 (3.7691)   |   1.1457 (3.7618)   |   1.2032 (3.9508)  |     +188.9 mnats
+    3000 |   1.1069 (3.6345)   |   1.1044 (3.6264)   |   1.1570 (3.7989)  |     +172.6 mnats
+    4000 |   1.0741 (3.5268)   |   1.0717 (3.5187)   |   1.1208 (3.6802)  |     +161.5 mnats
+    5000 |   1.0515 (3.4527)   |   1.0485 (3.4424)   |   1.0959 (3.5984)  |     +156.0 mnats
+    6000 |   1.0367 (3.4038)   |   1.0333 (3.3928)   |   1.0788 (3.5423)  |     +149.6 mnats
+  Note: At step 250 (before Carnot stepped once!), un-interleaved Pass-3 FFN-only execution already
+  degraded validation NLL by +189.0 mnats vs PR-66 (+149.6 mnats at s=6,000, +138.0 mnats worse than K=2 PR-57!),
+  crushing `ffn_by_pass` from `[0.86347, 0.91162, 0.94311]` -> `[0.85651, 0.87276, 0.88230]`.
+  Without `Attn_i` contextual subspace transport between passes, `FFN_1(h^(2)_6)` receives an un-rotated
+  residual vector colliding directly with Pass-1/2 input cones on the shared `w_in, w_out` weights.
+
+4. LAW 14e — ORTHOGONALITY OF RECURSIVE PICARD DEPTH TO 2D STABLE RANK (1.966B TOKENS, 23.1:1 CHINCHILLA)
+------------------------------------------------------------------------------------------
+  Confrontation with Xiao & Li (2026, arXiv:2603.23121, linear depth-rank tradeoff): under Polar-Express
+  NorMuon + Homeostatic Sphere-Cap + degree-2 ReLU^2, all 72 matrices of the 84,934,656-param d12 circuit
+  saturate at the EXACT SAME 13.1% Stable Rank ceiling across K = 1, 2, 3 (and d16 across K = 2, 3),
+  while validation NLL drops -58.3 mnats and DCLM CORE surges +35.1 points (+31.3%):
+
+  PR-75 (d12 K=1, 12L_eff, WSD 60k)    : S_Muon=240.51 | SRank=100.75/768 (13.12%: Attn=100.6, FFN=101.1) | val_bpb=0.89682 (nll=2.94453) | CORE=0.1120
+  PR-73 (d12 K=2, 22L_eff, Carnot 60k) : S_Muon=128.62 | SRank=101.02/768 (13.15%: Attn= 99.9, FFN=103.3) | val_bpb=0.88446 (nll=2.90391, -40.6 mnat) | CORE=0.1366
+  PR-79 (d12 K=3, 32L_eff, Carnot 60k) : S_Muon=123.71 | SRank=100.42/768 (13.08%: Attn=102.0, FFN= 97.2) | val_bpb=0.87910 (nll=2.88627, -58.3 mnat) | CORE=0.1471 (0.1526 @36k)
+
+5. LAW 12i — ASYMPTOTIC ACTION-SYNCED EMA SELF-SOLIDIFICATION AT 60k -> 62k
+------------------------------------------------------------------------------------------
+  Formula: ΔL(W_EMA) ≈ (tau_mu / tau_eff) * ΔL_thermal, where tau_mu = 1/(1 - 0.95) = 20 steps:
+  * PR-73 (60k) -> PR-74 (62k +2k linear cooldown): gap +0.01579 -> +0.00039 (-97.5%) | 1.05M nll 2.90391 -> 2.90362 (-0.29 mnat vs +0.41 mnat pred) | CORE 0.1366 -> 0.1372
+  * PR-79 (60k) -> PR-81 (62k +2k linear cooldown): gap +0.01560 -> +0.00038 (-97.8%) | 1.05M nll 2.88627 -> 2.88633 (+0.06 mnat; 2.1M -0.22 mnat) | CORE 0.1471 -> 0.1466

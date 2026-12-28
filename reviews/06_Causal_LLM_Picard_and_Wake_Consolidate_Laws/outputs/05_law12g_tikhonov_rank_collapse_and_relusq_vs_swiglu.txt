@@ -1,0 +1,80 @@
+==========================================================================================
+REVIEW 06 — OUTPUT 05: LAW 12e/12f/12g POLAR-EXPRESS TIKHONOV RANK COLLAPSE (PR-50..56),
+ISO-PARAM ReLU^2 > SwiGLU ON CAUSAL LLMS (PR-54 VS PR-52), & TIER-3 CONTROLS (PR-58/62/63)
+==========================================================================================
+
+1. DIRECT CPU EVALUATION OF `zeropower_via_polar_express` (`src/polyglot/optim/muon.py#L473-L526`)
+------------------------------------------------------------------------------------------
+When `tikhonov_gate = g > 0`, `zeropower_via_polar_express` normalizes `X_unit = G / ||G||_F` and
+horizontally concatenates `[X_unit, tau * I_m]` with `tau = g / sqrt(min(m, n)) = g * sigma_RMS(X_unit)`.
+Every singular mode sigma_i(X_unit) << tau is damped as sigma_i / sqrt(sigma_i^2 + tau^2) << 1:
+
+  Matrix 512x512, power-law singular spectrum sigma_k = k^(-0.50):
+    tikhonov_gate=0.0 | ||O||_F=23.113 (100.0%) | SRank(O)=408.65/512 (1.00x collapse) | sv[1]=1.143, sv[64]=1.132, sv[256]=1.035
+    tikhonov_gate=0.5 | ||O||_F=17.766 ( 76.9%) | SRank(O)=243.13/512 (1.68x collapse) | sv[1]=1.139, sv[64]=0.931, sv[256]=0.734
+    tikhonov_gate=1.0 | ||O||_F=12.159 ( 52.6%) | SRank(O)=116.73/512 (3.50x collapse) | sv[1]=1.125, sv[64]=0.724, sv[256]=0.416
+    tikhonov_gate=1.5 | ||O||_F= 9.941 ( 43.0%) | SRank(O)= 78.74/512 (5.19x collapse) | sv[1]=1.120, sv[64]=0.594, sv[256]=0.350
+  Matrix 512x512, power-law singular spectrum sigma_k = k^(-0.53):
+    tikhonov_gate=0.0 | ||O||_F=22.708 (100.0%) | SRank(O)=395.46/512 (1.00x collapse) | sv[1]=1.142, sv[64]=1.127, sv[256]=0.996
+    tikhonov_gate=0.5 | ||O||_F=17.297 ( 76.2%) | SRank(O)=240.85/512 (1.64x collapse) | sv[1]=1.115, sv[64]=0.921, sv[256]=0.723
+    tikhonov_gate=1.0 | ||O||_F=11.695 ( 51.5%) | SRank(O)=119.95/512 (3.30x collapse) | sv[1]=1.068, sv[64]=0.705, sv[256]=0.379
+    tikhonov_gate=1.5 | ||O||_F= 9.568 ( 42.1%) | SRank(O)= 77.82/512 (5.08x collapse) | sv[1]=1.085, sv[64]=0.583, sv[256]=0.329
+  Matrix 512x512, power-law singular spectrum sigma_k = k^(-0.85):
+    tikhonov_gate=0.0 | ||O||_F=22.113 (100.0%) | SRank(O)=375.02/512 (1.00x collapse) | sv[1]=1.142, sv[64]=1.111, sv[256]=0.955
+    tikhonov_gate=0.5 | ||O||_F= 9.530 ( 43.1%) | SRank(O)= 69.89/512 (5.37x collapse) | sv[1]=1.140, sv[64]=0.706, sv[256]=0.245
+    tikhonov_gate=1.0 | ||O||_F= 6.775 ( 30.6%) | SRank(O)= 35.60/512 (10.53x collapse) | sv[1]=1.136, sv[64]=0.356, sv[256]=0.153
+    tikhonov_gate=1.5 | ||O||_F= 5.613 ( 25.4%) | SRank(O)= 24.51/512 (15.30x collapse) | sv[1]=1.134, sv[64]=0.315, sv[256]=0.110
+  Matrix 512x1344, power-law singular spectrum sigma_k = k^(-0.50):
+    tikhonov_gate=0.0 | ||O||_F=23.111 (100.0%) | SRank(O)=408.96/512 (1.00x collapse) | sv[1]=1.143, sv[64]=1.132, sv[256]=1.037
+    tikhonov_gate=0.5 | ||O||_F=17.773 ( 76.9%) | SRank(O)=243.28/512 (1.68x collapse) | sv[1]=1.139, sv[64]=0.933, sv[256]=0.733
+    tikhonov_gate=1.0 | ||O||_F=12.149 ( 52.6%) | SRank(O)=116.75/512 (3.50x collapse) | sv[1]=1.124, sv[64]=0.723, sv[256]=0.416
+    tikhonov_gate=1.5 | ||O||_F= 9.977 ( 43.2%) | SRank(O)= 79.66/512 (5.13x collapse) | sv[1]=1.118, sv[64]=0.595, sv[256]=0.352
+  Matrix 512x1344, power-law singular spectrum sigma_k = k^(-0.53):
+    tikhonov_gate=0.0 | ||O||_F=22.711 (100.0%) | SRank(O)=395.60/512 (1.00x collapse) | sv[1]=1.142, sv[64]=1.127, sv[256]=0.995
+    tikhonov_gate=0.5 | ||O||_F=17.295 ( 76.2%) | SRank(O)=240.93/512 (1.64x collapse) | sv[1]=1.114, sv[64]=0.921, sv[256]=0.723
+    tikhonov_gate=1.0 | ||O||_F=11.658 ( 51.3%) | SRank(O)=119.82/512 (3.30x collapse) | sv[1]=1.065, sv[64]=0.706, sv[256]=0.377
+    tikhonov_gate=1.5 | ||O||_F= 9.570 ( 42.1%) | SRank(O)= 77.75/512 (5.09x collapse) | sv[1]=1.085, sv[64]=0.579, sv[256]=0.329
+  Matrix 512x1344, power-law singular spectrum sigma_k = k^(-0.85):
+    tikhonov_gate=0.0 | ||O||_F=22.124 (100.0%) | SRank(O)=375.03/512 (1.00x collapse) | sv[1]=1.142, sv[64]=1.112, sv[256]=0.956
+    tikhonov_gate=0.5 | ||O||_F= 9.524 ( 43.0%) | SRank(O)= 69.85/512 (5.37x collapse) | sv[1]=1.140, sv[64]=0.705, sv[256]=0.244
+    tikhonov_gate=1.0 | ||O||_F= 6.779 ( 30.6%) | SRank(O)= 35.78/512 (10.48x collapse) | sv[1]=1.133, sv[64]=0.357, sv[256]=0.154
+    tikhonov_gate=1.5 | ||O||_F= 5.600 ( 25.3%) | SRank(O)= 24.29/512 (15.44x collapse) | sv[1]=1.136, sv[64]=0.311, sv[256]=0.109
+
+2. IN-VIVO 47.19M UNLOOPED 8L TRAJECTORY & 56-MATRIX SVD RESOLUTION (PR-50, 51, 53, 55, 56)
+------------------------------------------------------------------------------------------
+  Run                           | s=250 bpb | End Step | End bpb (nll)     | ||W||_F | SRank/512 | GD_spikes | T*_val | 5.5k CORE
+  PR-50 (WSD gate=0.0)          |  1.7647   |   6000   | 1.0740 (3.5265) |  444.36 |   97.24   |    5.80   | 0.9826 | 0.0730
+  PR-51 (Carnot v4.3 gate=1.5)  |  1.8949   |   6000   | 1.0971 (3.6022) |  240.47 |   74.00   |   22.21   | 1.0062 | 0.0524
+  PR-53 (Bilat v4.4 gate=1.5)   |  1.8395   |   6000   | 1.1012 (3.6159) |  401.25 |   66.71   |   31.20   | 0.9972 | 0.0594
+  PR-55 (RankPure v4.5 gate=0.0) |  1.7996   |   6000   | 1.0792 (3.5435) |  442.53 |   90.57   |    7.66   | 0.9936 | 0.0786 (#1 8L!)
+  PR-56 (RankPure Solid @7k)    |    -      |   7000   | 1.0671 (3.5038) |  440.91 |   89.69   |    8.04   | 0.9901 | 0.0712
+
+3. BYTE-FOR-BYTE ISO-PARAMETER / ISO-FLOP 2-MATRIX ReLU^2 (PR-54) VS. 3-MATRIX SwiGLU (PR-52) & 1.76x SYNERGY (PR-57/59)
+------------------------------------------------------------------------------------------
+  Both PR-52 (SwiGLU d_ff=1792, 56 matrices) and PR-54 (ReLU^2 d_ff=2688, 48 matrices) have
+  47,200,768 total params and 30,408,704 2D Muon circuit params (2*512*2688 == 3*512*1792 = 2,752,512/layer):
+    Step | PR-50 (8L SwiGLU) | PR-52 (K=2 SwiGLU) | PR-54 (K=2 ReLU^2) | PR-54 vs PR-52 ΔNLL | PR-57 (Unified Carnot)
+     500 |      1.5210       |       1.5043       |       1.4803       |     -79.18 mnats    |         1.4744
+    1000 |      1.3004       |       1.2860       |       1.2740       |     -39.66 mnats    |         1.2486
+    2000 |      1.1945       |       1.1763       |       1.1695       |     -22.60 mnats    |         1.1479
+    3000 |      1.1404       |       1.1224       |       1.1172       |     -17.24 mnats    |         1.1069
+    4000 |      1.1057       |       1.0880       |       1.0833       |     -15.67 mnats    |         1.0741
+    5000 |      1.0827       |       1.0653       |       1.0610       |     -13.94 mnats    |         1.0515
+    6000 |      1.0740       |       1.0570       |       1.0528       |     -13.93 mnats    |         1.0367
+  * Super-Additive Unified Synergy at s=6,000 (before PR-59 7k solidification to 1.0279 bpb / 3.3748 nats):
+    - Architecture gain alone (PR-50 -> PR-54 under WSD): -69.9 mnats
+    - Un-solidified Carnot vs WSD alone (PR-50 -> PR-55): +17.1 mnats (solidified PR-56: -22.7 mnats)
+    - Combined un-solidified PR-57 vs PR-50             : -122.6 mnats (1.76x sum-of-parts!)
+  * Contrast With Seq2Seq Translation (PR-43/44/46 in Review 05): On 60.31M da<->en Seq2Seq (PR-43),
+    iso-param ReLU^2 matched SwiGLU within +1.2 mnats (TEST = 1.3192 inside n=3 [1.3156, 1.3206]); on
+    open-domain Causal LLM pretraining (ClimbMix web+code+math), 1.5x wider 2,688-neuron sparse ReLU^2
+    associative memory strictly beats 1,792-dim SwiGLU by -13.9 mnats at +6.7% higher throughput (68.8% MFU).
+
+4. TIER-3 ARCHITECTURAL & EVALUATION CONTROLS (PR-58 LAW 15, PR-63 GQA 8:2, PR-62 BOS SINK)
+------------------------------------------------------------------------------------------
+  * Law 15 Tied vs Untied lm_head (PR-58 63.98M vs PR-54 47.20M @6k): untying lm_head (+16.78M params)
+    degraded val_bpb 1.0528 -> 1.0627 (+32.7 mnats) while lifting raw-WSD CORE 0.0574 -> 0.0755.
+  * Iso-Param GQA 8:2 -> d_ff=3072 (PR-63 vs MHA 8:8 PR-54 @6k): val_bpb 1.0528 -> 1.0562 (+11.2 mnats; 128-dim KV rank pinch).
+  * RoPE-0 `<|bos|>` Left-Crop Preservation (`src/polyglot/llm/eval.py#L464-L499`): preserving
+    `[bos_id] + seq[-(max_seq_len-1):]` on >1024-token few-shot prompts vaulted PR-61 10-shot SQuAD
+    0.000 -> 0.152, BoolQ -0.642 -> -0.105, and 22-task CORE 0.0970 -> 0.1281 (> GPT-2 124M 0.1139).

@@ -1,0 +1,74 @@
+==========================================================================================
+REVIEW 06 — OUTPUT 04: LAW 14f EFFECTIVE-DEPTH ATTRACTOR CEILING (L_eff* ~ 30-32),
+22-TASK VS. BOOLQ VS. 21-TASK-EX-BOOLQ DECOMPOSITION, CPU LOGIT-LENS TRACE, & LAW 16
+==========================================================================================
+
+1. LAW 14f — ISO-STEP (24,000 STEPS = 786.43M TOKENS) & ISO-COMPUTE PICARD DEPTH MATRIX
+------------------------------------------------------------------------------------------
+  [Note on PR-60/PR-61/PR-64/PR-65 inline metrics.jsonl vs post-PR-62 BOS-preserving 5,500-item CORE:
+   `eval.py#L464-L499` fixed left-crop `<|bos|>` stripping after PR-61; both inline `metrics.jsonl`
+   and paired BOS-preserving 5,500-item `CORE` are reported below.]
+
+  Run                   | K (L_eff) | 24k val_bpb (val_nll) | 22-Task CORE | BoolQ Centered | 21-Task ex-BoolQ | CommonsenseQA | Winograd
+  PR-60 (110M d12 WSD)  | 1 (12L)   |  0.93698 (3.07641)  |    0.0546    |    -0.6667     |      0.0889      |     0.0000    |  0.0400
+  PR-61 (110M d12 Uni)  | 2 (22L)   |  0.90989 (2.98743)  |    0.0974    |    -0.6491     |      0.1329      |     0.2250    |  0.0533
+  PR-78 (110M d12 Uni)  | 3 (32L)   |  0.90471 (2.97038)  |    0.1344    |    -0.1158     |      0.1463      |     0.2350    |  0.1200
+  PR-80 (110M d12 Uni)  | 4 (42L)   |  0.90194 (2.96131)  |    0.1122    |    -0.3790     |      0.1356      |     0.0600    |  0.1760
+  PR-64 (235M d16 WSD)  | 1 (16L)   |  0.92054 (3.02236)  |    0.0979    |    -0.3860     |      0.1210      |     0.0250    |  0.1733
+  PR-65 (235M d16 Uni)  | 2 (30L)   |  0.87807 (2.88290)  |    0.1199    |    -0.4561     |      0.1473      |     -0.0083    |  0.3067
+  PR-82 (235M d16 Uni)  | 3 (44L)   |  0.87296 (2.86615)  |    0.1396    |    -0.3474     |      0.1628      |     0.2700    |  0.1920
+
+  * Paired BOS-Preserving 5,500-Item CORE Comparison (Post-PR-62 Fix):
+    - 110M d12: K=1 (PR-60) = 0.0843 -> K=2 (PR-61) = 0.1281 (BoolQ=-0.105, 21-ex-BoolQ=0.1392) ->
+                K=3 (PR-78) = 0.1344 (BoolQ=-0.116, 21-ex-BoolQ=0.1463) -> K=4 (PR-80) = 0.1122 (BoolQ=-0.379, 21-ex-BoolQ=0.1356).
+    - 235M d16: K=1 (PR-64) = 0.1094 -> K=2 (PR-65) = 0.1410 (BoolQ=-0.084, 21-ex-BoolQ=0.1517) ->
+                K=3 (PR-82) = 0.1396 (BoolQ=-0.347, 21-ex-BoolQ=0.1628 — 21-task ex-BoolQ IMPROVED +1.11 pp over BOS-fixed PR-65!).
+  * Iso-GPU-Wall-Clock Comparison (Decisive Compute-Optimality Gate):
+    - d12: In the wall-clock time PR-80 (K=4, 42L_eff) takes to reach 24k (val_bpb=0.90194, CORE=0.1122),
+           PR-79 (K=3, 32L_eff) reaches s=30,000 (val_bpb=0.89714, -16.9 mnats ahead, CORE~0.145+).
+    - d16: In the wall-clock time PR-82 (K=3, 44L_eff) takes to reach 24k (val_bpb=0.87296, CORE=0.1396),
+           PR-70 (K=2, 30L_eff) reaches s=35,000 (val_bpb=0.86379, -30.9 mnats ahead, CORE>0.150).
+
+2. EXACT CPU PASS-BY-PASS HIDDEN-DISPLACEMENT & BOOLQ LOGIT-LENS PROMPT-ECHO TRACE
+------------------------------------------------------------------------------------------
+  Probes evaluated strictly on CPU (`torch.no_grad()`):
+    1) Factual continuation: 'The capital of France is Paris, which is located in'
+    2) 0-shot BoolQ format : 'Paris is the capital of France.\nQuestion: Is Paris in France?\nAnswer:'
+
+=== LAW 14f PASS-BY-PASS HIDDEN DISPLACEMENT & LOGIT-LENS PROMPT-ECHO AUDIT (CPU) ===
+  PR-61 (d12 K=2 22L_eff @24k):
+    Paris prompt: rel_disp ||Δh^(k)||/||h^(k-1)|| = [2.5646, 2.2246] | cos(Δh) = [0.4151] | pre-coda P(' the') = [0.0447, 0.4484]
+    BoolQ prompt (Pre-Coda Pass K): echo(Paris+The+France)=20.27% | P(' Yes')=0.1880 vs P(' No')=0.1277 (ratio=1.47)
+    BoolQ prompt (Post-Coda Final): echo(Paris+The+France)=60.64% | P(' Yes')=0.0628 vs P(' No')=0.0693 (ratio=0.91)
+  PR-78 (d12 K=3 32L_eff @24k):
+    Paris prompt: rel_disp ||Δh^(k)||/||h^(k-1)|| = [1.7405, 1.3411, 1.2588] | cos(Δh) = [0.6106, 0.6287] | pre-coda P(' the') = [0.004, 0.0951, 0.1182]
+    BoolQ prompt (Pre-Coda Pass K): echo(Paris+The+France)=32.85% | P(' Yes')=0.0657 vs P(' No')=0.1146 (ratio=0.57)
+    BoolQ prompt (Post-Coda Final): echo(Paris+The+France)=34.40% | P(' Yes')=0.1529 vs P(' No')=0.0687 (ratio=2.22)
+  PR-80 (d12 K=4 42L_eff @24k):
+    Paris prompt: rel_disp ||Δh^(k)||/||h^(k-1)|| = [1.1267, 0.8355, 0.9779, 1.055] | cos(Δh) = [0.6208, 0.7622, 0.5337] | pre-coda P(' the') = [0.0006, 0.0318, 0.6571, 0.7006]
+    BoolQ prompt (Pre-Coda Pass K): echo(Paris+The+France)=15.96% | P(' Yes')=0.0071 vs P(' No')=0.0324 (ratio=0.22)
+    BoolQ prompt (Post-Coda Final): echo(Paris+The+France)=61.35% | P(' Yes')=0.0131 vs P(' No')=0.0202 (ratio=0.65)
+  PR-65 (d16 K=2 30L_eff @24k):
+    Paris prompt: rel_disp ||Δh^(k)||/||h^(k-1)|| = [2.6154, 2.7156] | cos(Δh) = [0.4032] | pre-coda P(' the') = [0.1035, 0.113]
+    BoolQ prompt (Pre-Coda Pass K): echo(Paris+The+France)=10.88% | P(' Yes')=0.0404 vs P(' No')=0.5508 (ratio=0.07)
+    BoolQ prompt (Post-Coda Final): echo(Paris+The+France)=51.26% | P(' Yes')=0.0810 vs P(' No')=0.0927 (ratio=0.87)
+  PR-82 (d16 K=3 44L_eff @24k):
+    Paris prompt: rel_disp ||Δh^(k)||/||h^(k-1)|| = [1.7188, 1.512, 1.5981] | cos(Δh) = [0.6176, 0.666] | pre-coda P(' the') = [0.0203, 0.5034, 0.1017]
+    BoolQ prompt (Pre-Coda Pass K): echo(Paris+The+France)= 9.02% | P(' Yes')=0.0499 vs P(' No')=0.4476 (ratio=0.11)
+    BoolQ prompt (Post-Coda Final): echo(Paris+The+France)=68.93% | P(' Yes')=0.0348 vs P(' No')=0.0491 (ratio=0.71)
+
+Total elapsed: 112.43s
+
+  Mechanistic Reading: At K=3 on d12 (`32L_eff`, PR-78), Post-Coda `P(' Yes') = 0.1529` beats `P(' No') = 0.0687`
+  by `2.22x` (`echo = 34.40%`). Adding a 4th shared-weight pass (`42L_eff`, PR-80) causes Post-Coda prompt-entity
+  echo (`Paris + The + France`) to surge to `61.35%`, collapsing `P(' Yes')` `11.7x` (`0.1529 -> 0.0131 < P(' No') = 0.0202`).
+  Identically on d16, stepping from `K=2` (`30L_eff`, PR-65) to `K=3` (`44L_eff`, PR-82) inflates Post-Coda
+  prompt-entity echo from `51.26% -> 68.93%` and drops `Yes/No` ratio from `0.87 -> 0.71`!
+
+3. LAW 16 — INNER-BLOCK OPERATOR-DIVERSITY HORIZON (L_inner >= 6) & ASPECT-RATIO SADDLE (PR-71/72 vs PR-66)
+------------------------------------------------------------------------------------------
+  Run                          | Physical Topology      | L_inner | L_eff | #2D | SRank (% d)    | 6k val_bpb (val_nll) | ΔNLL vs PR-66 | CORE
+  PR-71 (Wide-Shallow 6Lx3)    | d=640, 6L, K=3, 52.3M  |    4    |  16L  |  36 | 91.86 (14.35%) |  1.0841 (3.5594)  |  +166.6 mnats | 0.0292
+  PR-57 (Balanced 8Lx2)        | d=512, 8L, K=2, 47.2M  |    6    |  14L  |  48 | 80.27 (15.68%) |  1.0367 (3.4038)  |   +11.2 mnats | 0.0546
+  PR-72 (Deep-Narrow 12Lx2)    | d=448, 12L, K=2, 45.1M |   10    |  22L  |  72 | 73.20 (16.34%) |  1.0352 (3.3989)  |    +6.4 mnats | 0.0587
+  PR-66 (Saddle Optimum 8Lx3)  | d=512, 8L, K=3, 47.2M  |    6    |  20L  |  48 | 78.16 (15.26%) |  1.0333 (3.3928)  |     0.0 mnats | 0.0551
