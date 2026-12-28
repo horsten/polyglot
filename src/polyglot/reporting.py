@@ -963,6 +963,8 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         parts.append(f"normuon(β2={o.muon_beta2:g})")
     if o.muon_cautious_wd:
         parts.append("cautious_wd")
+    if getattr(o, "muon_equipartition", False):
+        parts.append("equipartition")
     if abs(o.adamw_lr - 0.0006) > 1e-9 or abs(o.adamw_weight_decay - 0.01) > 1e-9:
         aw_tag = f"adamw={o.adamw_lr:g}"
         if abs(o.adamw_weight_decay - 0.01) > 1e-9:
@@ -1219,6 +1221,12 @@ def _extract_run_feature_tags(
 
     if o.muon_cautious_wd:
         _add("Cautious WD", "info", "Sign-aligned cautious weight decay on Muon")
+    if getattr(o, "muon_equipartition", False):
+        _add(
+            "EquiMuon",
+            "good",
+            "Angular Equipartition Muon: scales per-matrix orthogonal updates by ||W_i||_F / ||W||_tot so angular velocity Δθ_i is equipartitioned while conserving total Euclidean step energy",
+        )
     if o.muon_tikhonov_gate > 0.0:
         _add(
             f"Tikhonov {o.muon_tikhonov_gate:g}",

@@ -820,6 +820,8 @@ class LLMTrainer:
             muon_tags.append(f"normuon(b2={ocfg.muon_beta2})")
         if ocfg.muon_cautious_wd:
             muon_tags.append("cautious_wd")
+        if ocfg.muon_equipartition:
+            muon_tags.append("equipartition")
         if ocfg.muon_tikhonov_gate > 0.0:
             muon_tags.append(f"tikhonov={ocfg.muon_tikhonov_gate:g}")
         table.add_row(
@@ -2160,7 +2162,12 @@ class LLMTrainer:
                         if True:
                             ckpt_metrics_payload = {
                                 **last_eval_metrics,
+                                "muon_frob": round(self._last_muon_frob, 4),
+                                "adamw_frob": round(self._last_adamw_frob, 4),
+                                "homeo_muon_wd": round(self._homeo_muon_wd_eff, 6),
+                                "homeo_adamw_wd": round(self._homeo_adamw_wd_eff, 6),
                                 "carnot_c": round(self._carnot_state_c, 5),
+                                "ema_beta_eff": round(self._last_ema_beta_eff, 6),
                             }
                             best_core_out = (
                                 self.best_core_metric

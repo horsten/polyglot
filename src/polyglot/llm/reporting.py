@@ -569,8 +569,9 @@ def _describe_llm_optimizer(cfg: PolyglotLLMConfig | None) -> str:
     o = cfg.optim
     t = cfg.training
     ortho = f"{o.muon_ortho}({o.muon_ns_steps})" if o.muon_backend == "custom" else "torch.Muon"
+    equi_tag = ", equipartition" if getattr(o, "muon_equipartition", False) else ""
     parts = [
-        f"Muon lr={o.muon_lr:g} ({ortho}{', normuon' if o.muon_normuon else ''})",
+        f"Muon lr={o.muon_lr:g} ({ortho}{', normuon' if o.muon_normuon else ''}{equi_tag})",
         f"AdamW lr={o.adamw_lr:g}",
         f"sched={o.scheduler}",
     ]
@@ -645,6 +646,12 @@ def extract_llm_feature_tags(
         )
 
     # 2. Optimizer physics, Carnot, Homeostatic Sphere-Cap, EMA Belay & Solidification
+    if getattr(o, "muon_equipartition", False):
+        _add(
+            "EquiMuon",
+            "good",
+            "Angular Equipartition Muon: scales per-matrix orthogonal updates by ||W_i||_F / ||W||_tot so angular velocity Δθ_i is equipartitioned while conserving total Euclidean step energy",
+        )
     if t.carnot_control:
         ver = "v4.3" if t.carnot_monitor_sequences > 0 else "v4.2"
         mon_note = (

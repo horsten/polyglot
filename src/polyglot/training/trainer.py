@@ -394,11 +394,9 @@ class Trainer:
         self._homeo_adamw_wd_eff: float = 0.0
         self._last_muon_frob: float = 0.0
         self._last_emb_frob: float = 0.0
-        if (
-            self.cfg.training.homeostatic_muon_norm > 0.0
-            or self.cfg.training.homeostatic_adamw_norm > 0.0
-        ):
-            self._refresh_homeostatic_norms()
+        self._last_adamw_frob: float = 0.0
+        self._last_ema_beta_eff: float = 0.0
+        self._refresh_homeostatic_norms()
 
         self.scheduler = LRSchedule(self.cfg.optim, max_steps=self.cfg.training.max_steps)
         self.grad_scaler = torch.amp.GradScaler(
@@ -719,16 +717,21 @@ class Trainer:
         gain = float(self.cfg.training.homeostatic_wd_gain)
         m_target = float(self.cfg.training.homeostatic_muon_norm)
         a_target = float(self.cfg.training.homeostatic_adamw_norm)
-        if m_target > 0.0 and self.optimizer.routing.muon_params:
+        if self.optimizer.routing.muon_params:
             m_norms = torch._foreach_norm(self.optimizer.routing.muon_params)
             m_frob = float(torch.linalg.vector_norm(torch.stack([n.float() for n in m_norms])).item())
             self._last_muon_frob = m_frob
-            self._homeo_muon_wd_eff = gain * max(0.0, m_frob / m_target - 1.0)
-        if a_target > 0.0 and self.optimizer.routing.adamw_decay_params:
+            self._homeo_muon_wd_eff = (
+                gain * max(0.0, m_frob / m_target - 1.0) if m_target > 0.0 else 0.0
+            )
+        if self.optimizer.routing.adamw_decay_params:
             a_norms = torch._foreach_norm(self.optimizer.routing.adamw_decay_params)
             a_frob = float(torch.linalg.vector_norm(torch.stack([n.float() for n in a_norms])).item())
             self._last_emb_frob = a_frob
-            self._homeo_adamw_wd_eff = gain * max(0.0, a_frob / a_target - 1.0)
+            self._last_adamw_frob = a_frob
+            self._homeo_adamw_wd_eff = (
+                gain * max(0.0, a_frob / a_target - 1.0) if a_target > 0.0 else 0.0
+            )
 
     @torch.no_grad()
     def _evaluate_split_nll_only(self, split: str) -> float:
@@ -969,6 +972,8 @@ class Trainer:
             muon_tags.append(f"normuon(b2={self.cfg.optim.muon_beta2})")
         if self.cfg.optim.muon_cautious_wd:
             muon_tags.append("cautious_wd")
+        if self.cfg.optim.muon_equipartition:
+            muon_tags.append("equipartition")
         table.add_row(
             "Muon (2D Matrices)",
             f"{routing.muon_numel:,} ({routing.muon_percentage:.1f}%) across {len(routing.muon_params)} tensors | lr={self.cfg.optim.muon_lr} ({', '.join(muon_tags)})",
@@ -1490,11 +1495,7 @@ class Trainer:
                         f"lr_muon={lrs.get('muon', 0.0):.4e} lr_adamw={lrs.get('adamw', 0.0):.2e} | "
                         f"{tok_s:,.0f} tok/s{vram_str}"
                     )
-                    if (
-                        self.cfg.training.homeostatic_muon_norm > 0.0
-                        or self.cfg.training.homeostatic_adamw_norm > 0.0
-                    ):
-                        self._refresh_homeostatic_norms()
+                    self._refresh_homeostatic_norms()
                     self._in_critical_io = True
                     try:
                         train_rec: dict[str, Any] = {
@@ -1536,6 +1537,8 @@ class Trainer:
                 latest_path = self.output_dir / "latest.pt"
 
                 if is_eval_step or is_save_step:
+                    if done_step % self.cfg.training.log_every != 0 and done_step != 1:
+                        self._refresh_homeostatic_norms()
                     val_live_nll: float | None = None
                     mon_live_nll: float | None = None
                     use_train_mon = (
@@ -1653,6 +1656,18 @@ class Trainer:
 
                         any_new_champion = is_new_best or is_new_best_bleu or is_new_best_mastery
                         if is_save_step or any_new_champion:
+                            ckpt_metrics_payload: dict[str, Any] = {
+                                **last_eval_metrics,
+                                "muon_frob": round(self._last_muon_frob, 4),
+                                "adamw_frob": round(self._last_adamw_frob, 4),
+                                "homeo_muon_wd": round(self._homeo_muon_wd_eff, 6),
+                                "homeo_adamw_wd": round(self._homeo_adamw_wd_eff, 6),
+                                "carnot_c": round(self._carnot_state_c, 5),
+                            }
+                            if hasattr(self, "_last_ema_beta_eff"):
+                                ckpt_metrics_payload["ema_beta_eff"] = round(
+                                    self._last_ema_beta_eff, 6
+                                )
                             self._in_critical_io = True
                             try:
                                 if is_save_step:
@@ -1665,7 +1680,7 @@ class Trainer:
                                         step=done_step,
                                         epoch=self.epoch,
                                         best_val_loss=self.best_val_loss,
-                                        metrics=last_eval_metrics,
+                                        metrics=ckpt_metrics_payload,
                                         before_replace=self._stage_previous_latest_for_archive,
                                     )
                                     self._prev_latest_step = done_step
@@ -1714,7 +1729,7 @@ class Trainer:
                                                 step=done_step,
                                                 epoch=self.epoch,
                                                 best_val_loss=self.best_val_loss,
-                                                metrics=last_eval_metrics,
+                                                metrics=ckpt_metrics_payload,
                                             )
                                             src_champ = dest_p
                                         else:

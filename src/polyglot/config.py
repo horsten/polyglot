@@ -161,6 +161,7 @@ class OptimConfig:
     muon_normuon: bool = False
     muon_beta2: float = 0.9
     muon_cautious_wd: bool = False
+    muon_equipartition: bool = False
     muon_fp64: bool = False
     muon_fp64_stages: int | None = None
     muon_fp64_square_only: bool = True
@@ -236,6 +237,14 @@ class OptimConfig:
             raise ValueError(f"Unsupported muon_backend: {self.muon_backend!r}")
         if self.muon_ortho not in ("newton_schulz", "polar_express"):
             raise ValueError(f"Unsupported muon_ortho: {self.muon_ortho!r}")
+        if not isinstance(self.muon_equipartition, bool):
+            raise ValueError(
+                f"muon_equipartition must be a bool, got {self.muon_equipartition!r}"
+            )
+        if self.muon_equipartition and self.muon_backend == "torch":
+            raise ValueError(
+                "optim.muon_equipartition=True requires optim.muon_backend='custom'."
+            )
         if not isinstance(self.muon_fp64, bool):
             raise ValueError(f"muon_fp64 must be a bool, got {self.muon_fp64!r}")
         if not isinstance(self.muon_fp64_square_only, bool):

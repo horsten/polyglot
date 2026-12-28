@@ -702,12 +702,15 @@ class Muon(torch.optim.Optimizer):
         tikhonov_gate: float = 0.0,
         coherence_gamma: float = 0.0,
         coherence_min_mult: float = 0.08,
+        equipartition: bool = False,
         compile_ns: bool = True,
     ) -> None:
         if lr < 0.0:
             raise ValueError(f"Invalid learning rate: {lr}")
         if not 0.0 <= momentum < 1.0:
             raise ValueError(f"Invalid momentum value: {momentum}")
+        if not isinstance(equipartition, bool):
+            raise ValueError(f"equipartition must be a bool, got {equipartition!r}")
         defaults = dict(
             lr=lr,
             weight_decay=weight_decay,
@@ -726,6 +729,7 @@ class Muon(torch.optim.Optimizer):
             tikhonov_gate=tikhonov_gate,
             coherence_gamma=coherence_gamma,
             coherence_min_mult=coherence_min_mult,
+            equipartition=equipartition,
             compile_ns=compile_ns,
         )
         super().__init__(params, defaults)
@@ -768,6 +772,7 @@ class Muon(torch.optim.Optimizer):
                 tikhonov_gate: float = float(group.get("tikhonov_gate", 0.0))
                 coherence_gamma: float = float(group.get("coherence_gamma", 0.0))
                 coherence_min_mult: float = float(group.get("coherence_min_mult", 0.08))
+                use_equipartition: bool = bool(group.get("equipartition", False))
                 compile_ns: bool = group.get("compile_ns", True)
                 ortho_dtype = torch.float64 if use_fp64 else torch.bfloat16
                 sec_dtype = torch.float64 if use_fp64 else torch.float32
@@ -831,7 +836,41 @@ class Muon(torch.optim.Optimizer):
                         v_list.append(state["grad_sq_ema"])
                         cstep_list.append(int(state["coherence_steps"]))
 
-                for (shape, dtype, _device), (
+                equi_r_eff: torch.Tensor | None = None
+                equi_scale_prefix: torch.Tensor | None = None
+                bucket_slices: dict[
+                    tuple[torch.Size, torch.dtype, torch.device], tuple[int, int]
+                ] = {}
+                if use_equipartition and buckets:
+                    all_active_ps: list[torch.Tensor] = []
+                    u0_sq_sum = 0.0
+                    for b_key, b_tuple in buckets.items():
+                        b_ps = b_tuple[0]
+                        b_len = len(b_ps)
+                        s_idx = len(all_active_ps)
+                        all_active_ps.extend(b_ps)
+                        bucket_slices[b_key] = (s_idx, s_idx + b_len)
+                        b_shape = b_key[0]
+                        b_dmin = min(int(b_shape[0]), int(b_shape[1]))
+                        b_lr_scale = compute_muon_lr_scale(b_shape, lr_scale_mode)
+                        u0_sq_sum += b_len * (b_lr_scale * b_lr_scale * b_dmin)
+                    u0_total = math.sqrt(u0_sq_sum)
+                    m_count = len(all_active_ps)
+                    norm_dtype = torch.float64 if use_fp64 else torch.float32
+                    raw_norms = torch._foreach_norm(all_active_ps)  # pyright: ignore[reportPrivateImportUsage]
+                    if raw_norms[0].dtype == norm_dtype and all(
+                        n.dtype == norm_dtype for n in raw_norms
+                    ):
+                        r_vec = torch.stack(raw_norms)
+                    else:
+                        r_vec = torch.stack([n.to(dtype=norm_dtype) for n in raw_norms])
+                    r_raw = torch.linalg.vector_norm(r_vec)
+                    floor_val = (1e-4 / math.sqrt(m_count)) * r_raw.clamp_min(1e-12)
+                    equi_r_eff = torch.maximum(r_vec, floor_val)
+                    r_tot_eff = torch.linalg.vector_norm(equi_r_eff).clamp_min(1e-12)
+                    equi_scale_prefix = (lr * u0_total) / r_tot_eff
+
+                for b_key, (
                     ps,
                     gs,
                     bufs,
@@ -840,6 +879,7 @@ class Muon(torch.optim.Optimizer):
                     v_bufs,
                     cstep_list,
                 ) in buckets.items():
+                    shape, dtype, _device = b_key
                     # 1. Fused multi-tensor momentum accumulation: B_t = mu * B_{t-1} + G_t
                     buf_dtype = torch.float64 if use_fp64 else dtype
                     gs_acc = [g.to(dtype=buf_dtype) if g.dtype != buf_dtype else g for g in gs]
@@ -908,43 +948,99 @@ class Muon(torch.optim.Optimizer):
                         ortho_3d = ortho_3d * alpha_coh.to(ortho_3d.dtype)
 
                     # 5. Decoupled (or Cautious / Coherence-Coupled) weight decay & orthogonalized step
-                    effective_lr = lr * compute_muon_lr_scale(shape, lr_scale_mode)
-                    if use_fp64 and dtype != torch.float64:
-                        p_stack = torch.stack(ps, dim=0).to(torch.float64)
-                        g_cast = ortho_3d.to(torch.float64)
-                        wd_factor = (
-                            (lr * wd) * alpha_coh.to(torch.float64)
-                            if alpha_coh is not None
-                            else (lr * wd)
-                        )
-                        if use_cautious and wd != 0.0:
-                            mask = (g_cast * p_stack) >= 0
-                            p_stack.sub_(effective_lr * g_cast + wd_factor * p_stack * mask)
+                    if not use_equipartition:
+                        effective_lr = lr * compute_muon_lr_scale(shape, lr_scale_mode)
+                        if use_fp64 and dtype != torch.float64:
+                            p_stack = torch.stack(ps, dim=0).to(torch.float64)
+                            g_cast = ortho_3d.to(torch.float64)
+                            wd_factor = (
+                                (lr * wd) * alpha_coh.to(torch.float64)
+                                if alpha_coh is not None
+                                else (lr * wd)
+                            )
+                            if use_cautious and wd != 0.0:
+                                mask = (g_cast * p_stack) >= 0
+                                p_stack.sub_(effective_lr * g_cast + wd_factor * p_stack * mask)
+                            else:
+                                if wd != 0.0:
+                                    p_stack.mul_(1.0 - wd_factor)
+                                p_stack.add_(g_cast, alpha=-effective_lr)
+                            _foreach_copy_(ps, list(p_stack.to(dtype).unbind(dim=0)))
+                        elif (use_cautious or alpha_coh is not None) and wd != 0.0:
+                            p_stack = torch.stack(ps, dim=0)
+                            g_cast = ortho_3d.to(dtype)
+                            wd_factor = (
+                                (lr * wd) * alpha_coh.to(p_stack.dtype)
+                                if alpha_coh is not None
+                                else (lr * wd)
+                            )
+                            if use_cautious:
+                                mask = (g_cast * p_stack) >= 0
+                                p_stack.sub_(effective_lr * g_cast + wd_factor * p_stack * mask)
+                            else:
+                                p_stack.mul_(1.0 - wd_factor)
+                                p_stack.add_(g_cast, alpha=-effective_lr)
+                            _foreach_copy_(ps, list(p_stack.unbind(dim=0)))
                         else:
                             if wd != 0.0:
-                                p_stack.mul_(1.0 - wd_factor)
-                            p_stack.add_(g_cast, alpha=-effective_lr)
-                        _foreach_copy_(ps, list(p_stack.to(dtype).unbind(dim=0)))
-                    elif (use_cautious or alpha_coh is not None) and wd != 0.0:
-                        p_stack = torch.stack(ps, dim=0)
-                        g_cast = ortho_3d.to(dtype)
-                        wd_factor = (
-                            (lr * wd) * alpha_coh.to(p_stack.dtype)
-                            if alpha_coh is not None
-                            else (lr * wd)
-                        )
-                        if use_cautious:
-                            mask = (g_cast * p_stack) >= 0
-                            p_stack.sub_(effective_lr * g_cast + wd_factor * p_stack * mask)
-                        else:
-                            p_stack.mul_(1.0 - wd_factor)
-                            p_stack.add_(g_cast, alpha=-effective_lr)
-                        _foreach_copy_(ps, list(p_stack.unbind(dim=0)))
+                                _foreach_mul_(ps, 1.0 - lr * wd)
+                            ortho_list = list(ortho_3d.to(dtype).unbind(dim=0))
+                            _foreach_add_(ps, ortho_list, alpha=-effective_lr)
                     else:
-                        if wd != 0.0:
-                            _foreach_mul_(ps, 1.0 - lr * wd)
-                        ortho_list = list(ortho_3d.to(dtype).unbind(dim=0))
-                        _foreach_add_(ps, ortho_list, alpha=-effective_lr)
+                        assert equi_r_eff is not None and equi_scale_prefix is not None
+                        s_idx, e_idx = bucket_slices[b_key]
+                        r_eff_bucket = equi_r_eff[s_idx:e_idx]
+                        d_min = min(int(shape[0]), int(shape[1]))
+                        effective_lr_vec = (
+                            equi_scale_prefix * (r_eff_bucket / math.sqrt(d_min))
+                        ).view(-1, 1, 1)
+                        step_dtype = (
+                            torch.float64
+                            if (use_fp64 or dtype == torch.float64)
+                            else torch.float32
+                        )
+                        if use_fp64 and dtype != torch.float64:
+                            p_stack = torch.stack(ps, dim=0).to(torch.float64)
+                            g_cast = ortho_3d.to(torch.float64)
+                            step_3d = g_cast * effective_lr_vec.to(torch.float64)
+                            wd_factor = (
+                                (lr * wd) * alpha_coh.to(torch.float64)
+                                if alpha_coh is not None
+                                else (lr * wd)
+                            )
+                            if use_cautious and wd != 0.0:
+                                mask = (g_cast * p_stack) >= 0
+                                p_stack.sub_(step_3d + wd_factor * p_stack * mask)
+                            else:
+                                if wd != 0.0:
+                                    p_stack.mul_(1.0 - wd_factor)
+                                p_stack.sub_(step_3d)
+                            _foreach_copy_(ps, list(p_stack.to(dtype).unbind(dim=0)))
+                        elif (use_cautious or alpha_coh is not None) and wd != 0.0:
+                            p_stack = torch.stack(ps, dim=0)
+                            g_cast = ortho_3d.to(dtype)
+                            step_3d = (
+                                ortho_3d.to(step_dtype) * effective_lr_vec.to(step_dtype)
+                            ).to(dtype)
+                            wd_factor = (
+                                (lr * wd) * alpha_coh.to(p_stack.dtype)
+                                if alpha_coh is not None
+                                else (lr * wd)
+                            )
+                            if use_cautious:
+                                mask = (g_cast * p_stack) >= 0
+                                p_stack.sub_(step_3d + wd_factor * p_stack * mask)
+                            else:
+                                p_stack.mul_(1.0 - wd_factor)
+                                p_stack.sub_(step_3d)
+                            _foreach_copy_(ps, list(p_stack.unbind(dim=0)))
+                        else:
+                            if wd != 0.0:
+                                _foreach_mul_(ps, 1.0 - lr * wd)
+                            step_3d = (
+                                ortho_3d.to(step_dtype) * effective_lr_vec.to(step_dtype)
+                            ).to(dtype)
+                            _foreach_add_(ps, list(step_3d.unbind(dim=0)), alpha=-1.0)
 
         return loss
 
@@ -1040,6 +1136,10 @@ class HybridMuonAdamW:
         self.muon_opt: torch.optim.Optimizer | None = None
         if self.routing.muon_params:
             if cfg.muon_backend == "torch":
+                if cfg.muon_equipartition:
+                    raise ValueError(
+                        "optim.muon_equipartition=True requires optim.muon_backend='custom'."
+                    )
                 if not hasattr(torch.optim, "Muon"):
                     raise RuntimeError(
                         "torch.optim.Muon is not available in this PyTorch version; "
@@ -1078,6 +1178,7 @@ class HybridMuonAdamW:
                     tikhonov_gate=cfg.muon_tikhonov_gate,
                     coherence_gamma=cfg.muon_coherence_gamma,
                     coherence_min_mult=cfg.muon_coherence_min_mult,
+                    equipartition=cfg.muon_equipartition,
                     compile_ns=compile_muon,
                 )
             for group in self.muon_opt.param_groups:
@@ -1192,6 +1293,7 @@ class HybridMuonAdamW:
                 if "fp64_square_only" in group or self.cfg.muon_fp64:
                     group["fp64_square_only"] = self.cfg.muon_fp64_square_only
                 group["tikhonov_gate"] = self.cfg.muon_tikhonov_gate
+                group["equipartition"] = self.cfg.muon_equipartition
             target_sec_dtype = torch.float64 if self.cfg.muon_fp64 else torch.float32
             for param, p_state in self.muon_opt.state.items():
                 target_buf_dtype = torch.float64 if self.cfg.muon_fp64 else param.dtype
