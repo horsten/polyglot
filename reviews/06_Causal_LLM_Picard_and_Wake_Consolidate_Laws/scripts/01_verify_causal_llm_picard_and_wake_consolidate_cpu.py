@@ -31,7 +31,7 @@ CKPT_ROOT = (
     else Path("/home/th/src/polyglot/checkpoints_llm")
 )
 
-# 51 completed Causal LLM pre-registered runs (PR-50 .. PR-90; note PR-83 superseded at 184k by PR-84..86)
+# 52 completed Causal LLM pre-registered runs (PR-50 .. PR-91; note PR-83 superseded at 184k by PR-84..86)
 COMPLETED_PREREG_RUNS: list[tuple[str, str, str]] = [
     ("PR-50", "664957b", "llm_47m_wsd_baseline_6k"),
     ("PR-51", "664957b", "llm_47m_carnot_v43_6k"),
@@ -84,6 +84,7 @@ COMPLETED_PREREG_RUNS: list[tuple[str, str, str]] = [
     ("PR-88b", "d3cab4f", "llm_110m_d12_k3_condense_b_law12k_72k"),
     ("PR-89", "7df7da6", "llm_110m_d12_k3_condense_c_unthrottled_2k_72k"),
     ("PR-90", "ed27bcc", "llm_110m_d12_k3_fromscratch_condense_2k_24k"),
+    ("PR-91", "af27648", "llm_235m_d16_condense_g_muon_only_cool_1k_196k"),
 ]
 
 
@@ -116,29 +117,40 @@ def action_integral(rows: list[dict], max_step: int | None = None) -> tuple[floa
     return s_m, s_a
 
 
-def fast_gram_srank(best_pt: Path, d_model: int) -> tuple[int, float, float, float]:
-    """Exact 2D Stable Rank via symmetric Gram eigvalsh(W @ W.T) on CPU (mmap=True)."""
+def fast_gram_srank(
+    best_pt: Path, d_model: int, *, return_ckpt: bool = False
+) -> tuple[int, float, float, float] | tuple[int, float, float, float, dict]:
+    """Exact 2D Stable Rank via batched symmetric Gram eigvalsh on CPU (mmap=True)."""
     ckpt = torch.load(best_pt, map_location="cpu", weights_only=False, mmap=True)
     sd = ckpt["model_state_dict"]
-    w_sq = 0.0
-    sranks: list[float] = []
+    by_dim: dict[int, list[torch.Tensor]] = {}
     for name, t in sd.items():
         if "embedding" in name or "lm_head" in name or t.ndim != 2:
             continue
         w = t.float()
         m, n = w.shape
         gram = (w @ w.T) if m <= n else (w.T @ w)
-        eigs = torch.linalg.eigvalsh(gram)
-        frob_sq = float(eigs.sum().item())
-        sigma_max_sq = max(1e-12, float(eigs[-1].item()))
-        w_sq += frob_sq
-        sranks.append(frob_sq / sigma_max_sq)
+        by_dim.setdefault(int(gram.shape[0]), []).append(gram)
+    w_sq = 0.0
+    sranks: list[float] = []
+    for grams in by_dim.values():
+        eigs = torch.linalg.eigvalsh(torch.stack(grams, dim=0))
+        frob_sqs = eigs.sum(dim=-1)
+        smax_sqs = eigs[:, -1].clamp_min(1e-12)
+        w_sq += float(frob_sqs.sum().item())
+        sranks.extend((frob_sqs / smax_sqs).tolist())
     mean_sr = float(np.mean(sranks))
+    if return_ckpt:
+        return len(sranks), math.sqrt(w_sq), mean_sr, 100.0 * mean_sr / d_model, ckpt
     return len(sranks), math.sqrt(w_sq), mean_sr, 100.0 * mean_sr / d_model
 
 
-def inspect_ckpt_loop_gains(best_pt: Path) -> tuple[list[float], list[float]]:
-    ckpt = torch.load(best_pt, map_location="cpu", weights_only=False, mmap=True)
+def inspect_ckpt_loop_gains(best_pt_or_ckpt: Path | dict) -> tuple[list[float], list[float]]:
+    ckpt = (
+        best_pt_or_ckpt
+        if isinstance(best_pt_or_ckpt, dict)
+        else torch.load(best_pt_or_ckpt, map_location="cpu", weights_only=False, mmap=True)
+    )
     sd = ckpt["model_state_dict"]
     cfg = ckpt["config"]["model"]
     n_layers = int(cfg["n_layers"])
@@ -301,6 +313,7 @@ def main() -> None:
     _, ev88b = load_metrics("llm_110m_d12_k3_condense_b_law12k_72k")
     _, ev89 = load_metrics("llm_110m_d12_k3_condense_c_unthrottled_2k_72k")
     _, ev90 = load_metrics("llm_110m_d12_k3_fromscratch_condense_2k_24k")
+    _, ev91 = load_metrics("llm_235m_d16_condense_g_muon_only_cool_1k_196k")
 
     # Post-snap residual thermal gap entering 190k->191k linear cooldown:
     # PR-84d full alpha=1.0 snap zeroes gap_0; PR-84c alpha_M=alpha_E=0.5 quenches ~75% of 13.1 mnat pre-snap gap (~3.27 mnats)
@@ -367,6 +380,12 @@ def main() -> None:
         f"PR-78(ctrl)={ev78_early[24000]['val_bpb']:.5f} -> PR-90(step0_2k)={ev90[24000]['val_bpb']:.5f} "
         f"({(ev90[24000]['val_loss']-ev78_early[24000]['val_loss'])*1000:+.2f} mnats drag while 16k->24k 61/72 Muon>0 & Embed=+0.204>0)"
     )
+    print(
+        f"  Tied-Readout Coupling Ablation (235M d16 184k->196k @1k): "
+        f"PR-91(M=0.5,E=0)={ev91[196000]['val_bpb']:.5f}/CORE={ev91[196000]['core_metric']:.4f} vs "
+        f"PR-85b(M=0.5,E=0.5)={ev85b[196000]['val_bpb']:.5f}/CORE={ev85b[196000]['core_metric']:.4f} "
+        f"(Δ91-85b={(ev91[196000]['val_loss']-ev85b[196000]['val_loss'])*1000:+.2f} mnats)"
+    )
 
     # ------------------------------------------------------------------
     # 3. Pillar B — Laws 14d, 14e, 14f, & 16 + Live Gram-SVD Checks
@@ -396,12 +415,12 @@ def main() -> None:
     n73, _, sr73, pct73 = fast_gram_srank(
         CKPT_ROOT / "llm_110m_d12_unified_looped_relusq_carnot_60k/best.pt", 768
     )
-    n79, _, sr79, pct79 = fast_gram_srank(
-        CKPT_ROOT / "llm_110m_d12_unified_looped_k3_relusq_carnot_60k/best.pt", 768
+    n79, _, sr79, pct79, ckpt79 = fast_gram_srank(  # type: ignore[misc]
+        CKPT_ROOT / "llm_110m_d12_unified_looped_k3_relusq_carnot_60k/best.pt",
+        768,
+        return_ckpt=True,
     )
-    attn79, ffn79 = inspect_ckpt_loop_gains(
-        CKPT_ROOT / "llm_110m_d12_unified_looped_k3_relusq_carnot_60k/best.pt"
-    )
+    attn79, ffn79 = inspect_ckpt_loop_gains(ckpt79)
 
     print(f"\n[3] PILLAR B — RECURSIVE PICARD GEOMETRY (LAWS 14d, 14e, 14f, 16):")
     print(
