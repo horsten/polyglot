@@ -1,0 +1,13 @@
+
+--- Neo_350k: 108 2D matrices, ranks=[512] [3.7s] ---
+  base (1..512)                E_removed= 0.00% | VAL512=1.2513 (d=  +0.0 mn) | TB= 68.8% Reas= 74.3% Rare= 57.9% [69s]
+  LP k=448 (zero 449..512)     E_removed= 1.87% | VAL512=1.2764 (d= +25.2 mn) | TB= 57.1% Reas= 64.9% Rare= 42.1% | vs base graded +3/-11 p=0.057, binary +2/-7 p=0.180 [66s]
+  BS zero 385..480             E_removed= 4.36% | VAL512=1.3275 (d= +76.2 mn) | TB= 42.9% Reas= 43.2% Rare= 42.1% | vs base graded +3/-19 p=0.001, binary +1/-15 p=0.001 [69s]
+  BS zero 289..384 (control)   E_removed= 8.46% | VAL512=1.4463 (d=+195.0 mn) | TB= 33.9% Reas= 32.4% Rare= 36.8% | vs base graded +3/-27 p=0.000, binary +2/-18 p=0.000 [67s]
+
+--- PR-11@249k: 108 2D matrices, ranks=[512] [2.6s] ---
+  base (1..512)                E_removed= 0.00% | VAL512=1.2906 (d=  +0.0 mn) | TB= 38.4% Reas= 39.2% Rare= 36.8% [65s]
+  LP k=448 (zero 449..512)     E_removed= 1.43% | VAL512=1.3048 (d= +14.2 mn) | TB= 43.8% Reas= 48.6% Rare= 34.2% | vs base graded +5/-1 p=0.219, binary +4/-1 p=0.375 [66s]
+  BS zero 385..480             E_removed= 3.38% | VAL512=1.3324 (d= +41.8 mn) | TB= 37.5% Reas= 39.2% Rare= 34.2% | vs base graded +7/-8 p=1.000, binary +4/-4 p=1.000 [65s]
+  BS zero 289..384 (control)   E_removed= 6.81% | VAL512=1.4328 (d=+142.1 mn) | TB= 22.3% Reas= 24.3% Rare= 18.4% | vs base graded +4/-14 p=0.031, binary +3/-12 p=0.035 [70s]
+done

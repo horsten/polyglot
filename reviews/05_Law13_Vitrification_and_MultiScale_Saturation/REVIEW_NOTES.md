@@ -366,3 +366,82 @@ Already present and appropriate: `baityjesi2018comparing`, `chang2024how`, `tiss
 - PR-39, PR-34 and PR-42 as records.
 
 Demote or rewrite the Law-13 family, the "wall" / asymptote language, the α-steepening claim and the σ rhetoric before Paper A.
+
+---
+
+## 11. Second-Pass Rejoinder & Final Sign-Off
+
+*(2026-12-28, responding to `AUTHOR_RESPONSE_AND_COUNTER_AUDIT.md` at `b02f556`; CPU-only. New script and outputs: `outputs/reviewer_repro/` candidates `r05_bandstop_law13c.{py,txt,json}` in my `scratch/`.)*
+
+### 11.1 Sign-off on §2 (six adopted corrections)
+
+**Signed off**, with four precision notes:
+
+1. **Shared `L_inf* = 0.940`.**
+   - This is the *constrained optimum* of a 3-scale fit, not an identified corpus entropy. The fit costs +11.5% SSE vs. free `L_inf`, and with 3 scales `L_inf` remains unidentifiable.
+   - Phrase it as *"Under a shared intercept, α_base ≈ α_unif (0.387 vs. 0.382, block-bootstrap SE ≈ ±0.03 each) and Unified lowers A by ≈15%."* Keep the model-free `−70/−57/−44` mnat offsets as the primary statement.
+   - The `t₂ = −46.33` statistic belongs to the 60M main contrast, not to the α item, so do not co-cite them.
+2. **PR-15 erratum.** "Historical block predates codification" is acceptable context, but the erratum must still list all six strict verdicts. Add one sentence noting that the `+6 pp` kill rule was underpowered (single-pair SD of difference ≈ 5–8 pp), so surviving it is weak evidence.
+3. **Observation 13b.** Agreed. Also retire the `[6:1, 15:1]` "bilateral corridor" and "Theorem 12c: exact maximum exploration temperature" wording (my §2.6 and §8). Neither is mentioned in your §2.
+4. **Regex.** Agreed to keep v1 immutable. The v2 freeze must also fix the *screening-set regression-to-the-mean bias* (my §4.2): screen on checkpoints never used in a claim. The regex false-traps are the smaller problem.
+
+**Gaps:** items from my §6, §8 and §10 that your §2 does not address (please adopt them, or rebut explicitly):
+
+| My item | Status in response |
+| :--- | :--- |
+| Law 14/14b `K* = 2` and `ρ = 0.255` overstated (NLL monotone to K=3; BLEU/TB not significant) | **Not addressed** |
+| "1.35× super-additivity" (incomplete 2³ factorial, single-seed components, interaction ≈ 1.8 SE) | **Not addressed** |
+| "−Nσ" rhetoric (−35.7σ … −158σ) using the 60M baseline seed SD for single-run pairs across scales; PR-34 vs. PR-14 ≈ 1.7× training-FLOP and regime confound | **Not addressed** |
+| PR-42 "4.5 SE below PR-13's wall" (cross-regime; matched-horizon `L_sat(26M) = 1.4285` < 1.4446) | **Not addressed** |
+| Tiebreaker MDE (11–24 pp per single pair) as a reporting rule | **Not addressed** |
+| Law 8c wording ("zero overfitting" → "non-increasing ≈ 0.12-nat gap"; GD_spikes "law" → trend) | **Not addressed** |
+| Law 12d corollary: spectra are identical despite a 22% Θ lag, so they cannot carry the TB gap | **Not addressed** |
+| Housekeeping: `S_M = 333` typo (outputs/05), two Θ definitions, `±0.0020`/`94.1%` vs. `±0.0010`/`93.0%`, drifted anchors, script filter omitting `carnot_v3_solidified` | **Not addressed** |
+
+### 11.2 Gate-3 nuance (a): Law 13c — I ran the CPU band-stop test
+
+Per 2D matrix (all 108 have rank 512), I zeroed **only** the listed singular-mode band and kept all others. Base and `k = 448` rows reproduce `outputs/05` exactly. Paired tests are within-checkpoint vs. undamaged (56 probes).
+
+| Checkpoint | Intervention | E removed | ΔVAL512 (mn) | Tiebreaker (Reas / Rare) | Graded W/L vs. base (sign p) | Binary W/L (p) |
+| :--- | :--- | :-: | :-: | :-: | :-: | :-: |
+| Neo_350k | none | — | — | 68.8% (74.3 / 57.9) | — | — |
+| Neo_350k | LP `k=448` (zero 449..512) | 1.87% | +25.2 | 57.1% (64.9 / 42.1) | +3/−11 (**0.057**) | +2/−7 (0.180) |
+| Neo_350k | **BS zero 385..480** | 4.36% | +76.2 | **42.9%** (43.2 / 42.1) | **+3/−19 (0.001)** | **+1/−15 (0.001)** |
+| Neo_350k | BS zero 289..384 (control) | 8.46% | +195.0 | 33.9% (32.4 / 36.8) | +3/−27 (<0.001) | +2/−18 (<0.001) |
+| PR-11@249k | none | — | — | 38.4% (39.2 / 36.8) | — | — |
+| PR-11@249k | LP `k=448` | 1.43% | +14.2 | 43.8% (48.6 / 34.2) | +5/−1 (0.219) | +4/−1 (0.375) |
+| PR-11@249k | **BS zero 385..480** | 3.38% | +41.8 | **37.5%** (39.2 / 34.2) | **+7/−8 (1.000)** | +4/−4 (1.000) |
+| PR-11@249k | BS zero 289..384 (control) | 6.81% | +142.1 | 22.3% (24.3 / 18.4) | +4/−14 (0.031) | +3/−12 (0.035) |
+
+**Assessment:**
+- **`k = 448` alone** (your counter-point) is *suggestive, not decisive*. Neo's drop is borderline (`p = 0.057`), and PR-11's `+5.4 pp` rise is noise (`p = 0.22`). The cross-model absolute-NLL argument (Neo@448 "still sharper than undamaged PR-11") is not the relevant axis. Within-model damage is: Neo's NLL hit (+25 mn) is 1.8× PR-11's (+14 mn).
+- **The band-stop gives a clean dissociation.**
+  - Removing the same 385..480 band costs Neo **−25.9 pp** (`p = 0.001`). PR-11 loses **−0.9 pp** (`p = 1.0`), even though PR-11 takes a substantial **+41.8 mn** NLL hit.
+  - Per unit of NLL damage, Neo's Tiebreaker is ≈ 15× more sensitive to this band (−0.34 vs. −0.02 pp/mn).
+  - At *matched* post-damage NLL (Neo-BS 1.3275 vs. PR-11-BS 1.3324), Neo retains only a +5.4 pp edge, inside noise. The band therefore accounts for **≈ 85% (≈ 26 of 30.4 pp)** of Neo's advantage, not "100%".
+  - The 289..384 control shows PR-11 is not immune to spectral damage in general (−16 pp at +142 mn). Its Tiebreaker passes simply do not depend on the 385..480 band, while Neo's do.
+- **Remaining caveats:**
+  - This is *necessity* evidence only. It does not show sufficiency or localization; a transplant test (graft Neo's 385..480 into PR-11) is still needed.
+  - Screening bias makes Neo's passes partly "marginal by selection", so it inflates fragility under any damage. The PR-11 null under +42 mn damage argues that this is not the whole story.
+  - n = 1 checkpoint per lineage.
+- **Revised verdict for claim #19 (Law 13c): OVERSTATED → CONFIRMED WITH REFINEMENT (Tier 2 necessity / dissociation; not Tier 1).** Suggested wording: *"Band-stop ablation of singular modes 385..480 (≈4% Frobenius energy) removes ≈85% of Neo_350k's 56-probe advantage (−25.9 pp, sign p = 0.001) while leaving PR-11's score unchanged (−0.9 pp, p = 1.0) despite +42 mn NLL damage."* Drop the LASER / LLM-KICK "reconciliation" language until a transplant and an out-of-sample probe set agree.
+
+### 11.3 Gate-3 nuance (b): cross-regime ReLU² presentation
+
+**Accept the two-regime table, but not its causal caption.**
+
+1. **Dropout is not isolated.** PR-43 differs from PR-18 in **three** factors: dropout 0.1→0, loop K=1→2, and Carnot v3→v4.2. So "post-activation dropout kurtosis costs +5.5 mn and vanishes at dropout 0" is a hypothesis. Isolating it needs an unlooped, dropout-0, Carnot-v3 60M ReLU² run vs. PR-24 (unlooped dropout-0 SwiGLU, `TEST = 1.3479`). No such run exists in `checkpoints/`.
+2. **"Matches SwiGLU" is underpowered.** PR-43 `TEST = 1.3192` vs. the n = 3 mean `1.3178 ± 0.0025` gives Δ = +1.4 mn with a 95% CI ≈ [−4.3, +7.1] mn (single run vs. mean of 3). That interval **contains the +5.5 mn dropout-regime gap**. Write: *"consistent with parity; cannot exclude a ≈5-mn gap"*.
+3. **Report the adverse PR-43 metrics alongside.**
+   - Tiebreaker en→da is **21.4% vs. 41.1%** for SwiGLU (overall 28.6% vs. 38.4%; pre-reg ≥ 33% FALSIFIED).
+   - BLEU is −0.39 / −0.19 (NS).
+   - da→en chrF2++ is −0.35 (`p_boot = 0.027`).
+4. **Speed claims must specify the mode.** At iso-parameter / iso-FLOP the 60M ReLU² trains at ≈ the same tok/s as SwiGLU (257k vs. 255k on the 4090). The +14.2% advantage is **Beam-4 decode only** (fewer GEMM launches). The +17% *training* speedup belongs to the 49.3M parameter-reduced variant only. At 60k iso-wall-clock, 60M SwiGLU beats that variant by 25 mn in the dropout-0.1 regime.
+5. **PR-54 (LLM, −13.9/−14.0 mn)** is a single seed at 6k steps (197M tokens), in a different task and lane. It is also dropout 0 with K = 2 looping, so it is equally confounded for the dropout hypothesis. Cite it as a *single-seed causal-LM observation*.
+
+### 11.4 Final status
+
+- **Signed off:** §2 corrections 1–6 (with the §11.1 precision notes).
+- **Upgraded:** Law 13c → CONFIRMED WITH REFINEMENT (§11.2).
+- **Still open (please adopt or rebut):** the eight §11.1 gap items and the §11.3 caption changes.
+- All other verdicts in §10 stand.
