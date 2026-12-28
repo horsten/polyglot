@@ -1,8 +1,8 @@
 # Polyglot Executive Summary — Key Scientific Laws, Scaling Breakthroughs & Flagship Milestones (Seq2Seq Translator & Decoder-Only Causal LLM)
 
-*Last Updated: `2026-12-28` (`85` pre-registered runs across **Part I: Bidirectional `da ↔ en` Seq2Seq Translator** [`PR-01..PR-49`] and **Part II: Generic Decoder-Only Causal LLM on `ClimbMix-400B`** [`PR-50..PR-85b`])*
+*Last Updated: `2026-12-28` (`87` pre-registered runs across **Part I: Bidirectional `da ↔ en` Seq2Seq Translator** [`PR-01..PR-49`] and **Part II: Generic Decoder-Only Causal LLM on `ClimbMix-400B`** [`PR-50..PR-87b`])*
 
-This living executive summary synthesizes the major theoretical discoveries, controlled empirical ablations (`85` pre-registered runs across `[25.77M .. 234.97M]` parameters under strict Zero-HARKing Git pre-registration; see [`docs/RESEARCH_LOG.md`](RESEARCH_LOG.md)), canonical production flagship recipes, and qualitative breakthroughs across **both** legs of **`polyglot`**:
+This living executive summary synthesizes the major theoretical discoveries, controlled empirical ablations (`87` pre-registered runs across `[25.77M .. 234.97M]` parameters under strict Zero-HARKing Git pre-registration; see [`docs/RESEARCH_LOG.md`](RESEARCH_LOG.md)), canonical production flagship recipes, and qualitative breakthroughs across **both** legs of **`polyglot`**:
 - **Part I (§1–§4)**: Bidirectional `da ↔ en` Encoder-Decoder Translator (`[25.77M, 49.30M, 60.31M, 118.65M]`).
 - **Part II (§5)**: Generic Decoder-Only Causal Language Model (`CausalTransformer` on `ClimbMix-400B`, `[47.20M, 110.14M, 234.94M]`, benchmarked head-to-head against `nanochat`-style Fixed-Horizon `WSD` and OpenAI `GPT-2` `124M / 355M / 774M / 1.5B`).
 
@@ -141,8 +141,8 @@ Rather than forking `nanochat`'s architecture or optimizer, we built a first-cla
 | **★ `PR-70`** (`Unified d16` `60k` `1.97B`-Tok) | **`234.94M`** (`201.33M`) | **Seamless Continual `24k → 60k` (`16L×2 → 30L_eff`)** | `1.97B` (`60k`) | **ZERO** | **`0.8480`** (`2.7841` / **`16.19`**) | **`0.8556`** (`0.987`) | **`0.1631`** *(+43% vs GPT-2!)* | **`56.2%`** (**`62.5%`** pk) | **`70.5%`** |
 | **`PR-82`** (`Unified d16 K=3` `Law 14f` Bound) | `234.97M` (`201.33M`) | `Looped 16L×3 → 44L_eff` (`H2: L_eff* ≈ 30–32` Proof) | `0.79B` (`24k`) | **ZERO** | **`0.8730`** (`2.8662` / `17.57`) | **`0.8805`** (`0.988`) | `0.1396` *(`44L_eff` `BoolQ` echo)* | `50.0%` | `67.0%` |
 | **★ `PR-76`** (`Unified d16 Gold` `180k` `5.90B`-Tok) | **`234.94M`** (`201.33M`) | **Seamless Continual `60k → 180k` (`160` Shards, `30L_eff`)** | `5.90B` (`180k`) | **ZERO** | **`0.8239`** (`2.7051` / **`14.96`**) | **`0.8316`** (`0.979`) | `0.1728` (**`0.1806`** pk *`@150k`!*) | **`62.5%`** (**`68.8%`** pk!) | **`72.4%`** |
-| **★ `PR-84b / PR-84c`** (`Cool Carnot` / `Condense 2k`) | **`234.94M`** (`201.33M`) | **Bit-Exact `180k → 190k` (`gap_min=0.0075` / `M=0.5,E=0.5,N=0`)** | `6.23B` (`190k`) | **ZERO** | **`0.8220`** (`2.6987` / **`14.86`**) | **`0.8297`** (`0.978`) | **`0.1862`** (**`0.1883`** *`> GPT-2 355M`!*) | **`62.5%`** | `67.5%`* |
-| **★ `PR-85a / PR-85b` *(LIVE)*** (`Hybrid Cool + 1k/2k`) | **`234.94M`** (`201.33M`) | **Dual-GPU `184k → 196k` Hybrid Synthesis & `1k`-vs-`2k` Sweep** | `6.03B → 6.42B` | **ZERO** | *(targeting `≤ 0.8212`)* | *(running)* | *(targeting `≥ 0.1875`)* | *(running)* | `67.5%`* |
+| **★ `PR-85a / PR-85b`** (`Law 12k` Hybrid `2k` / `1k` `#1`) | **`234.94M`** (`201.33M`) | **Cool Carnot `0.0075` + `1k/2k` Fractional Condense (`196k`)** | `6.42B` (`196k`) | **ZERO** | **`0.8207`** (`2.6945` / **`14.80`**) | **`0.8284`** (`0.978`) | **`0.1888`** / `0.1886` *(`> GPT-2 355M`!)* | **`62.5%`** | **`68.1%`** |
+| **★ `PR-86` *(LIVE)*** (`Unified d16 Gold` `360k` Marathon) | **`234.94M`** (`201.33M`) | **Seamless `196k → 360k` `Law 12k` (`11.80B` Unique `240`-Shard)** | `6.42B → 11.80B` | **ZERO** | *(resuming `0.8207`)* | *(running)* | *(targeting `≥ 0.1940`)* | *(running)* | **`68.1%`** |
 | *Ref: OpenAI `GPT-2 124M`* | `124.4M` | Unlooped `12L` (`d=768`, `~10B` WebText tokens) | `~10.0B` | Fixed | — | — | `0.1139` | — | — |
 | *Ref: OpenAI `GPT-2 Medium 355M`* | `354.8M` | Unlooped `24L` (`d=1024`, `~10B` WebText tokens) | `~10.0B` | Fixed | — | — | `0.1849` | — | — |
 
