@@ -1409,11 +1409,11 @@
   url           = {https://arxiv.org/abs/2305.13245}
 }
 
-@article{bae2024relaxed,
+@inproceedings{bae2024relaxed,
   title         = {Relaxed Recursive Transformers: Effective Parameter Sharing with Layer-wise {LoRA}},
   author        = {Bae, Sangmin and Fisch, Adam and Harutyunyan, Hrayr and Ji, Ziwei and Kim, Seungyeon and Schuster, Tal},
-  year          = {2024},
-  journal       = {arXiv preprint arXiv:2410.20672},
+  booktitle     = {International Conference on Learning Representations (ICLR)},
+  year          = {2025},
   eprint        = {2410.20672},
   archivePrefix = {arXiv},
   primaryClass  = {cs.CL},
@@ -1634,4 +1634,386 @@
   pages     = {2600--2606},
   year      = {2018},
   doi       = {10.1073/pnas.1708274114}
+}
+
+% -----------------------------------------------------------------------------
+% 7. Wave-3 Additions: Schedule-Free/Anytime Muon, Periodic Pullback & Resets,
+%    Looped Causal LLMs, ReLU^2, Tied Readouts, Bottleneck Scaling, & Auditing
+% -----------------------------------------------------------------------------
+
+@article{apte2026anytime,
+  title         = {Anytime Training with Schedule-Free Spectral Optimization},
+  author        = {Apte, Anuj and Deshpande, Pranav and Kumar, Niraj and Chakrabarti, Shouvanik and Kim, Junhyung Lyle},
+  year          = {2026},
+  journal       = {arXiv preprint arXiv:2605.23061},
+  eprint        = {2605.23061},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2605.23061}
+}
+
+@article{kim2026amuse,
+  title         = {{AMUSE}: Anytime {Muon} with Stable Gradient Evaluation},
+  author        = {Kim, Jueun and Shin, Baekrok and Yun, Jihun and Baek, Beomhan and Song, Minhak and Yun, Chulhee},
+  year          = {2026},
+  journal       = {arXiv preprint arXiv:2605.22432},
+  eprint        = {2605.22432},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2605.22432}
+}
+
+@inproceedings{yau2026emanesterov,
+  title         = {{EMA-Nesterov}: Stabilizing {Nesterov}'s Lookahead for Accelerated Deep Learning Optimization},
+  author        = {Yau, Chung-Yiu and Li, Dawei and Glentis, Athanasios and Boreiko, Valentyn and Wai, Hoi-To and Hong, Mingyi},
+  booktitle     = {Advances in Neural Information Processing Systems (NeurIPS)},
+  year          = {2026},
+  eprint        = {2605.25395},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2605.25395}
+}
+
+@article{hu2026physical,
+  title         = {A Physical Response-and-Memory Model for {Muon} Optimization},
+  author        = {Hu, Yinze and Xiang, Hongjun and Gong, Xingao and Yu, Hongyu},
+  year          = {2026},
+  journal       = {arXiv preprint arXiv:2608.22994},
+  eprint        = {2608.22994},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2608.22994}
+}
+
+@inproceedings{maddox2019simple,
+  title         = {A Simple Baseline for {Bayesian} Uncertainty in Deep Learning},
+  author        = {Maddox, Wesley J. and Garipov, Timur and Izmailov, Pavel and Vetrov, Dmitry P. and Wilson, Andrew Gordon},
+  booktitle     = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume        = {32},
+  year          = {2019},
+  eprint        = {1902.02476},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/1902.02476}
+}
+
+@inproceedings{wang2020slowmo,
+  title         = {{SlowMo}: Improving Communication-Efficient Distributed {SGD} with Slow Momentum},
+  author        = {Wang, Jianyu and Tantia, Vinayak and Ballas, Nicolas and Rabbat, Michael},
+  booktitle     = {International Conference on Learning Representations (ICLR)},
+  year          = {2020},
+  eprint        = {1910.00643},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/1910.00643}
+}
+
+@article{douillard2023diloco,
+  title         = {{DiLoCo}: Distributed Low-Communication Training of Language Models},
+  author        = {Douillard, Arthur and Feng, Qixuan and Rusu, Andrei A. and Chhaparia, Rachita and Donchev, Yani and Kuncoro, Adhiguna and Ranzato, Marc'Aurelio and Szlam, Arthur and Shen, Jiajun},
+  year          = {2023},
+  journal       = {arXiv preprint arXiv:2311.08105},
+  eprint        = {2311.08105},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2311.08105}
+}
+
+@inproceedings{ash2020warm,
+  title         = {On Warm-Starting Neural Network Training},
+  author        = {Ash, Jordan T. and Adams, Ryan P.},
+  booktitle     = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume        = {33},
+  pages         = {3884--3894},
+  year          = {2020},
+  eprint        = {1910.08475},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/1910.08475}
+}
+
+@inproceedings{lee2024slow,
+  title         = {Slow and Steady Wins the Race: Maintaining Plasticity with Hare and Tortoise Networks},
+  author        = {Lee, Hojoon and Cho, Hyeonseo and Kim, Donghu and Kim, Hyunseung and Min, Dukki and Choo, Jaegul and Lyle, Clare},
+  booktitle     = {Proceedings of the 41st International Conference on Machine Learning (ICML)},
+  year          = {2024},
+  eprint        = {2406.02596},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2406.02596}
+}
+
+@inproceedings{pagliardini2024ademamix,
+  title         = {The {AdEMAMix} Optimizer: Better, Faster, Older},
+  author        = {Pagliardini, Matteo and Ablin, Pierre and Grangier, David},
+  booktitle     = {International Conference on Learning Representations (ICLR)},
+  year          = {2025},
+  eprint        = {2409.03137},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2409.03137}
+}
+
+@inproceedings{yang2024looped,
+  title         = {Looped Transformers are Better at Learning Learning Algorithms},
+  author        = {Yang, Liu and Lee, Kangwook and Nowak, Robert D. and Papailiopoulos, Dimitris},
+  booktitle     = {International Conference on Learning Representations (ICLR)},
+  year          = {2024},
+  eprint        = {2311.12424},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2311.12424}
+}
+
+@inproceedings{fan2025looped,
+  title         = {Looped Transformers for Length Generalization},
+  author        = {Fan, Ying and Du, Yilun and Ramchandran, Kannan and Lee, Kangwook},
+  booktitle     = {International Conference on Learning Representations (ICLR)},
+  year          = {2025},
+  eprint        = {2409.15647},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2409.15647}
+}
+
+@inproceedings{liu2024mobilellm,
+  title         = {{MobileLLM}: Optimizing Sub-billion Parameter Language Models for On-Device Use Cases},
+  author        = {Liu, Zechun and Zhao, Changsheng and Iandola, Forrest and Lai, Chen and Tian, Yuandong and Fedorov, Igor and Xiong, Yunyang and Chang, Ernie and Shi, Yangyang and Krishnamoorthi, Raghuraman and Lai, Liangzhen and Chandra, Vikas},
+  booktitle     = {Proceedings of the 41st International Conference on Machine Learning (ICML)},
+  year          = {2024},
+  eprint        = {2402.14905},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2402.14905}
+}
+
+@inproceedings{pires2023one,
+  title         = {One Wide Feedforward is All You Need},
+  author        = {Pires, Telmo Pessoa and Lopes, Ant{\'o}nio V. and Assogba, Yannick and Setiawan, Hendra},
+  booktitle     = {Proceedings of the Eighth Conference on Machine Translation (WMT, EMNLP)},
+  pages         = {1031--1044},
+  year          = {2023},
+  eprint        = {2309.01826},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2309.01826}
+}
+
+@article{zhu2025scaling,
+  title         = {Scaling Latent Reasoning via Looped Language Models},
+  author        = {Zhu, Rui-Jie and Wang, Zixuan and Hua, Kai and Zhang, Tianyu and Li, Ziniu and Que, Haoran and Wei, Boyi and Wen, Zixin and Yin, Fan and Xing, He and Li, Lu and Shi, Jiajun and Ma, Kaijing and Li, Shanda and Kergan, Taylor and Smith, Andrew and Qu, Xingwei and Hui, Mude and Wu, Bohong and Min, Qiyang and Huang, Hongzhi and Zhou, Xun and Ye, Wei and Liu, Jiaheng and Yang, Jian and Shi, Yunfeng and Lin, Chenghua and Zhao, Enduo and Cai, Tianle and Zhang, Ge and Huang, Wenhao and Bengio, Yoshua and Eshraghian, Jason},
+  year          = {2025},
+  journal       = {arXiv preprint arXiv:2510.25741},
+  eprint        = {2510.25741},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2510.25741}
+}
+
+@article{kohli2026loop,
+  title         = {Loop, Think, \& Generalize: Implicit Reasoning in Recurrent-Depth Transformers},
+  author        = {Kohli, Harsh and Parthasarathy, Srinivasan and Sun, Huan and Yao, Yuekun},
+  year          = {2026},
+  journal       = {arXiv preprint arXiv:2604.07822},
+  eprint        = {2604.07822},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2604.07822}
+}
+
+@article{feinashley2026solve,
+  title         = {Solve the Loop: Attractor Models for Language and Reasoning},
+  author        = {Fein-Ashley, Jacob and Rashidinejad, Paria},
+  year          = {2026},
+  journal       = {arXiv preprint arXiv:2605.12466},
+  eprint        = {2605.12466},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2605.12466}
+}
+
+@article{xiao2026looping,
+  title         = {When Looping Breaks Benign Overfitting: Spectral Sharpening and Statistical Overthinking in Looped Transformers},
+  author        = {Xiao, Haonan and Li, Chunlin},
+  year          = {2026},
+  journal       = {arXiv preprint arXiv:2612.33405},
+  eprint        = {2612.33405},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2612.33405}
+}
+
+@inproceedings{mirzadeh2024relu,
+  title         = {{ReLU} Strikes Back: Exploiting Activation Sparsity in Large Language Models},
+  author        = {Mirzadeh, Iman and Alizadeh, Keivan and Mehta, Sachin and Del Mundo, Carlo C. and Tuzel, Oncel and Samei, Golnoosh and Rastegari, Mohammad and Farajtabar, Mehrdad},
+  booktitle     = {International Conference on Learning Representations (ICLR)},
+  year          = {2024},
+  eprint        = {2310.04564},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2310.04564}
+}
+
+@article{zhang2024relu2,
+  title         = {{ReLU}$^2$ Wins: Discovering Efficient Activation Functions for Sparse {LLMs}},
+  author        = {Zhang, Zhengyan and Song, Yixin and Yu, Guanghui and Han, Xu and Lin, Yankai and Xiao, Chaojun and Song, Chenyang and Liu, Zhiyuan and Mi, Zeyu and Sun, Maosong},
+  year          = {2024},
+  journal       = {arXiv preprint arXiv:2402.03804},
+  eprint        = {2402.03804},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2402.03804}
+}
+
+@inproceedings{geva2021transformer,
+  title         = {Transformer Feed-Forward Layers Are Key-Value Memories},
+  author        = {Geva, Mor and Schuster, Roei and Berant, Jonathan and Levy, Omer},
+  booktitle     = {Proceedings of the 2021 Conference on Empirical Methods in Natural Language Processing (EMNLP)},
+  pages         = {5484--5495},
+  year          = {2021},
+  eprint        = {2012.14913},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2012.14913}
+}
+
+@inproceedings{press2017using,
+  title         = {Using the Output Embedding to Improve Language Models},
+  author        = {Press, Ofir and Wolf, Lior},
+  booktitle     = {Proceedings of the 15th Conference of the European Chapter of the Association for Computational Linguistics (EACL), Volume 2: Short Papers},
+  pages         = {157--163},
+  year          = {2017},
+  eprint        = {1608.05859},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/1608.05859}
+}
+
+@inproceedings{inan2017tying,
+  title         = {Tying Word Vectors and Word Classifiers: A Loss Framework for Language Modeling},
+  author        = {Inan, Hakan and Khosravi, Khashayar and Socher, Richard},
+  booktitle     = {International Conference on Learning Representations (ICLR)},
+  year          = {2017},
+  eprint        = {1611.01462},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/1611.01462}
+}
+
+@article{kaplan2020scaling,
+  title         = {Scaling Laws for Neural Language Models},
+  author        = {Kaplan, Jared and McCandlish, Sam and Henighan, Tom and Brown, Tom B. and Chess, Benjamin and Child, Rewon and Gray, Scott and Radford, Alec and Wu, Jeffrey and Amodei, Dario},
+  year          = {2020},
+  journal       = {arXiv preprint arXiv:2001.08361},
+  eprint        = {2001.08361},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2001.08361}
+}
+
+@inproceedings{porian2024resolving,
+  title         = {Resolving Discrepancies in Compute-Optimal Scaling of Language Models},
+  author        = {Porian, Tomer and Wortsman, Mitchell and Jitsev, Jenia and Schmidt, Ludwig and Carmon, Yair},
+  booktitle     = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume        = {37},
+  year          = {2024},
+  eprint        = {2406.19146},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2406.19146}
+}
+
+@inproceedings{tay2022scale,
+  title         = {Scale Efficiently: Insights from Pre-training and Fine-tuning Transformers},
+  author        = {Tay, Yi and Dehghani, Mostafa and Rao, Jinfeng and Fedus, William and Abnar, Samira and Chung, Hyung Won and Narang, Sharan and Yogatama, Dani and Vaswani, Ashish and Metzler, Donald},
+  booktitle     = {International Conference on Learning Representations (ICLR)},
+  year          = {2022},
+  eprint        = {2109.10686},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2109.10686}
+}
+
+@inproceedings{gu2024when,
+  title         = {When Attention Sink Emerges in Language Models: An Empirical View},
+  author        = {Gu, Xiangming and Pang, Tianyu and Du, Chao and Liu, Qian and Zhang, Fengzhuo and Du, Cunxiao and Wang, Ye and Lin, Min},
+  booktitle     = {International Conference on Learning Representations (ICLR)},
+  year          = {2025},
+  eprint        = {2410.10781},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2410.10781}
+}
+
+@inproceedings{feldman2020does,
+  title         = {Does Learning Require Memorization? A Short Tale about a Long Tail},
+  author        = {Feldman, Vitaly},
+  booktitle     = {Proceedings of the 52nd Annual {ACM} {SIGACT} Symposium on Theory of Computing (STOC)},
+  pages         = {954--959},
+  year          = {2020},
+  eprint        = {1906.05271},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/1906.05271}
+}
+
+@inproceedings{pleiss2020identifying,
+  title         = {Identifying Mislabeled Data using the Area Under the Margin Ranking},
+  author        = {Pleiss, Geoff and Zhang, Tianyi and Elenberg, Ethan R. and Weinberger, Kilian Q.},
+  booktitle     = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume        = {33},
+  pages         = {17044--17056},
+  year          = {2020},
+  eprint        = {2001.10528},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2001.10528}
+}
+
+@inproceedings{pruthi2020estimating,
+  title         = {Estimating Training Data Influence by Tracing Gradient Descent},
+  author        = {Pruthi, Garima and Liu, Frederick and Kale, Satyen and Sundararajan, Mukund},
+  booktitle     = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume        = {33},
+  pages         = {19920--19930},
+  year          = {2020},
+  eprint        = {2002.08484},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2002.08484}
+}
+
+@inproceedings{swayamdipta2020dataset,
+  title         = {Dataset Cartography: Mapping and Diagnosing Datasets with Training Dynamics},
+  author        = {Swayamdipta, Swabha and Schwartz, Roy and Lourie, Nicholas and Wang, Yizhong and Hajishirzi, Hannaneh and Smith, Noah A. and Choi, Yejin},
+  booktitle     = {Proceedings of the 2020 Conference on Empirical Methods in Natural Language Processing (EMNLP)},
+  pages         = {9275--9293},
+  year          = {2020},
+  eprint        = {2009.10795},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2009.10795}
+}
+
+@inproceedings{xia2024less,
+  title         = {{LESS}: Selecting Influential Data for Targeted Instruction Tuning},
+  author        = {Xia, Mengzhou and Malladi, Sadhika and Gururangan, Suchin and Arora, Sanjeev and Chen, Danqi},
+  booktitle     = {Proceedings of the 41st International Conference on Machine Learning (ICML)},
+  year          = {2024},
+  eprint        = {2402.04333},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2402.04333}
+}
+
+@inproceedings{lin2024rho1,
+  title         = {{Rho-1}: Not All Tokens Are What You Need},
+  author        = {Lin, Zhenghao and Gou, Zhibin and Gong, Yeyun and Liu, Xiao and Shen, Yelong and Xu, Ruochen and Lin, Chen and Yang, Yujiu and Jiao, Jian and Duan, Nan and Chen, Weizhu},
+  booktitle     = {Advances in Neural Information Processing Systems (NeurIPS)},
+  volume        = {37},
+  year          = {2024},
+  eprint        = {2404.07965},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2404.07965}
 }
