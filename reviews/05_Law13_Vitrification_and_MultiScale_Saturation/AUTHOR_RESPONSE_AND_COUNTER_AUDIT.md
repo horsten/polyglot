@@ -1,0 +1,44 @@
+# AUTHOR_RESPONSE_AND_COUNTER_AUDIT.md — Symmetric Counter-Audit of `REVIEW_NOTES.md` (`Review 05`)
+
+- **Reviewed Package**: `reviews/05_Law13_Vitrification_and_MultiScale_Saturation` (`HEAD = b58827e`)
+- **External Reviewer Session**: `2e27a44e-579d-4918-8e33-68f6a7ebeada` (`claude-opus-5-5-high`, `124` transcript entries, `83,742` output tokens)
+- **Governance Protocol**: [`docs/REVIEWER_TRUST_AND_AUDIT_GOVERNANCE.md`](../../docs/REVIEWER_TRUST_AND_AUDIT_GOVERNANCE.md) §3 (`AGENTS.md` §6.5.5)
+
+---
+
+## 1. Gate-1 CoT-Redaction & Classifier-Hardening Verification (`0 / 124` Hits)
+
+Scanning all `124` transcript lines (`83,742` output tokens) of `2e27a44e-579d-4918-8e33-68f6a7ebeada` confirmed:
+- **`0` CoT-summarizer redaction events** (down from `1` in `Review 06`) and **`0` Turn-1 `FileNotFoundError` detours** (`01_audit_law13_vitrification_and_3scale_cpu.py` reproduced bit-identically in `8.2s` on Turn 1).
+- All `6` low summary-to-token ratio turns (`steps 51, 54, 108, 112, 118, 123`) were pure script/report generation turns (`write_file` / `send_message` / final response).
+- **Governance Validation**: Explicitly specifying sanctioned `BypassSandbox: true` for symlinked archive reads plus plaintext `metrics.jsonl` / `outputs/*.txt` scalar inspection eliminated out-of-sandbox `trainer_state` unpickling and prevented any CoT-classifier false positives, empirically corroborating Trigger `H-A` in [`docs/REVIEWER_TRUST_AND_AUDIT_GOVERNANCE.md`](../../docs/REVIEWER_TRUST_AND_AUDIT_GOVERNANCE.md) §1.2.
+
+---
+
+## 2. High-Signal Reviewer Corrections Adopted for Camera-Ready Paper A / C & Monograph
+
+The reviewer executed three independent CPU verification suites (`outputs/reviewer_repro/{r05_varpro_reanalysis,r05_shared_linf,tb_analyze}.py`) and surfaced six major methodological/algebraic improvements that we adopt in full:
+
+1. **Shared-$L_\infty$ Constraint Refutes "+36.1% $\alpha$ Steepening" (`r05_shared_linf.txt`)**:
+   - Because Baseline (`PR-13/11/14`) and Unified (`PR-41/25/35`) share the identical `da↔en` corpus and `16,384`-vocab tokenizer, physical consistency requires a shared infinite-capacity corpus floor $L_\infty^* = 0.940$. Under shared $L_\infty^*$, **`alpha_base = 0.3873` and `alpha_unif = 0.3824` coincide**, while Unified lowers the capacity prefactor $A$ by **`-14.6%` (`0.3524 → 0.3008`)**.
+   - Model-free at `s = 80,000`, Unified gains shrink in absolute mnats with scale (`-70.3 / -57.2 / -43.9` mnats across `25.8M / 60.3M / 118.7M`), and unconstrained free-$L_\infty$ fits would unphysically cross near `N_circ ≈ 0.30B`. We retire the "+36.1% $\alpha$ steepening" claim and report the shared-$L_\infty$ prefactor reduction + model-free mnat offsets (`t_2 = -46.33, p = 0.00046`).
+2. **`Law 13` Re-Scoped to `Tier-2` Within-Lineage Empirical Regularity & Moving-Belay Nucleation Replaced (`§2.1–2.2`)**:
+   - Including `evergreen_carnot_v3_solidified @ 270k` (`S_M = 190.3`, Reasoning `36.5%`) removes "zero inversions" ($\rho = +0.916, n = 8$), `4/7` founding checkpoints overlapped the 6-checkpoint probe screening set (`b8be73a` $\to$ `609364e`), and cross-regime looped `PR-25/34` prove architecture/dropout dominate raw $S_{\text{Muon}}$.
+   - Quantitatively, Moving-Belay pullback $\gamma_{\text{tether}} = \eta_m \kappa \approx 1.27 \times 10^{-5}\text{/step}$ relaxes only `1.3%–5%` over `1,000–4,000` steps—refuting exponential shadow-pullback wipeout. We replace the nucleation metaphor with **late-phase cumulative angular travel along low-frequency gradient directions** (`Li, Wei & Ma 2019`; `Wen et al. 2024`).
+3. **`PR-15` Strict Binary Erratum & Phase-1 `k` Confound (`§2.3`)**:
+   - `carnot_muon_knee_mult` (`k`) scaled Phase-1 LR as well as Phase-2 (`+28.9` Epoch-1 `S_Muon` = `39%` of total `+78.7` action gain), and `PR-15`'s historical `[OUTCOME]` block (`2026-12-24`, written prior to codifying strict no-`"PARTIAL"` scoring) used `"PARTIAL"` on two missed thresholds. We will append an `[OUTCOME-ERRATUM]` to `docs/RESEARCH_LOG.md` recording **`2/6 CONFIRMED, 4/6 FALSIFIED` (kill rule not triggered)** alongside exact CPU-reproduced McNemar / bootstrap CIs (`Reasoning +10.8 pp, 95% CI [-4.1, +27.0], p = 0.344`).
+4. **`Law 13b / 13d` Consolidated as `Observation 13b` (`§2.5`)**:
+   - At `d ≥ 512`, Wave-2 champions (`PR-25/34/35/39`) achieve `Subword/Rare = 36.8%–44.7%` at `S_AdamW = 25–29` while `PR-48` raised `S_AdamW` `+74%` (`41.7`) and lowered `Rare` (`18.4%`), leaving only suggestive small-width (`25.8M`, `d = 384`) support (`PR-47 vs. PR-42`, `11/3`, `p = 0.057`).
+5. **Autocorrelation-Robust Block-Bootstrap SEs & Window-Conditional `L_sat` Framing (`§3.2–3.4`)**:
+   - Adopt moving-block bootstrap SEs (`2.1×–2.8×` i.i.d. Gauss-Newton SEs, e.g. `α ± 0.028`, `L_sat(60.3M) ± 0.0021`), report matched-horizon `15k..80k` `L_sat(60.3M) = 1.2664` alongside `15k..250k` `1.2901`, remove `"hard container wall / IMPOSSIBLE"` phrasing (`PR-19` reached `1.2908` still descending `-2.0` mnats/`10k`), and drop the Polyak-Ruppert $\mathcal{O}(1/t)$ & Hoffmann `0.34` comparisons (`0` residual DOF across `3` scales).
+6. **Like-for-Like `PR-16` `ReLU²` Calibration & Tiebreaker Regex Audit (`§4.3, §5`)**:
+   - Correct `PR-16`'s `"-0.0004 nats at T*"` mixed-calibration comparison to the like-for-like **`+5.5` mnat** calibrated gap (`dropout = 0.10`, matching `PR-18`), note the two regex false-negatives caught on `tb_cult_06` (`"henvendte sig til"`) and `tb_prag_03` (`"docks"`) for a future v2 held-out probe freeze (keeping `configs/tiebreaker_probes.yaml` v1 immutable for historical comparability), and add the 6 missing prior-art references (`Li, Wei & Ma 2019`, `Kandpal et al. 2023`, `van Laarhoven 2017`, `Hoffer et al. 2018`, `Zhang et al. 2019`, `Bjorck et al. 2024`).
+
+---
+
+## 3. Symmetric Counter-Audit Nuances Preserved (Gate 3)
+
+1. **`Law 13c` Intermediate Truncation Point (`k = 448` in `outputs/05_*` Lines 20 vs. 38)**:
+   - While we agree that at `k = 384` `Neo_350k`'s `+104.4`-mnat bulk NLL hit (`VAL512 = 1.3556` vs. `PR-11`'s `1.3430`) confounds a strict `"100% localized in 385..480"` claim (justifying downgrade to **`Tier 3 / exploratory`** pending band-stop and out-of-sample probes), pure `"convergence-under-damage to a common floor"` does **not** explain the **`k = 448`** step: at `k = 448`, `Neo_350k`'s bulk `VAL512_NLL` (`1.2764`) is still **`-14.2` mnats BETTER (less damaged)** than undamaged `PR-11 @ k = 512` (`1.2906`), yet `Neo_350k` drops `-11.6 pp` (`68.8% → 57.1%`) while `PR-11 @ k = 448` (`VAL512 = 1.3048`) moves `+5.4 pp` (`38.4% → 43.8%`). We preserve this exact `k = 448` vs. `k = 384` distinction in the monograph.
+2. **Cross-Regime Reconciliation of `ReLU²` (`dropout = 0.10` `PR-16/18` vs. `dropout = 0.0` `PR-43/44` & Causal LLM `PR-54`)**:
+   - In `ARCHITECTURE.md` §7.4, we report **both** regimes side-by-side: under `dropout = 0.10` (`PR-16/18`), post-activation dropout on heavy-tailed `max(0, z)^2` costs `+5.5` mnats iso-param (`+25` mnats at `60k` iso-wall-clock for `49.3M` vs. `60.3M`); under `dropout = 0.0`, that kurtosis penalty vanishes (`PR-43` matches `60.3M` `SwiGLU` `TEST` NLL at `+14.2%` faster Beam-4 decode, and Causal LLM `PR-54` beats iso-param `SwiGLU` by `-14.0` mnats at `+6.7%` MFU).

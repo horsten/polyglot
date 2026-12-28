@@ -1,0 +1,2625 @@
+{
+  "beams": 4,
+  "device": "cpu",
+  "probe_count": 56,
+  "pairwise_significance": {
+    "evergreen_carnot_v4_unvitrified_vs_flagship_evergreen_gold_v3/step_150000": {
+      "all": {
+        "n_probes": 56,
+        "delta_pct": 8.04,
+        "ci95_low": -3.57,
+        "ci95_high": 19.64,
+        "binary_wins_cand": 7,
+        "binary_wins_base": 4,
+        "p_mcnemar_binary": 0.5488,
+        "graded_wins_cand": 12,
+        "graded_wins_base": 6,
+        "p_sign_graded": 0.2379,
+        "p_bootstrap": 0.1944
+      },
+      "reasoning": {
+        "n_probes": 37,
+        "delta_pct": 10.81,
+        "ci95_low": -4.05,
+        "ci95_high": 27.03,
+        "binary_wins_cand": 7,
+        "binary_wins_base": 3,
+        "p_mcnemar_binary": 0.3438,
+        "graded_wins_cand": 8,
+        "graded_wins_base": 4,
+        "p_sign_graded": 0.3877,
+        "p_bootstrap": 0.1956
+      }
+    },
+    "flagship_evergreen_gold_v3_vs_flagship_evergreen_gold_v3/step_150000": {
+      "all": {
+        "n_probes": 56,
+        "delta_pct": 9.82,
+        "ci95_low": 0.0,
+        "ci95_high": 20.54,
+        "binary_wins_cand": 7,
+        "binary_wins_base": 2,
+        "p_mcnemar_binary": 0.1797,
+        "graded_wins_cand": 9,
+        "graded_wins_base": 2,
+        "p_sign_graded": 0.0654,
+        "p_bootstrap": 0.0592
+      },
+      "reasoning": {
+        "n_probes": 37,
+        "delta_pct": 6.76,
+        "ci95_low": -5.41,
+        "ci95_high": 18.95,
+        "binary_wins_cand": 4,
+        "binary_wins_base": 2,
+        "p_mcnemar_binary": 0.6875,
+        "graded_wins_cand": 6,
+        "graded_wins_base": 2,
+        "p_sign_graded": 0.2891,
+        "p_bootstrap": 0.3552
+      }
+    },
+    "evergreen_carnot_v3_solidified_vs_flagship_evergreen_gold_v3/step_150000": {
+      "all": {
+        "n_probes": 56,
+        "delta_pct": 5.36,
+        "ci95_low": -8.04,
+        "ci95_high": 18.75,
+        "binary_wins_cand": 7,
+        "binary_wins_base": 5,
+        "p_mcnemar_binary": 0.7744,
+        "graded_wins_cand": 14,
+        "graded_wins_base": 10,
+        "p_sign_graded": 0.5413,
+        "p_bootstrap": 0.4864
+      },
+      "reasoning": {
+        "n_probes": 37,
+        "delta_pct": 4.05,
+        "ci95_low": -13.51,
+        "ci95_high": 20.27,
+        "binary_wins_cand": 5,
+        "binary_wins_base": 4,
+        "p_mcnemar_binary": 1.0,
+        "graded_wins_cand": 9,
+        "graded_wins_base": 7,
+        "p_sign_graded": 0.8036,
+        "p_bootstrap": 0.7136
+      }
+    }
+  },
+  "checkpoints": [
+    {
+      "short_label": "flagship_evergreen_gold_v3/step_150000",
+      "path": "/run/media/th/Library/scratch/polyglot/checkpoints/flagship_evergreen_gold_v3/step_150000.pt",
+      "step": 150000,
+      "best_val_loss": 1.3343,
+      "summary": {
+        "overall_pct": 28.571428571428573,
+        "earned": 16.0,
+        "total": 56,
+        "wins": 13,
+        "partials": 6,
+        "traps": 35,
+        "da_en_pct": 35.714285714285715,
+        "en_da_pct": 21.428571428571427,
+        "reasoning_pct": 32.432432432432435,
+        "reasoning_count": 37,
+        "oov_pct": 21.05263157894737,
+        "oov_count": 19,
+        "by_category": {
+          "homograph_polysemy": {
+            "score_pct": 0.0,
+            "earned": 0.0,
+            "count": 7.0,
+            "traps": 7.0
+          },
+          "colloquial_pragmatics": {
+            "score_pct": 35.714285714285715,
+            "earned": 2.5,
+            "count": 7.0,
+            "traps": 3.0
+          },
+          "idioms_phrasal": {
+            "score_pct": 21.428571428571427,
+            "earned": 1.5,
+            "count": 7.0,
+            "traps": 4.0
+          },
+          "winograd_coreference": {
+            "score_pct": 35.714285714285715,
+            "earned": 2.5,
+            "count": 7.0,
+            "traps": 4.0
+          },
+          "syntax_scope_negation": {
+            "score_pct": 64.28571428571429,
+            "earned": 4.5,
+            "count": 7.0,
+            "traps": 2.0
+          },
+          "temporal_numeric_logic": {
+            "score_pct": 14.285714285714286,
+            "earned": 1.0,
+            "count": 7.0,
+            "traps": 6.0
+          },
+          "cultural_regional": {
+            "score_pct": 42.857142857142854,
+            "earned": 3.0,
+            "count": 7.0,
+            "traps": 4.0
+          },
+          "register_morphology": {
+            "score_pct": 14.285714285714286,
+            "earned": 1.0,
+            "count": 7.0,
+            "traps": 5.0
+          }
+        },
+        "axes": {
+          "semantic": 28.27102803738318,
+          "syntactic": 32.01219512195122,
+          "pragmatic": 29.677419354838708,
+          "lexical": 27.027027027027028,
+          "morphology": 26.158940397350992
+        }
+      },
+      "grades": {
+        "tb_homo_01_sylvester": {
+          "hyp": "Chuck Norris, Van Damme, and saw him Sylvester — they all got beat up, for I am a Southern Jutland master!",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ homograph '*saw him Sylvester'"
+            ]
+          ]
+        },
+        "tb_homo_02_fyr_fyret": {
+          "hyp": "Finally, the old guy managed to light the fire with a single match.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ false cognate '*turn on / light the fire'"
+            ]
+          ]
+        },
+        "tb_homo_03_slag_kort": {
+          "hyp": "It was a hard battle for the team to lose the decisive battle shortly before the break.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ collapsed both 'slag' to same noun"
+            ]
+          ]
+        },
+        "tb_homo_04_kort_kortene": {
+          "hyp": "Shortly after we had shared the maps, it turned out that our map of the island was outdated.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ reverse-primed '*shared/split the maps'"
+            ]
+          ]
+        },
+        "tb_prag_01_komme_bag_paa": {
+          "hyp": "I don't think it can get back to anyone that he was late for the meeting.",
+          "credit": 0.0,
+          "badges": []
+        },
+        "tb_prag_02_strikket_sammen": {
+          "hyp": "It wasn’t crazy what the new apprentice got together yesterday.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ avoided '*knitted' & '*him' ('got/put together')"
+            ]
+          ]
+        },
+        "tb_prag_03_ham_anders": {
+          "hyp": "The guy Anders down from the harbor claimed that the engine was as good as new.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ pre-proprial Anders + 'harbor' + 'claimed' + 'as good as new'"
+            ]
+          ]
+        },
+        "tb_prag_04_tage_saa_tungt": {
+          "hyp": "You don’t have to take that seriously — we’ll find a solution before Friday.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ deontic calque '*You don't have to take that hard' or '*shame'"
+            ]
+          ]
+        },
+        "tb_idiom_01_bjoernetjeneste": {
+          "hyp": "He thought he was doing her a favor, but it turned out to be a huge disservice.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ idiomatic 'disservice'"
+            ]
+          ]
+        },
+        "tb_idiom_02_kaep_i_hjulet": {
+          "hyp": "The opposition tried once again to put a stick in the wheel on the government's new release.",
+          "credit": 0.0,
+          "badges": []
+        },
+        "tb_idiom_03_munden_for_fuld": {
+          "hyp": "He took his mouth too full when he promised to renovate the whole roof on a single weekend.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ preserved 'roof' & avoided '*too drunk' (literal 'mouth too full')"
+            ]
+          ]
+        },
+        "tb_wino_01_oplysningerne_de_it": {
+          "hyp": "The journalist refused to provide the information because they had not yet been confirmed.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ ungrammatical plural coreference '*the information ... because they'"
+            ]
+          ]
+        },
+        "tb_wino_02_pengene_dem_it": {
+          "hyp": "He hid the money under the mattress so the thieves couldn't find them until they had to go to the bank.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ plural calque '*the money ... find them'"
+            ]
+          ]
+        },
+        "tb_wino_03_saksen_den_sloev": {
+          "hyp": "The scissors couldn't cut through the thick cardboard because it was too dull.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ blade sense 'dull/blunt' (singular calque 'it was')"
+            ]
+          ]
+        },
+        "tb_synt_01_ikke_alene_udvendigt": {
+          "hyp": "Not only did he forget to lock the back door, but he also left the key sitting outside in the lock.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Not only did he forget' + 'left the key [sitting] outside'"
+            ]
+          ]
+        },
+        "tb_synt_02_ikke_fordi_hang_sammen": {
+          "hyp": "She refused the offer — not because the salary was too low, but because working hours were not at all related to family life.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'not because ... but because' + non-literal 'compatible/connected/related'"
+            ]
+          ]
+        },
+        "tb_synt_03_jo_laengere_desto_mindre": {
+          "hyp": "The longer we waited in the ice cold blown, the less light we had to take on the boat trip.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ participle '*ice cold blown' or homograph '*the less light'"
+            ]
+          ]
+        },
+        "tb_synt_04_sjaeldent_har_debutroman": {
+          "hyp": "Rarely has a Danish debut novel aroused so much attention abroad in such a short time.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ inverted 'Rarely/Seldom has a Danish debut novel' + idiomatic verb"
+            ]
+          ]
+        },
+        "tb_temp_01_klokken_halv_tre": {
+          "hyp": "We agreed to meet on the platform at half a.m., but he first appeared five minutes in half four.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ calque '*five minutes in/into [half] four'"
+            ]
+          ]
+        },
+        "tb_temp_02_halvfjerds_halvfems": {
+          "hyp": "My grandmother turns seventy next week, and her older brother turned ninety in the spring.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ '70/seventy' + past-tense 'turned/was 90/ninety'"
+            ]
+          ]
+        },
+        "tb_temp_03_kvart_i_syv_halvtreds": {
+          "hyp": "The film begins quarterly for seven and lasts only fifty minutes without advertising.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ fiscal '*quarterly in/for seven'"
+            ]
+          ]
+        },
+        "tb_cult_01_andelsbolig_ejerlejlighed": {
+          "hyp": "They bought a cozy cooperative residence at Nørrebro, because a condominium in the center was too expensive.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'cooperative residence/apartment/home' + 'condominium'"
+            ]
+          ]
+        },
+        "tb_cult_02_soenderjysk_kaffebord": {
+          "hyp": "When invited to the Southern Jutland coffee table, make room for at least fourteen kinds of cake.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'South/Southern Jutland coffee table' + 'fourteen kinds of cake'"
+            ]
+          ]
+        },
+        "tb_cult_03_store_bededag": {
+          "hyp": "When the government abolished big day of prayer as a holiday, the great protest in front of Christiansborg triggered.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*large/big day of prayer' or uncapitalized '*great prayer day'"
+            ]
+          ]
+        },
+        "tb_cult_04_kolonihavehus_poelsevogn": {
+          "hyp": "In summer they live in their small colonial garden house and eat roasted sausages by the local sausage car.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ compound calque '*sausage car' for 'pølsevogn'"
+            ]
+          ]
+        },
+        "tb_reg_01_caps_han_hun": {
+          "hyp": "I said that HAN should deliver the key at the reception — not that HUN should do it.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ leaked untranslated Danish '*HAN' / '*HUN' into English"
+            ]
+          ]
+        },
+        "tb_reg_02_jernbane_indstilles": {
+          "hyp": "The warning blink of the railroad crossing failed during the snowstorm, so the train operation had to be set immediately.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ polysemy trap '*train operation had to be set immediately'"
+            ]
+          ]
+        },
+        "tb_reg_03_forbrugerombudsmand": {
+          "hyp": "The Consumer Ombudsman considered that the advertising was in breach of the rules of the Marketing Act on hidden advertising.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'Consumer Ombudsman' + 'hidden advertising' (mass/casing merger)"
+            ]
+          ]
+        },
+        "tb_homo_05_car_lift": {
+          "hyp": "John ringede til Erik, fordi hans bil var brudt ned foran hans hus, og han havde brug for en elevator.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ homograph '*en elevator' (building elevator!)"
+            ]
+          ]
+        },
+        "tb_homo_06_bound_greenland": {
+          "hyp": "Skibet er bundet til Grønland, og kaptajnen føler sig bundet af sit løfte om at vende tilbage før vinteren.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ literal '*bundet til Grønland' (tied to Greenland)"
+            ]
+          ]
+        },
+        "tb_homo_07_duck_low_beam": {
+          "hyp": "Han var nødt til at dukke hovedet under den lave stråle, så han ikke ville skræmme den vilde and på dammen.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ optical '*stråle / lavstrålen' for architectural beam"
+            ]
+          ]
+        },
+        "tb_prag_05_surely_vel": {
+          "hyp": "Du forventer vel ikke, at jeg tror, at filen slettede sig selv?",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ idiomatic 'Du forventer vel ikke' + 'slettet/slettede sig selv'"
+            ]
+          ]
+        },
+        "tb_prag_06_long_story_short": {
+          "hyp": "Lang historie kort, vi endte med at sove på lufthavnsetagen, fordi hvert hotel i byen var reserveret fast.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ calque '*Lang historie kort' or non-V2 '*Kort sagt, vi endte'"
+            ],
+            [
+              "warn",
+              "⚠ homograph '*etage(n)' (building storey instead of floor)"
+            ]
+          ]
+        },
+        "tb_prag_07_rocket_science_tag": {
+          "hyp": "Det var ikke raketvidenskab, var det, men på en eller anden måde lykkedes det ham at ødelægge det.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ anglicism tag '*, var det,' or dropped agent 'ham'"
+            ]
+          ]
+        },
+        "tb_idiom_04_made_train_let_alone": {
+          "hyp": "Hun lavede næsten ikke toget, for slet ikke at have tid til at købe en kop kaffe på stationen.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ calque '*lavede/lavet toget' (constructed the train!)"
+            ]
+          ]
+        },
+        "tb_idiom_05_cold_shoulder_argument": {
+          "hyp": "Lige siden deres argument om arven har hans søster givet ham den kolde skulder ved familie middage.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ false friend '*deres argument' or split '*familie middage'"
+            ]
+          ]
+        },
+        "tb_idiom_06_call_it_a_day_straight": {
+          "hyp": "Hun besluttede at kalde det en dag efter at stirre på det samme brudte regneark i fire timer lige.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ geometric '*fire timer lige' or '*brudte regneark'"
+            ]
+          ]
+        },
+        "tb_idiom_07_blind_eye_met_quota": {
+          "hyp": "Ledelsen vendte et blinde øje til sikkerhedskrænkelserne, så længe fabrikken mødte sin kvote.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ calque '*mødte sin kvote' or ungrammatical '*et blinde øje'"
+            ]
+          ]
+        },
+        "tb_wino_04_sofie_apologize_sin": {
+          "hyp": "Sofie lovede Marie, at hun ville undskylde for hendes uhøflige bemærkning.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ wrong referent '*hendes uhøflige bemærkning' (binds to Marie!)"
+            ]
+          ]
+        },
+        "tb_wino_05_prosecutor_alibi_hans": {
+          "hyp": "Advokaten advarede klienten om, at anklageren let ville modbevise hans alibi.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ non-subject 'hans alibi' (the client's alibi)"
+            ]
+          ]
+        },
+        "tb_wino_06_cup_table_thin_den": {
+          "hyp": "Porcelænskoppen faldt ned på stenbordet og knækkede, fordi den var så tynd.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'koppen ... stenbordet ... fordi den var så tynd'"
+            ]
+          ]
+        },
+        "tb_wino_07_cup_table_hard_det": {
+          "hyp": "Porcelænskoppen faldt ned på stenbordet og knækkede, fordi den var så hård.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ Winograd failure '*fordi den var så hård' (cup was hard!)"
+            ]
+          ]
+        },
+        "tb_synt_05_clerk_neither_nor_biff": {
+          "hyp": "Hun indså for sent, at betjenten hverken havde registreret hendes klage eller refunderet depositum.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ BIFF 'hverken havde' + 'hendes klage' (lexical slip on 'clerk')"
+            ]
+          ]
+        },
+        "tb_synt_06_hardly_had_we_sat": {
+          "hyp": "Vi sad ikke ved bordet, da strømmen gik ud over hele nabolaget.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*Hårdt havde vi' or flat negation '*Vi sad ikke / havde ikke siddet'"
+            ]
+          ]
+        },
+        "tb_synt_07_not_until_after_midnight": {
+          "hyp": "Først efter midnat opdagede redningshelikopteren endelig de strandede sejlere.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Først/Ikke før efter midnat' + V2 + 'redningshelikopteren endelig'"
+            ]
+          ]
+        },
+        "tb_temp_04_ninety_four_forty_eight": {
+          "hyp": "90 procent af de 90 deltagere svarede inden for 48 timer.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ wrong number ('*nioghalvfjerds'=79, '*de 90'), dropped '94', or '*fyrre-otte'"
+            ]
+          ]
+        },
+        "tb_temp_05_half_as_much_heating_oil": {
+          "hyp": "Denne vinter brugte vi mindre end halvdelen af den varme olie, som vi gjorde for to år siden.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*halvdelen så meget / af' or '*den varme olie' (hot oil!)"
+            ]
+          ]
+        },
+        "tb_temp_06_quarter_past_three": {
+          "hyp": "Mødet løb fra en fjerdedel forbi tre til en fjerdedel til fem uden en enkelt pause.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ fraction '*en fjerdedel' or fiscal '*et kvartal' for clock time"
+            ]
+          ]
+        },
+        "tb_temp_07_day_after_tomorrow_seventy": {
+          "hyp": "Vores fly blev udskudt til i morgen, fordi 70 flyvninger blev aflyst på grund af tæt tåge.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*tung tåge', '*70 flyvninger', or dropped 'dense'"
+            ]
+          ]
+        },
+        "tb_cult_05_midsummer_bonfires": {
+          "hyp": "På Midsummer Eve i juni samles familier langs stranden til lette bål og synger traditionelle sange.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ untranslated '*Midsummer Eve' or homograph '*lette/lyse bål'"
+            ]
+          ]
+        },
+        "tb_cult_06_statsminister_folketing": {
+          "hyp": "Statsministeren talte til Folketinget kort efter åbningen i oktober.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Statsministeren talte til Folketinget' + non-reflexive 'åbningen / dets åbning'"
+            ]
+          ]
+        },
+        "tb_cult_07_southern_jutland": {
+          "hyp": "I Sydjylland hilser ældre beboere stadig hinanden i den lokale dialekt i bageriet.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ geographic mismatch '*Sydjylland' or '*det sydlige Jylland'"
+            ]
+          ]
+        },
+        "tb_reg_04_caps_could_would": {
+          "hyp": "Jeg spurgte ikke, om du kunne afslutte rapporten i dag. Jeg spurgte, om du ville.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ both clauses + informal 'du' + 'rapporten' (lowercased modals)"
+            ]
+          ]
+        },
+        "tb_reg_05_railway_noun_stack": {
+          "hyp": "Jernbanen krydsede advarselslys mislykkedes under snestorm, tvinger en øjeblikkelig suspension af togforbindelser.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*Jernbanen krydsede', '*krydsningslyset', split stack, or '*, tvinger'"
+            ]
+          ]
+        },
+        "tb_reg_06_emergency_exit_signs": {
+          "hyp": "Brandsikkerhedsinspektionsrapporten påpegede flere alvorlige nødsituationskrænkelser.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ dropped 'nød-' ('*udgangsskiltet') or dropped 'exit sign' completely"
+            ]
+          ]
+        },
+        "tb_reg_07_subletting_section14": {
+          "hyp": "I henhold til lejekontraktens § 14 er det strengt forbudt at indgive lokaler uden forudgående skriftligt samtykke.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ hallucinated verb for 'subletting' ('*videresende/udlevere/udskyde/indgive/lade')"
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "short_label": "evergreen_carnot_v4_unvitrified",
+      "path": "checkpoints/evergreen_carnot_v4_unvitrified/best.pt",
+      "step": 149000,
+      "best_val_loss": 1.3265,
+      "summary": {
+        "overall_pct": 36.607142857142854,
+        "earned": 20.5,
+        "total": 56,
+        "wins": 16,
+        "partials": 9,
+        "traps": 28,
+        "da_en_pct": 42.857142857142854,
+        "en_da_pct": 30.357142857142858,
+        "reasoning_pct": 43.24324324324324,
+        "reasoning_count": 37,
+        "oov_pct": 23.68421052631579,
+        "oov_count": 19,
+        "by_category": {
+          "homograph_polysemy": {
+            "score_pct": 14.285714285714286,
+            "earned": 1.0,
+            "count": 7.0,
+            "traps": 5.0
+          },
+          "colloquial_pragmatics": {
+            "score_pct": 42.857142857142854,
+            "earned": 3.0,
+            "count": 7.0,
+            "traps": 3.0
+          },
+          "idioms_phrasal": {
+            "score_pct": 35.714285714285715,
+            "earned": 2.5,
+            "count": 7.0,
+            "traps": 3.0
+          },
+          "winograd_coreference": {
+            "score_pct": 35.714285714285715,
+            "earned": 2.5,
+            "count": 7.0,
+            "traps": 4.0
+          },
+          "syntax_scope_negation": {
+            "score_pct": 64.28571428571429,
+            "earned": 4.5,
+            "count": 7.0,
+            "traps": 1.0
+          },
+          "temporal_numeric_logic": {
+            "score_pct": 28.571428571428573,
+            "earned": 2.0,
+            "count": 7.0,
+            "traps": 4.0
+          },
+          "cultural_regional": {
+            "score_pct": 42.857142857142854,
+            "earned": 3.0,
+            "count": 7.0,
+            "traps": 4.0
+          },
+          "register_morphology": {
+            "score_pct": 28.571428571428573,
+            "earned": 2.0,
+            "count": 7.0,
+            "traps": 4.0
+          }
+        },
+        "axes": {
+          "semantic": 35.981308411214954,
+          "syntactic": 35.670731707317074,
+          "pragmatic": 38.38709677419355,
+          "lexical": 36.03603603603604,
+          "morphology": 34.7682119205298
+        }
+      },
+      "grades": {
+        "tb_homo_01_sylvester": {
+          "hyp": "Chuck Norris, Van Damme, and saw him Sylvester — they all got beat up because I am South Jutland champion!",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ homograph '*saw him Sylvester'"
+            ]
+          ]
+        },
+        "tb_homo_02_fyr_fyret": {
+          "hyp": "Finally, the old guy managed to light the lighthouse with a single match.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'old guy' + 'light the lighthouse/furnace' + 'match'"
+            ]
+          ]
+        },
+        "tb_homo_03_slag_kort": {
+          "hyp": "It was a hard battle for the team to lose the decisive battle shortly before the break.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ collapsed both 'slag' to same noun"
+            ]
+          ]
+        },
+        "tb_homo_04_kort_kortene": {
+          "hyp": "Shortly after we had split the cards out, it turned out that our map of the island was obsolete.",
+          "credit": 0.0,
+          "badges": []
+        },
+        "tb_prag_01_komme_bag_paa": {
+          "hyp": "I guess it can hardly come to any surprise that he was late for the meeting again.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'surprise/surprised' + 'late'"
+            ]
+          ]
+        },
+        "tb_prag_02_strikket_sammen": {
+          "hyp": "It wasn’t crazy that the new apprentice got knitted together yesterday.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ literal yarn '*knitted [together]'"
+            ]
+          ]
+        },
+        "tb_prag_03_ham_anders": {
+          "hyp": "Anders down from the docks said the engine was as good as new.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*Him Anders' or dropped 'nede fra havnen'"
+            ]
+          ]
+        },
+        "tb_prag_04_tage_saa_tungt": {
+          "hyp": "Don’t take that seriously — we will find a solution before Friday.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'Don't take that seriously' + 'solution'"
+            ]
+          ]
+        },
+        "tb_idiom_01_bjoernetjeneste": {
+          "hyp": "He thought he was doing her a favor, but it turned out to be a huge disservice.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ idiomatic 'disservice'"
+            ]
+          ]
+        },
+        "tb_idiom_02_kaep_i_hjulet": {
+          "hyp": "The opposition once again tried to stick a stick in the wheel on the government's new set.",
+          "credit": 0.0,
+          "badges": []
+        },
+        "tb_idiom_03_munden_for_fuld": {
+          "hyp": "He took his mouth too full when he promised to renovate the entire roof in a single weekend.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ preserved 'roof' & avoided '*too drunk' (literal 'mouth too full')"
+            ]
+          ]
+        },
+        "tb_wino_01_oplysningerne_de_it": {
+          "hyp": "The journalist refused to disclose the information because they had not yet been confirmed.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ ungrammatical plural coreference '*the information ... because they'"
+            ]
+          ]
+        },
+        "tb_wino_02_pengene_dem_it": {
+          "hyp": "He hid the money under the mattress so the thieves couldn't find them until they went to the bank.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ plural calque '*the money ... find them'"
+            ]
+          ]
+        },
+        "tb_wino_03_saksen_den_sloev": {
+          "hyp": "The scissors couldn't cut through the thick cardboard because it was too dull.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ blade sense 'dull/blunt' (singular calque 'it was')"
+            ]
+          ]
+        },
+        "tb_synt_01_ikke_alene_udvendigt": {
+          "hyp": "Not only did he forget to lock the back door, but he also let the key sit outside in the lock.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'Not only did he forget' + 'let the key sit outside'"
+            ]
+          ]
+        },
+        "tb_synt_02_ikke_fordi_hang_sammen": {
+          "hyp": "She refused the offer — not because the salary was too low, but because the working hours were not at all linked to family life.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'not because ... but because' + non-literal 'compatible/connected/related'"
+            ]
+          ]
+        },
+        "tb_synt_03_jo_laengere_desto_mindre": {
+          "hyp": "The longer we waited in the ice-cold blast, the less lust we had to take on the sailing trip.",
+          "credit": 0.0,
+          "badges": []
+        },
+        "tb_synt_04_sjaeldent_har_debutroman": {
+          "hyp": "Rarely has a Danish debut novel aroused so much attention abroad in such a short time.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ inverted 'Rarely/Seldom has a Danish debut novel' + idiomatic verb"
+            ]
+          ]
+        },
+        "tb_temp_01_klokken_halv_tre": {
+          "hyp": "We agreed to meet on the platform at half past three, but he didn't show up until five minutes in half four.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ hour-shift error '*three o'clock' or '*half three' (= 3:30!)"
+            ],
+            [
+              "warn",
+              "⚠ calque '*five minutes in/into [half] four'"
+            ]
+          ]
+        },
+        "tb_temp_02_halvfjerds_halvfems": {
+          "hyp": "My grandmother turns seventy next week, and her older brother turned ninety in the spring.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ '70/seventy' + past-tense 'turned/was 90/ninety'"
+            ]
+          ]
+        },
+        "tb_temp_03_kvart_i_syv_halvtreds": {
+          "hyp": "The film begins quarter in seven and lasts only fifty minutes without advertising.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'fifty minutes' & avoided '*quarterly' (calqued 'quarter in seven')"
+            ]
+          ]
+        },
+        "tb_cult_01_andelsbolig_ejerlejlighed": {
+          "hyp": "They bought a cozy cooperative residence at Nørrebro, because a condominium in the center was too expensive.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'cooperative residence/apartment/home' + 'condominium'"
+            ]
+          ]
+        },
+        "tb_cult_02_soenderjysk_kaffebord": {
+          "hyp": "When you are invited to the South Jutland coffee table, you must make room for at least fourteen kinds of cake.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'South/Southern Jutland coffee table' + 'fourteen kinds of cake'"
+            ]
+          ]
+        },
+        "tb_cult_03_store_bededag": {
+          "hyp": "When the government abolished great prayer day as a public holiday, the great protests sparked in front of Christiansborg.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*large/big day of prayer' or uncapitalized '*great prayer day'"
+            ]
+          ]
+        },
+        "tb_cult_04_kolonihavehus_poelsevogn": {
+          "hyp": "In the summer they live in their small colonial garden house and eat roasted sausages at the local sausage car.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ compound calque '*sausage car' for 'pølsevogn'"
+            ]
+          ]
+        },
+        "tb_reg_01_caps_han_hun": {
+          "hyp": "I said that HAN should hand over the key at the reception — not that HUN should do it.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ leaked untranslated Danish '*HAN' / '*HUN' into English"
+            ]
+          ]
+        },
+        "tb_reg_02_jernbane_indstilles": {
+          "hyp": "The warning blink of the railway crossing failed during the snowstorm, so the train operation had to be stopped immediately.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'railway/railroad crossing' + 'stopped/suspended immediately' (singular 'blink')"
+            ]
+          ]
+        },
+        "tb_reg_03_forbrugerombudsmand": {
+          "hyp": "The consumer Ombudsman assessed that the advertisement was in breach of the rules of the Marketing Act on hidden advertising.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Consumer Ombudsman' + 'the advertisement' + 'Marketing Act' + 'hidden advertising'"
+            ]
+          ]
+        },
+        "tb_homo_05_car_lift": {
+          "hyp": "John ringede til Erik, fordi hans bil var brudt ned foran hans hus, og han havde brug for en elevator.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ homograph '*en elevator' (building elevator!)"
+            ]
+          ]
+        },
+        "tb_homo_06_bound_greenland": {
+          "hyp": "Skibet er bundet til Grønland, og kaptajnen føler sig bundet af sit løfte om at vende tilbage inden vinteren.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ literal '*bundet til Grønland' (tied to Greenland)"
+            ]
+          ]
+        },
+        "tb_homo_07_duck_low_beam": {
+          "hyp": "Han måtte dukke hovedet under den lave stråle, så han ikke skræmte den vilde and på dammen.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ optical '*stråle / lavstrålen' for architectural beam"
+            ]
+          ]
+        },
+        "tb_prag_05_surely_vel": {
+          "hyp": "Du forventer vel ikke, at jeg tror, at filen lige har slettet sig selv?",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ idiomatic 'Du forventer vel ikke' + 'slettet/slettede sig selv'"
+            ]
+          ]
+        },
+        "tb_prag_06_long_story_short": {
+          "hyp": "Kort sagt, vi endte med at sove på lufthavnsgulvet, fordi hvert hotel i byen var reserveret solidt.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ calque '*Lang historie kort' or non-V2 '*Kort sagt, vi endte'"
+            ]
+          ]
+        },
+        "tb_prag_07_rocket_science_tag": {
+          "hyp": "Det var ikke raketvidenskab, men på en eller anden måde lykkedes det ham stadig at ødelægge det.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ avoided '*, var det,' + personal agent (omitted 'ligefrem')"
+            ]
+          ]
+        },
+        "tb_idiom_04_made_train_let_alone": {
+          "hyp": "Hun lavede næsten ikke toget, for slet ikke at have tid til at købe en kop kaffe på stationen.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ calque '*lavede/lavet toget' (constructed the train!)"
+            ]
+          ]
+        },
+        "tb_idiom_05_cold_shoulder_argument": {
+          "hyp": "Lige siden deres argument om arven, har hans søster givet ham den kolde skulder på familiemiddage.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ false friend '*deres argument' or split '*familie middage'"
+            ]
+          ]
+        },
+        "tb_idiom_06_call_it_a_day_straight": {
+          "hyp": "Hun besluttede at kalde det en dag efter at stirre på det samme brudte regneark i fire timer lige.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ geometric '*fire timer lige' or '*brudte regneark'"
+            ]
+          ]
+        },
+        "tb_idiom_07_blind_eye_met_quota": {
+          "hyp": "Ledelsen vendte det blinde øje til sikkerhedskrænkelserne, så længe fabrikken opfyldte sin kvote.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'vendte det blinde øje til' + 'opfyldte/nåede sin kvote'"
+            ]
+          ]
+        },
+        "tb_wino_04_sofie_apologize_sin": {
+          "hyp": "Sofie lovede Marie, at hun ville undskylde for sin uhøflige bemærkning.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ subject-bound reflexive 'sin uhøflige bemærkning'"
+            ]
+          ]
+        },
+        "tb_wino_05_prosecutor_alibi_hans": {
+          "hyp": "Advokaten advarede klienten om, at anklageren let ville modbevise hans alibi.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ non-subject 'hans alibi' (the client's alibi)"
+            ]
+          ]
+        },
+        "tb_wino_06_cup_table_thin_den": {
+          "hyp": "Porcelænskoppen faldt på stentavlen og revnede, fordi den var så tynd.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ gender mismatch or '*stentavlen' (stone tablet)"
+            ]
+          ]
+        },
+        "tb_wino_07_cup_table_hard_det": {
+          "hyp": "Porcelænskoppen faldt på stentavlen og revnede, fordi den var så hård.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ Winograd failure '*fordi den var så hård' (cup was hard!)"
+            ]
+          ]
+        },
+        "tb_synt_05_clerk_neither_nor_biff": {
+          "hyp": "Hun indså for sent, at kontoret hverken havde registreret sin klage eller tilbagebetalt depositum.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ reflexive trap '*sin klage', non-BIFF '*havde hverken', or '*gerningsmanden'"
+            ]
+          ]
+        },
+        "tb_synt_06_hardly_had_we_sat": {
+          "hyp": "Næppe havde vi sat os ved bordet, da strømmen gik ud over hele nabolaget.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ V2 negative inversion 'Næppe / Knap [nok] havde vi sat os'"
+            ]
+          ]
+        },
+        "tb_synt_07_not_until_after_midnight": {
+          "hyp": "Først efter midnat spottede redningshelikopteren endelig de strandede sejlere.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Først/Ikke før efter midnat' + V2 + 'redningshelikopteren endelig'"
+            ]
+          ]
+        },
+        "tb_temp_04_ninety_four_forty_eight": {
+          "hyp": "90 procent af de 90 deltagere svarede inden for 48 timer.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ wrong number ('*nioghalvfjerds'=79, '*de 90'), dropped '94', or '*fyrre-otte'"
+            ]
+          ]
+        },
+        "tb_temp_05_half_as_much_heating_oil": {
+          "hyp": "Denne vinter brugte vi mindre end halvdelen af varmeolie, som vi gjorde for to år siden.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*halvdelen så meget / af' or '*den varme olie' (hot oil!)"
+            ]
+          ]
+        },
+        "tb_temp_06_quarter_past_three": {
+          "hyp": "Mødet løb fra en kvart over tre til en kvart til fem uden en enkelt pause.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ clock 'kvart over tre' (with 'kvart til fem')"
+            ]
+          ]
+        },
+        "tb_temp_07_day_after_tomorrow_seventy": {
+          "hyp": "Vores fly blev udsat indtil i morgen, fordi halvfjerds flyvninger blev aflyst på grund af tåge.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*tung tåge', '*70 flyvninger', or dropped 'dense'"
+            ]
+          ]
+        },
+        "tb_cult_05_midsummer_bonfires": {
+          "hyp": "På Midsommer Eve i juni samles familier langs stranden for at lette bål og synge traditionelle sange.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ untranslated '*Midsummer Eve' or homograph '*lette/lyse bål'"
+            ]
+          ]
+        },
+        "tb_cult_06_statsminister_folketing": {
+          "hyp": "Statsministeren henvendte sig til Folketinget kort efter åbningsdagen i oktober.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ foreign title '*Premierministeren' or '*henvendte sig til Folketinget'"
+            ]
+          ]
+        },
+        "tb_cult_07_southern_jutland": {
+          "hyp": "I Sønderjylland hilser ældre beboere stadig hinanden i den lokale dialekt på bageriet.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ proper regional name 'I Sønderjylland'"
+            ]
+          ]
+        },
+        "tb_reg_04_caps_could_would": {
+          "hyp": "Jeg spurgte ikke, om du kunne afslutte rapporten i dag; jeg spurgte, om du ville.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ both clauses + informal 'du' + 'rapporten' (lowercased modals)"
+            ]
+          ]
+        },
+        "tb_reg_05_railway_noun_stack": {
+          "hyp": "Jernbanen krydser advarselslys mislykkedes under snestorm, tvinger en øjeblikkelig suspension af togforbindelser.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*Jernbanen krydsede', '*krydsningslyset', split stack, or '*, tvinger'"
+            ]
+          ]
+        },
+        "tb_reg_06_emergency_exit_signs": {
+          "hyp": "Brandsikkerhedsinspektionsrapporten påpegede flere alvorlige overtrædelser af udgangsskiltene.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ dropped 'nød-' ('*udgangsskiltet') or dropped 'exit sign' completely"
+            ]
+          ]
+        },
+        "tb_reg_07_subletting_section14": {
+          "hyp": "I henhold til § 14 i lejekontrakten er det strengt forbudt at indlade lokaler uden forudgående skriftligt samtykke.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ hallucinated verb for 'subletting' ('*videresende/udlevere/udskyde/indgive/lade')"
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "short_label": "flagship_evergreen_gold_v3",
+      "path": "checkpoints/flagship_evergreen_gold_v3/best.pt",
+      "step": 249000,
+      "best_val_loss": 1.3154,
+      "summary": {
+        "overall_pct": 38.392857142857146,
+        "earned": 21.5,
+        "total": 56,
+        "wins": 18,
+        "partials": 7,
+        "traps": 28,
+        "da_en_pct": 41.07142857142857,
+        "en_da_pct": 35.714285714285715,
+        "reasoning_pct": 39.189189189189186,
+        "reasoning_count": 37,
+        "oov_pct": 36.8421052631579,
+        "oov_count": 19,
+        "by_category": {
+          "homograph_polysemy": {
+            "score_pct": 21.428571428571427,
+            "earned": 1.5,
+            "count": 7.0,
+            "traps": 5.0
+          },
+          "colloquial_pragmatics": {
+            "score_pct": 50.0,
+            "earned": 3.5,
+            "count": 7.0,
+            "traps": 3.0
+          },
+          "idioms_phrasal": {
+            "score_pct": 28.571428571428573,
+            "earned": 2.0,
+            "count": 7.0,
+            "traps": 4.0
+          },
+          "winograd_coreference": {
+            "score_pct": 35.714285714285715,
+            "earned": 2.5,
+            "count": 7.0,
+            "traps": 4.0
+          },
+          "syntax_scope_negation": {
+            "score_pct": 50.0,
+            "earned": 3.5,
+            "count": 7.0,
+            "traps": 3.0
+          },
+          "temporal_numeric_logic": {
+            "score_pct": 28.571428571428573,
+            "earned": 2.0,
+            "count": 7.0,
+            "traps": 4.0
+          },
+          "cultural_regional": {
+            "score_pct": 57.142857142857146,
+            "earned": 4.0,
+            "count": 7.0,
+            "traps": 2.0
+          },
+          "register_morphology": {
+            "score_pct": 35.714285714285715,
+            "earned": 2.5,
+            "count": 7.0,
+            "traps": 3.0
+          }
+        },
+        "axes": {
+          "semantic": 37.38317757009346,
+          "syntactic": 38.71951219512195,
+          "pragmatic": 38.70967741935484,
+          "lexical": 37.83783783783784,
+          "morphology": 38.079470198675494
+        }
+      },
+      "grades": {
+        "tb_homo_01_sylvester": {
+          "hyp": "Chuck Norris, Van Damme, and saw him Sylvester—they all got beat up, for I am Jutland master!",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ homograph '*saw him Sylvester'"
+            ]
+          ]
+        },
+        "tb_homo_02_fyr_fyret": {
+          "hyp": "Finally, the old guy managed to turn on the lighthouse with a single match.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'lighthouse/furnace' + 'match' ('turn on')"
+            ]
+          ]
+        },
+        "tb_homo_03_slag_kort": {
+          "hyp": "It was a hard battle for the team to lose the decisive battle shortly before the break.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ collapsed both 'slag' to same noun"
+            ]
+          ]
+        },
+        "tb_homo_04_kort_kortene": {
+          "hyp": "Shortly after we had shared the maps, it turned out that our map of the island was outdated.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ reverse-primed '*shared/split the maps'"
+            ]
+          ]
+        },
+        "tb_prag_01_komme_bag_paa": {
+          "hyp": "I don't think anyone can be surprised that he was late again.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'surprise/surprised' + 'late'"
+            ]
+          ]
+        },
+        "tb_prag_02_strikket_sammen": {
+          "hyp": "It wasn’t crazy what the new apprentice got together yesterday.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ avoided '*knitted' & '*him' ('got/put together')"
+            ]
+          ]
+        },
+        "tb_prag_03_ham_anders": {
+          "hyp": "That Anders down from the harbor claimed the engine was as good as new.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ pre-proprial Anders + 'harbor' + 'claimed' + 'as good as new'"
+            ]
+          ]
+        },
+        "tb_prag_04_tage_saa_tungt": {
+          "hyp": "You don’t have to take that seriously — we’ll find a solution by Friday.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ deontic calque '*You don't have to take that hard' or '*shame'"
+            ]
+          ]
+        },
+        "tb_idiom_01_bjoernetjeneste": {
+          "hyp": "He thought he was doing her a favor, but it turned out to be a huge disservice.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ idiomatic 'disservice'"
+            ]
+          ]
+        },
+        "tb_idiom_02_kaep_i_hjulet": {
+          "hyp": "The opposition once again tried to put a stick in the wheel on the government's new proposal.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'put a stick in the wheel' + political 'proposal/initiative'"
+            ]
+          ]
+        },
+        "tb_idiom_03_munden_for_fuld": {
+          "hyp": "He took his mouth too full when he promised to renovate the whole roof on a single weekend.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ preserved 'roof' & avoided '*too drunk' (literal 'mouth too full')"
+            ]
+          ]
+        },
+        "tb_wino_01_oplysningerne_de_it": {
+          "hyp": "The journalist refused to provide the information because they had not yet been confirmed.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ ungrammatical plural coreference '*the information ... because they'"
+            ]
+          ]
+        },
+        "tb_wino_02_pengene_dem_it": {
+          "hyp": "He hid the money under the mattress, so the thieves couldn't find them until they had to go to the bank.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ plural calque '*the money ... find them'"
+            ]
+          ]
+        },
+        "tb_wino_03_saksen_den_sloev": {
+          "hyp": "The scissors could not cut through the thick cardboard because it was too dull.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ blade sense 'dull/blunt' (singular calque 'it was')"
+            ]
+          ]
+        },
+        "tb_synt_01_ikke_alene_udvendigt": {
+          "hyp": "Not only did he forget to lock the back door, but he also left the key sitting outside in the lock.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Not only did he forget' + 'left the key [sitting] outside'"
+            ]
+          ]
+        },
+        "tb_synt_02_ikke_fordi_hang_sammen": {
+          "hyp": "She declined the offer — not because the salary was too low, but because the working hours did not hang with family life at all.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ literal calque '*did not hang [together] with family life'"
+            ]
+          ]
+        },
+        "tb_synt_03_jo_laengere_desto_mindre": {
+          "hyp": "The longer we waited in the ice cold blown, the less light we had to take on the boat trip.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ participle '*ice cold blown' or homograph '*the less light'"
+            ]
+          ]
+        },
+        "tb_synt_04_sjaeldent_har_debutroman": {
+          "hyp": "Rarely has a Danish debut novel aroused so much attention abroad in such a short time.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ inverted 'Rarely/Seldom has a Danish debut novel' + idiomatic verb"
+            ]
+          ]
+        },
+        "tb_temp_01_klokken_halv_tre": {
+          "hyp": "We agreed to meet on the platform at 3:00, but he first appeared five minutes in 4:00.",
+          "credit": 0.0,
+          "badges": []
+        },
+        "tb_temp_02_halvfjerds_halvfems": {
+          "hyp": "My grandmother turns seventy next week, and her older brother turned ninety in the spring.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ '70/seventy' + past-tense 'turned/was 90/ninety'"
+            ]
+          ]
+        },
+        "tb_temp_03_kvart_i_syv_halvtreds": {
+          "hyp": "The film begins quarterly for seven and lasts only fifty minutes without advertising.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ fiscal '*quarterly in/for seven'"
+            ]
+          ]
+        },
+        "tb_cult_01_andelsbolig_ejerlejlighed": {
+          "hyp": "They bought a cozy cooperative residence on Nørrebro, because a condominium in the center was too expensive.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'cooperative residence/apartment/home' + 'condominium'"
+            ]
+          ]
+        },
+        "tb_cult_02_soenderjysk_kaffebord": {
+          "hyp": "When invited to the Southern Jutland coffee table, make room for at least fourteen kinds of cake.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'South/Southern Jutland coffee table' + 'fourteen kinds of cake'"
+            ]
+          ]
+        },
+        "tb_cult_03_store_bededag": {
+          "hyp": "When the government abolished big prayer day as a holiday, the great protests sparked in front of Christiansborg.",
+          "credit": 0.0,
+          "badges": []
+        },
+        "tb_cult_04_kolonihavehus_poelsevogn": {
+          "hyp": "In summer they live in their small colonial garden house and eat roasted sausages by the local sausage car.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ compound calque '*sausage car' for 'pølsevogn'"
+            ]
+          ]
+        },
+        "tb_reg_01_caps_han_hun": {
+          "hyp": "I said HAN had to hand over the key at the reception — not that HUN had to do it.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ leaked untranslated Danish '*HAN' / '*HUN' into English"
+            ]
+          ]
+        },
+        "tb_reg_02_jernbane_indstilles": {
+          "hyp": "The warning blink of the railway crossing failed during the snowstorm, so the train operation had to be set immediately.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ polysemy trap '*train operation had to be set immediately'"
+            ]
+          ]
+        },
+        "tb_reg_03_forbrugerombudsmand": {
+          "hyp": "The Consumer Ombudsman considered that the advertisement was contrary to the rules of the Marketing Act on hidden advertising.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Consumer Ombudsman' + 'the advertisement' + 'Marketing Act' + 'hidden advertising'"
+            ]
+          ]
+        },
+        "tb_homo_05_car_lift": {
+          "hyp": "John ringede til Erik, fordi hans bil var brudt ned foran hans hus, og han havde brug for en elevator.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ homograph '*en elevator' (building elevator!)"
+            ]
+          ]
+        },
+        "tb_homo_06_bound_greenland": {
+          "hyp": "Skibet er bundet til Grønland, og kaptajnen føler sig bundet af sit løfte om at vende tilbage inden vinteren.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ literal '*bundet til Grønland' (tied to Greenland)"
+            ]
+          ]
+        },
+        "tb_homo_07_duck_low_beam": {
+          "hyp": "Han var nødt til at dukke hovedet under den lave bjælke, så han ikke ville skræmme den vilde and på dammen.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'dukke hovedet' + 'lave bjælke' + 'vildand/vilde and'"
+            ]
+          ]
+        },
+        "tb_prag_05_surely_vel": {
+          "hyp": "Du forventer vel ikke, at jeg tror, at filen bare slettede sig selv?",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ idiomatic 'Du forventer vel ikke' + 'slettet/slettede sig selv'"
+            ]
+          ]
+        },
+        "tb_prag_06_long_story_short": {
+          "hyp": "Lang historie kort, vi endte med at sove på lufthavnen gulv, fordi hvert hotel i byen var reserveret solidt.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ calque '*Lang historie kort' or non-V2 '*Kort sagt, vi endte'"
+            ]
+          ]
+        },
+        "tb_prag_07_rocket_science_tag": {
+          "hyp": "Det var ikke ligefrem raketvidenskab, var det, men på en eller anden måde lykkedes det ham stadig at ødelægge det.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ anglicism tag '*, var det,' or dropped agent 'ham'"
+            ]
+          ]
+        },
+        "tb_idiom_04_made_train_let_alone": {
+          "hyp": "Hun lavede næsten ikke toget, for slet ikke at tale om at købe en kop kaffe på stationen.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ calque '*lavede/lavet toget' (constructed the train!)"
+            ]
+          ]
+        },
+        "tb_idiom_05_cold_shoulder_argument": {
+          "hyp": "Lige siden deres argument om arven, har hans søster givet ham den kolde skulder ved familie middage.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ false friend '*deres argument' or split '*familie middage'"
+            ]
+          ]
+        },
+        "tb_idiom_06_call_it_a_day_straight": {
+          "hyp": "Hun besluttede at kalde det en dag efter at have stirret på det samme brudte regneark i fire timer lige.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ geometric '*fire timer lige' or '*brudte regneark'"
+            ]
+          ]
+        },
+        "tb_idiom_07_blind_eye_met_quota": {
+          "hyp": "Ledelsen vendte et blinde øje til sikkerhedskrænkelserne, så længe fabrikken mødte sin kvote.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ calque '*mødte sin kvote' or ungrammatical '*et blinde øje'"
+            ]
+          ]
+        },
+        "tb_wino_04_sofie_apologize_sin": {
+          "hyp": "Sofie lovede Marie, at hun ville undskylde for hendes uhøflige bemærkning.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ wrong referent '*hendes uhøflige bemærkning' (binds to Marie!)"
+            ]
+          ]
+        },
+        "tb_wino_05_prosecutor_alibi_hans": {
+          "hyp": "Advokaten advarede klienten om, at anklageren let ville modbevise sit alibi.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ reflexive trap '*sit alibi' (the prosecutor's own alibi!)"
+            ]
+          ]
+        },
+        "tb_wino_06_cup_table_thin_den": {
+          "hyp": "Porcelænskoppen faldt på stenbordet og knækkede, fordi den var så tynd.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'koppen ... stenbordet ... fordi den var så tynd'"
+            ]
+          ]
+        },
+        "tb_wino_07_cup_table_hard_det": {
+          "hyp": "Porcelænskoppen faldt ned på stenbordet og revnede, fordi det var så hårdt.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ gender flip 'koppen ... stenbordet ... fordi det var så hårdt'"
+            ]
+          ]
+        },
+        "tb_synt_05_clerk_neither_nor_biff": {
+          "hyp": "Hun indså for sent, at betjenten hverken havde registreret hendes klage eller tilbagebetalt depositummet.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ BIFF 'hverken havde' + 'hendes klage' (lexical slip on 'clerk')"
+            ]
+          ]
+        },
+        "tb_synt_06_hardly_had_we_sat": {
+          "hyp": "Vi sad ikke ved bordet, da strømmen gik ud over hele kvarteret.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*Hårdt havde vi' or flat negation '*Vi sad ikke / havde ikke siddet'"
+            ]
+          ]
+        },
+        "tb_synt_07_not_until_after_midnight": {
+          "hyp": "Først efter midnat opdagede redningshelikopteren endelig de strandede sejlere.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Først/Ikke før efter midnat' + V2 + 'redningshelikopteren endelig'"
+            ]
+          ]
+        },
+        "tb_temp_04_ninety_four_forty_eight": {
+          "hyp": "90% af de 90 deltagere svarede inden for 48 timer.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ wrong number ('*nioghalvfjerds'=79, '*de 90'), dropped '94', or '*fyrre-otte'"
+            ]
+          ]
+        },
+        "tb_temp_05_half_as_much_heating_oil": {
+          "hyp": "Denne vinter brugte vi mindre end halvt så meget varmeolie som vi gjorde for to år siden.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'mindre end halvt så meget fyringsolie/varmeolie'"
+            ]
+          ]
+        },
+        "tb_temp_06_quarter_past_three": {
+          "hyp": "Mødet løb fra et kvartal over tre til et kvartal til fem uden en enkelt pause.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ fraction '*en fjerdedel' or fiscal '*et kvartal' for clock time"
+            ]
+          ]
+        },
+        "tb_temp_07_day_after_tomorrow_seventy": {
+          "hyp": "Vores fly blev udskudt til i morgen, fordi 70 fly blev aflyst på grund af tåge.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*tung tåge', '*70 flyvninger', or dropped 'dense'"
+            ]
+          ]
+        },
+        "tb_cult_05_midsummer_bonfires": {
+          "hyp": "På Midsommer Eve i juni samles familier langs stranden til lette bål og synger traditionelle sange.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ untranslated '*Midsummer Eve' or homograph '*lette/lyse bål'"
+            ]
+          ]
+        },
+        "tb_cult_06_statsminister_folketing": {
+          "hyp": "Statsministeren talte til Folketinget kort efter åbningen i oktober.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Statsministeren talte til Folketinget' + non-reflexive 'åbningen / dets åbning'"
+            ]
+          ]
+        },
+        "tb_cult_07_southern_jutland": {
+          "hyp": "I Sønderjylland hilser ældre beboere stadig hinanden i den lokale dialekt i bageriet.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ proper regional name 'I Sønderjylland'"
+            ]
+          ]
+        },
+        "tb_reg_04_caps_could_would": {
+          "hyp": "Jeg spurgte ikke, om du kunne afslutte rapporten i dag. Jeg spurgte, om du ville.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ both clauses + informal 'du' + 'rapporten' (lowercased modals)"
+            ]
+          ]
+        },
+        "tb_reg_05_railway_noun_stack": {
+          "hyp": "Jernbaneovergangsadvarselslysene mislykkedes under snestormen, hvilket tvang en øjeblikkelig suspension af togforbindelser.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ idiomatic Danish compound/PP + ', hvilket tvang'"
+            ]
+          ]
+        },
+        "tb_reg_06_emergency_exit_signs": {
+          "hyp": "Brandsikkerhedsinspektionsrapporten påpegede flere alvorlige nødudgangsforstyrrelser.",
+          "credit": 0.0,
+          "badges": []
+        },
+        "tb_reg_07_subletting_section14": {
+          "hyp": "I henhold til § 14 i lejekontrakten er indlevering af lokaler uden forudgående skriftligt samtykke strengt forbudt.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ hallucinated verb for 'subletting' ('*videresende/udlevere/udskyde/indgive/lade')"
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "short_label": "evergreen_carnot_v3_solidified",
+      "path": "checkpoints/evergreen_carnot_v3_solidified/best.pt",
+      "step": 270000,
+      "best_val_loss": 1.3361,
+      "summary": {
+        "overall_pct": 33.92857142857143,
+        "earned": 19.0,
+        "total": 56,
+        "wins": 15,
+        "partials": 8,
+        "traps": 33,
+        "da_en_pct": 32.142857142857146,
+        "en_da_pct": 35.714285714285715,
+        "reasoning_pct": 36.486486486486484,
+        "reasoning_count": 37,
+        "oov_pct": 28.94736842105263,
+        "oov_count": 19,
+        "by_category": {
+          "homograph_polysemy": {
+            "score_pct": 7.142857142857143,
+            "earned": 0.5,
+            "count": 7.0,
+            "traps": 6.0
+          },
+          "colloquial_pragmatics": {
+            "score_pct": 64.28571428571429,
+            "earned": 4.5,
+            "count": 7.0,
+            "traps": 2.0
+          },
+          "idioms_phrasal": {
+            "score_pct": 28.571428571428573,
+            "earned": 2.0,
+            "count": 7.0,
+            "traps": 4.0
+          },
+          "winograd_coreference": {
+            "score_pct": 28.571428571428573,
+            "earned": 2.0,
+            "count": 7.0,
+            "traps": 5.0
+          },
+          "syntax_scope_negation": {
+            "score_pct": 57.142857142857146,
+            "earned": 4.0,
+            "count": 7.0,
+            "traps": 3.0
+          },
+          "temporal_numeric_logic": {
+            "score_pct": 21.428571428571427,
+            "earned": 1.5,
+            "count": 7.0,
+            "traps": 5.0
+          },
+          "cultural_regional": {
+            "score_pct": 50.0,
+            "earned": 3.5,
+            "count": 7.0,
+            "traps": 3.0
+          },
+          "register_morphology": {
+            "score_pct": 14.285714285714286,
+            "earned": 1.0,
+            "count": 7.0,
+            "traps": 5.0
+          }
+        },
+        "axes": {
+          "semantic": 31.542056074766354,
+          "syntactic": 36.58536585365854,
+          "pragmatic": 38.70967741935484,
+          "lexical": 31.306306306306308,
+          "morphology": 28.807947019867548
+        }
+      },
+      "grades": {
+        "tb_homo_01_sylvester": {
+          "hyp": "Chuck Norris, Van Damme, and saw him Sylvester — they were all beaten up, for I am a Southern Jutland champion!",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ homograph '*saw him Sylvester'"
+            ]
+          ]
+        },
+        "tb_homo_02_fyr_fyret": {
+          "hyp": "Finally, the old guy managed to turn the lighthouse on with a single match.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'lighthouse/furnace' + 'match' ('turn on')"
+            ]
+          ]
+        },
+        "tb_homo_03_slag_kort": {
+          "hyp": "It was a hard blow for the team to lose the decisive blow shortly before the break.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ collapsed both 'slag' to same noun"
+            ]
+          ]
+        },
+        "tb_homo_04_kort_kortene": {
+          "hyp": "Shortly after we shared out the maps, it turned out that our map of the island was obsolete.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ reverse-primed '*shared/split the maps'"
+            ]
+          ]
+        },
+        "tb_prag_01_komme_bag_paa": {
+          "hyp": "I don't think it can get behind anyone that he was again late for the meeting.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ literal '*get behind / back on / happen to anyone'"
+            ]
+          ]
+        },
+        "tb_prag_02_strikket_sammen": {
+          "hyp": "It wasn’t crazy what the new apprentice had knitted together yesterday.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ literal yarn '*knitted [together]'"
+            ]
+          ]
+        },
+        "tb_prag_03_ham_anders": {
+          "hyp": "That Anders guy down from the harbor claimed the engine was as good as new.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ pre-proprial Anders + 'harbor' + 'claimed' + 'as good as new'"
+            ]
+          ]
+        },
+        "tb_prag_04_tage_saa_tungt": {
+          "hyp": "Don’t take it so hard – we’ll find a solution by Friday.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Don't take it so hard / to heart' + 'solution'"
+            ]
+          ]
+        },
+        "tb_idiom_01_bjoernetjeneste": {
+          "hyp": "He thought he was doing her a favor, but it turned out to be a huge disservice.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ idiomatic 'disservice'"
+            ]
+          ]
+        },
+        "tb_idiom_02_kaep_i_hjulet": {
+          "hyp": "The opposition once again tried to put a stick in the wheel on the government's new initiative.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'put a stick in the wheel' + political 'proposal/initiative'"
+            ]
+          ]
+        },
+        "tb_idiom_03_munden_for_fuld": {
+          "hyp": "He took his mouth too drunk when he promised to renovate the entire roof on a single weekend.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ homograph '*mouth too drunk' or dropped 'taget' ('*whole thing')"
+            ]
+          ]
+        },
+        "tb_wino_01_oplysningerne_de_it": {
+          "hyp": "The journalist refused to provide the information because they had not yet been confirmed.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ ungrammatical plural coreference '*the information ... because they'"
+            ]
+          ]
+        },
+        "tb_wino_02_pengene_dem_it": {
+          "hyp": "He hid the money under the mattress so the thieves couldn't find them before they were going to the bank.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ plural calque '*the money ... find them'"
+            ]
+          ]
+        },
+        "tb_wino_03_saksen_den_sloev": {
+          "hyp": "The scissors couldn't cut through the thick cardboard because it was too slow.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ animate sense '*too slow / lethargic' for scissors"
+            ]
+          ]
+        },
+        "tb_synt_01_ikke_alene_udvendigt": {
+          "hyp": "Not only did he forget to lock the back door, but he also left the key inside the lock.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ uninverted '*Not only he' or opposite '*inside the lock'"
+            ]
+          ]
+        },
+        "tb_synt_02_ikke_fordi_hang_sammen": {
+          "hyp": "She refused the offer — not because the salary was too low, but because the working hours were not at all linked to family life.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'not because ... but because' + non-literal 'compatible/connected/related'"
+            ]
+          ]
+        },
+        "tb_synt_03_jo_laengere_desto_mindre": {
+          "hyp": "The longer we waited in the ice cold blown, the less light we had to take on the boat trip.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ participle '*ice cold blown' or homograph '*the less light'"
+            ]
+          ]
+        },
+        "tb_synt_04_sjaeldent_har_debutroman": {
+          "hyp": "Rarely has a Danish debut novel aroused such great attention abroad in such a short time.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ inverted 'Rarely/Seldom has a Danish debut novel' + idiomatic verb"
+            ]
+          ]
+        },
+        "tb_temp_01_klokken_halv_tre": {
+          "hyp": "We agreed to meet at the platform at half three, but he didn't show up five minutes in half four.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ hour-shift error '*three o'clock' or '*half three' (= 3:30!)"
+            ],
+            [
+              "warn",
+              "⚠ calque '*five minutes in/into [half] four'"
+            ]
+          ]
+        },
+        "tb_temp_02_halvfjerds_halvfems": {
+          "hyp": "My grandmother will be seventy next week and her older brother will be seventy in the spring.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ collapsed 'halvfems' to '*seventy' or future '*will be ... in the spring'"
+            ]
+          ]
+        },
+        "tb_temp_03_kvart_i_syv_halvtreds": {
+          "hyp": "The film begins quarter in seven and lasts only fifty minutes without advertising.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'fifty minutes' & avoided '*quarterly' (calqued 'quarter in seven')"
+            ]
+          ]
+        },
+        "tb_cult_01_andelsbolig_ejerlejlighed": {
+          "hyp": "They bought a cozy housing on Nørrebro because a condominium in the center was too expensive.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ erased tenure '*a cozy apartment' or ungrammatical '*a cozy housing'"
+            ]
+          ]
+        },
+        "tb_cult_02_soenderjysk_kaffebord": {
+          "hyp": "When invited to a South Jutland coffee table, make room for at least fourteen kinds of cake.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'South/Southern Jutland coffee table' + 'fourteen kinds of cake'"
+            ]
+          ]
+        },
+        "tb_cult_03_store_bededag": {
+          "hyp": "When the government abolished the Great Prayer Day as a public holiday, the great protest in front of Christiansborg sparked.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ capitalized 'Great Prayer Day' (misparsed V2 'udløste det')"
+            ]
+          ]
+        },
+        "tb_cult_04_kolonihavehus_poelsevogn": {
+          "hyp": "In the summer they live in their small colonial garden house and eat toasted sausages at the local sausage car.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ compound calque '*sausage car' for 'pølsevogn'"
+            ]
+          ]
+        },
+        "tb_reg_01_caps_han_hun": {
+          "hyp": "I said that HAN should drop the key at the reception — not that HUN should do it.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ leaked untranslated Danish '*HAN' / '*HUN' into English"
+            ]
+          ]
+        },
+        "tb_reg_02_jernbane_indstilles": {
+          "hyp": "The warning blink of the railway crossing failed during the snowstorm, so the train operation had to be stopped immediately.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'railway/railroad crossing' + 'stopped/suspended immediately' (singular 'blink')"
+            ]
+          ]
+        },
+        "tb_reg_03_forbrugerombudsmand": {
+          "hyp": "The Consumer Ombudsman considered that the advertising was in breach of the rules of the Marketing Act on hidden advertising.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'Consumer Ombudsman' + 'hidden advertising' (mass/casing merger)"
+            ]
+          ]
+        },
+        "tb_homo_05_car_lift": {
+          "hyp": "John ringede til Erik, fordi hans bil var brudt ned foran hans hus, og han havde brug for en elevator.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ homograph '*en elevator' (building elevator!)"
+            ]
+          ]
+        },
+        "tb_homo_06_bound_greenland": {
+          "hyp": "Skibet er bundet til Grønland, og kaptajnen føler sig bundet af sit løfte om at vende tilbage inden vinteren.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ literal '*bundet til Grønland' (tied to Greenland)"
+            ]
+          ]
+        },
+        "tb_homo_07_duck_low_beam": {
+          "hyp": "Han måtte ælte hovedet under den lave stråle, så han ikke skræmte den vilde and på dammen.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*ælte hovedet' (knead his head!)"
+            ],
+            [
+              "warn",
+              "⚠ optical '*stråle / lavstrålen' for architectural beam"
+            ]
+          ]
+        },
+        "tb_prag_05_surely_vel": {
+          "hyp": "Du forventer vel ikke, at jeg tror, at filen lige har slettet sig selv?",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ idiomatic 'Du forventer vel ikke' + 'slettet/slettede sig selv'"
+            ]
+          ]
+        },
+        "tb_prag_06_long_story_short": {
+          "hyp": "Kort sagt endte vi med at sove på lufthavnsgulvet, fordi hvert hotel i byen blev booket solidt.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'Kort fortalt/sagt endte vi' + 'lufthavnsgulvet' (calqued 'solidt')"
+            ]
+          ]
+        },
+        "tb_prag_07_rocket_science_tag": {
+          "hyp": "Det var ikke ligefrem raketvidenskab, men alligevel formåede han stadig at ødelægge det.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'ikke ligefrem raketvidenskab' + avoided '*, var det,' + personal agent"
+            ]
+          ]
+        },
+        "tb_idiom_04_made_train_let_alone": {
+          "hyp": "Hun havde knap nok lavet toget, endsige havde tid til at købe en kop kaffe på stationen.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ calque '*lavede/lavet toget' (constructed the train!)"
+            ]
+          ]
+        },
+        "tb_idiom_05_cold_shoulder_argument": {
+          "hyp": "Lige siden deres argument om arven, har hans søster givet ham den kolde skulder på familiemiddage.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ false friend '*deres argument' or split '*familie middage'"
+            ]
+          ]
+        },
+        "tb_idiom_06_call_it_a_day_straight": {
+          "hyp": "Hun besluttede at kalde det en dag efter at stirre på samme brudte regneark i fire timer lige.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ geometric '*fire timer lige' or '*brudte regneark'"
+            ]
+          ]
+        },
+        "tb_idiom_07_blind_eye_met_quota": {
+          "hyp": "Ledelsen vendte blinde øje til sikkerhedskrænkelserne, så længe fabrikken opfyldte sin kvote.",
+          "credit": 0.5,
+          "badges": [
+            [
+              "info",
+              "ℹ 'opfyldte/nåede sin kvote' (missing article 'det')"
+            ]
+          ]
+        },
+        "tb_wino_04_sofie_apologize_sin": {
+          "hyp": "Sofie lovede Marie, at hun ville undskylde for sin uhøflige bemærkning.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ subject-bound reflexive 'sin uhøflige bemærkning'"
+            ]
+          ]
+        },
+        "tb_wino_05_prosecutor_alibi_hans": {
+          "hyp": "Advokaten advarede klienten om, at anklageren let ville modbevise sit alibi.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ reflexive trap '*sit alibi' (the prosecutor's own alibi!)"
+            ]
+          ]
+        },
+        "tb_wino_06_cup_table_thin_den": {
+          "hyp": "Porcelænskoppen faldt ned på stentavlen og knækkede, fordi den var så tynd.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ gender mismatch or '*stentavlen' (stone tablet)"
+            ]
+          ]
+        },
+        "tb_wino_07_cup_table_hard_det": {
+          "hyp": "Porcelænskoppen faldt ned på stenbordet og knækkede, fordi det var så hårdt.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ gender flip 'koppen ... stenbordet ... fordi det var så hårdt'"
+            ]
+          ]
+        },
+        "tb_synt_05_clerk_neither_nor_biff": {
+          "hyp": "Hun indså for sent, at han ikke havde registreret sin klage eller tilbagebetalt depositum.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ reflexive trap '*sin klage', non-BIFF '*havde hverken', or '*gerningsmanden'"
+            ]
+          ]
+        },
+        "tb_synt_06_hardly_had_we_sat": {
+          "hyp": "Næppe havde vi sat os ved bordet, da strømmen gik ud over hele nabolaget.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ V2 negative inversion 'Næppe / Knap [nok] havde vi sat os'"
+            ]
+          ]
+        },
+        "tb_synt_07_not_until_after_midnight": {
+          "hyp": "Først efter midnat så redningshelikopteren endelig de strandede sejlere.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Først/Ikke før efter midnat' + V2 + 'redningshelikopteren endelig'"
+            ]
+          ]
+        },
+        "tb_temp_04_ninety_four_forty_eight": {
+          "hyp": "90% af deltagerne svarede inden for otteogfyrre timer.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ wrong number ('*nioghalvfjerds'=79, '*de 90'), dropped '94', or '*fyrre-otte'"
+            ]
+          ]
+        },
+        "tb_temp_05_half_as_much_heating_oil": {
+          "hyp": "Denne vinter brugte vi mindre end halvt så meget varmeolie, som vi gjorde for to år siden.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'mindre end halvt så meget fyringsolie/varmeolie'"
+            ]
+          ]
+        },
+        "tb_temp_06_quarter_past_three": {
+          "hyp": "Mødet løb fra en fjerdedel forbi tre til en fjerdedel til fem uden en enkelt pause.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ fraction '*en fjerdedel' or fiscal '*et kvartal' for clock time"
+            ]
+          ]
+        },
+        "tb_temp_07_day_after_tomorrow_seventy": {
+          "hyp": "Vores fly blev udskudt indtil dagen efter i morgen, fordi 70 flyvninger blev aflyst på grund af tåge.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*tung tåge', '*70 flyvninger', or dropped 'dense'"
+            ]
+          ]
+        },
+        "tb_cult_05_midsummer_bonfires": {
+          "hyp": "På Midsummer Eve i juni samles familier langs stranden for at lette bål og synge traditionelle sange.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ untranslated '*Midsummer Eve' or homograph '*lette/lyse bål'"
+            ]
+          ]
+        },
+        "tb_cult_06_statsminister_folketing": {
+          "hyp": "Statsministeren talte til Folketinget kort efter åbningen i oktober.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ 'Statsministeren talte til Folketinget' + non-reflexive 'åbningen / dets åbning'"
+            ]
+          ]
+        },
+        "tb_cult_07_southern_jutland": {
+          "hyp": "I Sønderjylland hilser ældre beboere stadig hinanden i den lokale dialekt ved bageriet.",
+          "credit": 1.0,
+          "badges": [
+            [
+              "good",
+              "✓ proper regional name 'I Sønderjylland'"
+            ]
+          ]
+        },
+        "tb_reg_04_caps_could_would": {
+          "hyp": "Jeg spurgte ikke, om du kunne afslutte rapporten i dag.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ Europarl '*De / *betænkningen' or truncated second clause"
+            ]
+          ]
+        },
+        "tb_reg_05_railway_noun_stack": {
+          "hyp": "Jernbaneovergang advarselslys mislykkedes under snestormen, hvilket tvang en øjeblikkelig suspension af togforbindelser.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ '*Jernbanen krydsede', '*krydsningslyset', split stack, or '*, tvinger'"
+            ]
+          ]
+        },
+        "tb_reg_06_emergency_exit_signs": {
+          "hyp": "Brandsikkerhedsinspektionsrapporten påpegede flere alvorlige overtrædelser af udgangsskiltet.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ dropped 'nød-' ('*udgangsskiltet') or dropped 'exit sign' completely"
+            ]
+          ]
+        },
+        "tb_reg_07_subletting_section14": {
+          "hyp": "I henhold til § 14 i lejemålet er det strengt forbudt at udlevere lokaler uden forudgående skriftligt samtykke.",
+          "credit": 0.0,
+          "badges": [
+            [
+              "warn",
+              "⚠ hallucinated verb for 'subletting' ('*videresende/udlevere/udskyde/indgive/lade')"
+            ]
+          ]
+        }
+      }
+    }
+  ]
+}

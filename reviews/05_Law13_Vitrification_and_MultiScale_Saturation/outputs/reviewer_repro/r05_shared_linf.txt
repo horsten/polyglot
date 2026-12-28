@@ -1,0 +1,19 @@
+Shared-L_inf joint profile (both regimes, separate A, alpha, B, beta):
+  optimum shared Linf=0.940: alpha_base=0.3873 (A=0.3524, RMSE=4.07m)  alpha_unif=0.3824 (A=0.3008, RMSE=2.88m)
+  free-Linf total SSE=8509.8 umn^2 vs shared 9491.5 (ratio 1.115)
+  shared Linf=0.950 & shared alpha=0.395: A_base=0.3437 A_unif=0.2908  RMSE_base=4.14m RMSE_unif=2.82m  SSE ratio vs free=1.123
+  Lsat base: [np.float64(1.4562), np.float64(1.2936), np.float64(1.2071)]  Lsat unif: [np.float64(1.3784), np.float64(1.2408), np.float64(1.1676)]
+
+Model-free matched-step capacity-gap ratios R(s) = (L26 - L60)/(L60 - L119):
+  base s=40k: L=[1.5994,1.4354,1.3489] gap26-60=0.1640 gap60-119=0.0865 R=1.896
+  base s=60k: L=[1.5465,1.3886,1.3038] gap26-60=0.1579 gap60-119=0.0848 R=1.862
+  base s=80k: L=[1.5272,1.3686,1.2833] gap26-60=0.1586 gap60-119=0.0853 R=1.859
+  unif s=40k: L=[1.5067,1.3659,1.2956] gap26-60=0.1408 gap60-119=0.0703 R=2.003
+  unif s=60k: L=[1.4720,1.3282,1.2569] gap26-60=0.1438 gap60-119=0.0713 R=2.017
+  unif s=80k: L=[1.4569,1.3114,1.2394] gap26-60=0.1455 gap60-119=0.0720 R=2.021
+   alpha=0.3000 -> R=1.731
+   alpha=0.3245 -> R=1.768
+   alpha=0.3600 -> R=1.824
+   alpha=0.4000 -> R=1.888
+   alpha=0.4415 -> R=1.958
+   alpha=0.4800 -> R=2.025

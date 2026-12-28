@@ -1,0 +1,64 @@
+==============================================================================================================
+R05 REVIEWER RE-ANALYSIS (CPU, metrics.jsonl only)
+==============================================================================================================
+
+--- BASELINE v3 ---
+  [full window]        n=368 Linf=0.8621 A=0.4280 alpha=0.3245 B=0.0634 beta=0.9340 RMSE=3.90m Lsat=[1.4504, 1.2901, 1.1994]
+  per-traj n: [66, 236, 66]  lag-1 residual ACF: [0.935, 0.908, 0.752]
+  [matched 15k..80k]   n=198 Linf=0.8822 A=0.3842 alpha=0.3589 B=0.0805 beta=0.8345 RMSE=4.68m Lsat=[1.4285, 1.2664, 1.1774]
+  [fix Linf=0.0000]  alpha=0.1133 A=1.2823 RMSE=5.624m Lsat=[1.4330, 1.2822, 1.1799]
+  [fix Linf=0.5000]  alpha=0.1828 A=0.7849 RMSE=4.743m Lsat=[1.4390, 1.2849, 1.1863]
+  [fix Linf=0.8622]  alpha=0.3246 A=0.4279 RMSE=3.899m Lsat=[1.4504, 1.2901, 1.1994]
+  [fix Linf=0.9860]  alpha=0.4365 A=0.3082 RMSE=4.416m Lsat=[1.4588, 1.2942, 1.2097]
+  [fix Linf=1.0500]  alpha=0.5277 A=0.2476 RMSE=5.388m Lsat=[1.4653, 1.2975, 1.2180]
+  [fix Linf=1.1000]  alpha=0.6272 A=0.2011 RMSE=6.713m Lsat=[1.4719, 1.3011, 1.2269]
+  [fix alpha=0.3245] Linf=0.8621 RMSE=3.899m Lsat=[1.4504, 1.2901, 1.1994]
+  [fix alpha=0.4415] Linf=0.9887 RMSE=4.452m Lsat=[1.4589, 1.2937, 1.2093]
+  moving-block bootstrap (L=15 evals, 200 reps) SDs: alpha=0.0279, beta=0.0190, Linf=0.0373, Lsat26=0.0037, Lsat60=0.0021, Lsat119=0.0028
+  NOTE: 3 distinct N for 3 scale params (Linf, A, alpha): scale part exactly identified (0 residual dof across N).
+
+--- UNIFIED v4.2 ---
+  [full window]        n=408 Linf=0.9885 A=0.2548 alpha=0.4449 B=0.0559 beta=0.8743 RMSE=2.67m Lsat=[1.3828, 1.2434, 1.1724]
+  per-traj n: [66, 236, 106]  lag-1 residual ACF: [0.781, 0.875, 0.943]
+  [matched 15k..80k]   n=198 Linf=0.9930 A=0.2356 alpha=0.4770 B=0.0667 beta=0.8022 RMSE=3.06m Lsat=[1.3692, 1.2286, 1.1590]
+  [fix Linf=0.0000]  alpha=0.0977 A=1.2299 RMSE=6.647m Lsat=[1.3535, 1.2299, 1.1448]
+  [fix Linf=0.5000]  alpha=0.1630 A=0.7324 RMSE=5.606m Lsat=[1.3594, 1.2324, 1.1499]
+  [fix Linf=0.8622]  alpha=0.3106 A=0.3758 RMSE=3.547m Lsat=[1.3719, 1.2380, 1.1614]
+  [fix Linf=0.9860]  alpha=0.4412 A=0.2572 RMSE=2.674m Lsat=[1.3825, 1.2432, 1.1721]
+  [fix Linf=1.0500]  alpha=0.5560 A=0.1978 RMSE=3.284m Lsat=[1.3913, 1.2478, 1.1815]
+  [fix Linf=1.1000]  alpha=0.6892 A=0.1530 RMSE=4.941m Lsat=[1.4008, 1.2530, 1.1923]
+  [fix alpha=0.3245] Linf=0.8814 RMSE=3.385m Lsat=[1.3736, 1.2394, 1.1636]
+  [fix alpha=0.4415] Linf=0.9863 RMSE=2.674m Lsat=[1.3825, 1.2433, 1.1721]
+  moving-block bootstrap (L=15 evals, 200 reps) SDs: alpha=0.0223, beta=0.0170, Linf=0.0155, Lsat26=0.0024, Lsat60=0.0018, Lsat119=0.0023
+  NOTE: 3 distinct N for 3 scale params (Linf, A, alpha): scale part exactly identified (0 residual dof across N).
+
+--- Horizon sensitivity of per-trajectory L_sat (single power law L_sat + B t^-beta) ---
+  flagship_evergreen_gold_v3                    15k.. 80k  Lsat=1.2719 beta=0.869 RMSE=3.49m
+  flagship_evergreen_gold_v3                    15k..120k  Lsat=1.2944 beta=0.973 RMSE=3.37m
+  flagship_evergreen_gold_v3                    15k..160k  Lsat=1.2968 beta=0.987 RMSE=2.97m
+  flagship_evergreen_gold_v3                    15k..200k  Lsat=1.2955 beta=0.978 RMSE=2.66m
+  flagship_evergreen_gold_v3                    15k..250k  Lsat=1.2926 beta=0.957 RMSE=2.55m
+  flagship_looped_nodrop_carnot_v42_250k        15k.. 80k  Lsat=1.2229 beta=0.772 RMSE=1.72m
+  flagship_looped_nodrop_carnot_v42_250k        15k..120k  Lsat=1.2427 beta=0.870 RMSE=1.98m
+  flagship_looped_nodrop_carnot_v42_250k        15k..160k  Lsat=1.2466 beta=0.895 RMSE=2.01m
+  flagship_looped_nodrop_carnot_v42_250k        15k..200k  Lsat=1.2454 beta=0.885 RMSE=2.01m
+  flagship_looped_nodrop_carnot_v42_250k        15k..250k  Lsat=1.2435 beta=0.870 RMSE=2.08m
+  flagship_carnot_v42_unclamped_250k            15k.. 80k  Lsat=1.1949 beta=0.623 RMSE=1.62m
+  flagship_carnot_v42_unclamped_250k            15k..120k  Lsat=1.2236 beta=0.692 RMSE=1.86m
+  flagship_carnot_v42_unclamped_250k            15k..160k  Lsat=1.2353 beta=0.729 RMSE=1.94m
+  flagship_carnot_v42_unclamped_250k            15k..200k  Lsat=1.2386 beta=0.741 RMSE=1.80m
+  flagship_carnot_v42_unclamped_250k            15k..250k  Lsat=1.2389 beta=0.743 RMSE=1.63m
+
+--- PR-19 (flagship_carnot_v42_unclamped_250k) tail ---
+  s=150000: VAL=1.3149
+  s=200000: VAL=1.3018
+  s=220000: VAL=1.2966
+  s=240000: VAL=1.2919
+  s=246000: VAL=1.2908
+  s=250000: VAL=1.2912
+  best VAL=1.2908 @ 246000
+  linear slope 200k..end = -2.042 mnats / 10k steps
+
+--- ReLU^2 49M iso-wall-clock: PR-16@60k=1.4288 vs PR-11@51000=1.4039 (PR-11@60k=1.3886)
+
+--- Pooled beta leverage: drop 60M tail >80k ---  (see matched fit above)
