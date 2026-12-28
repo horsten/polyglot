@@ -2114,7 +2114,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <span class="sub" style="font-weight:600;">X-Axis:</span>
           <button type="button" data-x="step" class="active">Steps</button>
           <button type="button" data-x="tokens">Tokens (M)</button>
-          <button type="button" data-x="flops">Training PFLOPs</button>
+          <button type="button" data-x="flops">Training FLOPs</button>
         </div>
         <div class="btn-group" id="curve-mode-btns">
           <span class="sub" style="font-weight:600;">Curve:</span>
@@ -2367,6 +2367,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         wheelZoom: true,
         zoomState: {
           zoomX: null,
+          zoomXAxis: "step",
           zoomYBpb: null,
           zoomYCap: null,
           zoomYTelem: null,
@@ -2424,11 +2425,17 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (["full", "mid", "endgame"].includes(s.yCap)) state.yCap = s.yCap;
         if (typeof s.wheelZoom === "boolean") state.wheelZoom = s.wheelZoom;
         if (s.zoomState && typeof s.zoomState === "object") {
-          state.zoomState.zoomX = validRangePair(s.zoomState.zoomX) ? s.zoomState.zoomX : null;
+          const savedXAxis = typeof s.zoomState.zoomXAxis === "string" ? s.zoomState.zoomXAxis : null;
+          const sameUnit = !savedXAxis || savedXAxis === state.xAxis;
+          state.zoomState.zoomX = (sameUnit && validRangePair(s.zoomState.zoomX)) ? s.zoomState.zoomX : null;
+          state.zoomState.zoomXAxis = state.xAxis;
           state.zoomState.zoomYBpb = validRangePair(s.zoomState.zoomYBpb) ? s.zoomState.zoomYBpb : null;
           state.zoomState.zoomYCap = validRangePair(s.zoomState.zoomYCap) ? s.zoomState.zoomYCap : null;
           state.zoomState.zoomYTelem = validRangePair(s.zoomState.zoomYTelem) ? s.zoomState.zoomYTelem : null;
           state.zoomState.zoomYNll = validRangePair(s.zoomState.zoomYNll) ? s.zoomState.zoomYNll : null;
+          if (!sameUnit && state.xWinPreset === "custom") {
+            state.xWinPreset = "full";
+          }
         }
         if (["both", "core", "canary"].includes(s.capMode)) state.capMode = s.capMode;
         if (typeof s.showGpt2ChartRefs === "boolean") state.showGpt2ChartRefs = s.showGpt2ChartRefs;
@@ -2466,11 +2473,13 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           });
           if (restored.size > 0) state.visibleRuns = restored;
         }
+        refreshPresetZoomX();
       } catch (_err) {}
     }
 
     function savePersistedState() {
       try {
+        state.zoomState.zoomXAxis = state.xAxis;
         const runVisibility = {};
         DATA.runs.forEach(r => {
           runVisibility[r.name] = state.visibleRuns.has(r.name);
@@ -2661,11 +2670,26 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     function fmtX(val, spanX) {
       if (state.xAxis === "tokens") {
-        if (val >= 1000) return `${(val / 1000).toFixed(spanX != null && spanX < 400 ? 2 : 1)}B tok`;
-        return `${val >= 100 ? val.toFixed(0) : val.toFixed(1)}M tok`;
+        if (Math.abs(val) < 1e-12) return "0M tok";
+        if (val >= 1000) {
+          const dec = spanX != null && spanX < 150 ? 3 : ((spanX == null || spanX < 1500) ? 2 : 1);
+          return `${(val / 1000).toFixed(dec)}B tok`;
+        }
+        const dec = (spanX != null && spanX < 2)
+          ? 3
+          : ((spanX != null && spanX < 15) ? 2 : (val >= 100 ? 0 : 1));
+        return `${val.toFixed(dec)}M tok`;
       }
       if (state.xAxis === "flops") {
-        return `${val >= 10 ? val.toFixed(1) : val.toFixed(3)} PF`;
+        if (Math.abs(val) < 1e-12) return "0 PF";
+        if (val >= 1000) {
+          const dec = spanX != null && spanX < 150 ? 3 : ((spanX == null || spanX < 1500) ? 2 : 1);
+          return `${(val / 1000).toFixed(dec)} EF`;
+        }
+        const dec = (spanX != null && spanX < 2)
+          ? 3
+          : ((spanX != null && spanX < 15) ? 2 : (val >= 100 ? 0 : (val >= 10 ? 1 : 2)));
+        return `${val.toFixed(dec)} PF`;
       }
       if (spanX != null && spanX < 5000) return `${Math.round(val).toLocaleString()}`;
       return val >= 1000 ? `${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k` : `${Math.round(val)}`;
@@ -2706,8 +2730,12 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const names = computePresetSet(preset);
       if (!names.length) return;
       state.visibleRuns = new Set(names);
+      if (state.xWinPreset !== "full" && state.xWinPreset !== "custom") {
+        refreshPresetZoomX();
+      }
       lastHoverHtml = DEFAULT_HOVER_HINT_HTML;
       savePersistedState();
+      syncControlsFromState();
       renderAll();
     }
 
@@ -2724,8 +2752,12 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       } else {
         state.visibleRuns.add(name);
       }
+      if (state.xWinPreset !== "full" && state.xWinPreset !== "custom") {
+        refreshPresetZoomX();
+      }
       lastHoverHtml = DEFAULT_HOVER_HINT_HTML;
       savePersistedState();
+      syncControlsFromState();
       renderAll();
     }
 
@@ -2952,7 +2984,14 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     function resetChartZoom() {
-      state.zoomState = { zoomX: null, zoomYBpb: null, zoomYCap: null, zoomYTelem: null, zoomYNll: null };
+      state.zoomState = {
+        zoomX: null,
+        zoomXAxis: state.xAxis,
+        zoomYBpb: null,
+        zoomYCap: null,
+        zoomYTelem: null,
+        zoomYNll: null
+      };
       state.xWinPreset = "full";
       savePersistedState();
       syncControlsFromState();
@@ -2989,6 +3028,20 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return [minX, maxX + pad];
     }
 
+    function refreshPresetZoomX() {
+      if (state.xWinPreset === "full") {
+        state.zoomState.zoomX = null;
+        state.zoomState.zoomXAxis = state.xAxis;
+        return;
+      }
+      if (state.xWinPreset !== "custom") {
+        const dom = computeXWindowDomain(state.xWinPreset);
+        state.zoomState.zoomX = dom;
+        state.zoomState.zoomXAxis = state.xAxis;
+        if (!dom) state.xWinPreset = "full";
+      }
+    }
+
     function applyXWinPreset(preset) {
       state.zoomState.zoomYBpb = null;
       state.zoomState.zoomYCap = null;
@@ -2996,9 +3049,11 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       state.zoomState.zoomYNll = null;
       if (preset === "full") {
         state.zoomState.zoomX = null;
+        state.zoomState.zoomXAxis = state.xAxis;
         state.xWinPreset = "full";
       } else {
         state.zoomState.zoomX = computeXWindowDomain(preset);
+        state.zoomState.zoomXAxis = state.xAxis;
         state.xWinPreset = state.zoomState.zoomX ? preset : "full";
       }
       savePersistedState();
@@ -3009,22 +3064,32 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
     function updateZoomIndicators() {
       const z = state.zoomState;
       const zoomed = isChartZoomed();
+      const zSpanX = validRangePair(z.zoomX) ? (z.zoomX[1] - z.zoomX[0]) : null;
       const resetBtn = document.getElementById("reset-zoom-btn");
       if (resetBtn) {
         resetBtn.classList.toggle("is-zoomed", zoomed);
         resetBtn.textContent = z.zoomX
-          ? `↺ Reset Zoom (${fmtX(z.zoomX[0])}–${fmtX(z.zoomX[1])})`
+          ? `↺ Reset Zoom (${fmtX(z.zoomX[0], zSpanX)}–${fmtX(z.zoomX[1], zSpanX)})`
           : (zoomed ? "↺ Reset Y-Zoom" : "↺ Reset Zoom");
       }
+      const xUnitTag = state.xAxis === "flops"
+        ? "[X: FLOPs] · "
+        : (state.xAxis === "tokens" ? "[X: Tokens] · " : "");
       const bpbBadge = document.getElementById("bpb-zoom-badge");
       if (bpbBadge) {
         if (z.zoomYBpb) {
-          bpbBadge.textContent = `2D Zoom (Y: ${z.zoomYBpb[0].toFixed(3)}..${z.zoomYBpb[1].toFixed(3)}) · dblclick reset`;
+          bpbBadge.textContent = `${xUnitTag}2D Zoom (Y: ${z.zoomYBpb[0].toFixed(3)}..${z.zoomYBpb[1].toFixed(3)}) · dblclick reset`;
         } else if (z.zoomX) {
-          bpbBadge.textContent = `X: ${fmtX(z.zoomX[0])}..${fmtX(z.zoomX[1])} (Auto-Y) · Shift+Drag pan`;
+          bpbBadge.textContent = `${xUnitTag}X: ${fmtX(z.zoomX[0], zSpanX)}..${fmtX(z.zoomX[1], zSpanX)} (Auto-Y) · Shift+Drag pan`;
         } else {
-          bpbBadge.textContent = "Drag box/span or Wheel to zoom";
+          bpbBadge.textContent = `${xUnitTag}Drag box/span or Wheel to zoom`;
         }
+      }
+      const telemBadge = document.getElementById("telem-zoom-badge");
+      if (telemBadge) {
+        telemBadge.textContent = xUnitTag
+          ? `(${xUnitTag}Synced X-zoom & crosshair)`
+          : "(Synced X-zoom & crosshair)";
       }
     }
 
@@ -3057,8 +3122,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (!runs.length) return DEFAULT_HOVER_HINT_HTML;
       const anchor = getAnchorRun();
       const xSample = state.xAxis === "tokens"
-        ? "999.99B tok"
-        : (state.xAxis === "flops" ? "99.999 PF" : "180,000");
+        ? "999.999B tok"
+        : (state.xAxis === "flops" ? "999.999 EF" : "360,000");
       const parts = runs.map((r, idx) => {
         const isStar = Boolean(anchor && r.name === anchor.name);
         const maxStep = Math.max(r.latestStep || 0, r.maxSteps || 0, 100000);
@@ -3098,14 +3163,14 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
     function syncChartsCrosshair(dataX, spanX) {
       const tolX = Math.max(1e-6, spanX * 0.045);
       Object.values(chartControllers).forEach(ctrl => ctrl.showCrosshair(dataX, tolX));
-      updateHoverBar(dataX, tolX);
+      updateHoverBar(dataX, tolX, spanX);
     }
 
     function hideChartsCrosshair() {
       Object.values(chartControllers).forEach(ctrl => ctrl.hideCrosshair());
     }
 
-    function updateHoverBar(dataX, tolX) {
+    function updateHoverBar(dataX, tolX, spanX) {
       const bar = document.getElementById("hover-bar");
       if (!bar) return;
       const runs = visibleRuns();
@@ -3147,7 +3212,12 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (ev.canaryPct != null) bits.push(`Can=${ev.canaryPct.toFixed(0)}%`);
         return `<span><span class="sub">#${idx + 1}</span> <span class="run-dot" style="background:${runColor(r)};margin:0 4px;"></span><strong>${isStar ? "★ " : ""}${esc(r.name)}</strong> <span class="sub">(@${ev.step})</span>: ${bits.join(" · ")}</span>`;
       });
-      lastHoverHtml = `<span style="color:var(--accent);font-weight:700;">@ ${esc(fmtX(dataX))}:</span> ` + parts.join(" &middot; ");
+      const hoverSpan = (spanX != null && (
+        (state.xAxis === "flops" && spanX < 150) ||
+        (state.xAxis === "tokens" && spanX < 150) ||
+        (state.xAxis === "step" && spanX < 5000)
+      )) ? spanX : null;
+      lastHoverHtml = `<span style="color:var(--accent);font-weight:700;">@ ${esc(fmtX(dataX, hoverSpan))}:</span> ` + parts.join(" &middot; ");
       bar.innerHTML = lastHoverHtml;
 
       // Upward-only ratchet guard: never shrink during hover so charts beneath never jump
@@ -3159,12 +3229,44 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       }
     }
 
+    function computeNiceTicks(min, max, targetCount = 5) {
+      if (!Number.isFinite(min) || !Number.isFinite(max)) return [];
+      const span = max - min;
+      if (!(span > 0) || span < 1e-12) return [min];
+
+      const rawStep = span / Math.max(2, targetCount);
+      const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+      const norm = rawStep / mag;
+      let niceNorm;
+      if (norm <= 1.4) niceNorm = 1;
+      else if (norm <= 2.2) niceNorm = 2;
+      else if (norm <= 3.0) niceNorm = 2.5;
+      else if (norm <= 7.0) niceNorm = 5;
+      else niceNorm = 10;
+      let step = niceNorm * mag;
+      if (state.xAxis === "step" && step < 1) step = 1;
+
+      const eps = step * 1e-9;
+      const first = Math.ceil((min - eps) / step) * step;
+      const ticks = [];
+      for (let v = first; v <= max + eps && ticks.length < 32; v += step) {
+        const clean = Math.abs(v) < eps ? 0 : Number(v.toPrecision(12));
+        if (clean >= min - eps && clean <= max + eps) {
+          ticks.push(clean);
+        }
+      }
+      if (ticks.length < 2) {
+        return [min, 0.5 * (min + max), max];
+      }
+      return ticks;
+    }
+
     function drawInteractiveSvgChart(containerId, seriesList, opts = {}) {
       const el = document.getElementById(containerId);
       delete chartControllers[containerId];
       if (!el) return;
 
-      const W = 640, H = 258, padL = 58, padR = 18, padT = 15, padB = 33;
+      const W = 640, H = 258, padL = 58, padR = 24, padT = 15, padB = 33;
       const plotW = W - padL - padR, plotH = H - padT - padB;
       const allPts = seriesList.flatMap(s => s.points);
       if (!allPts.length) {
@@ -3176,11 +3278,22 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       let dataMaxX = Math.max(...allPts.map(p => p.x));
       if (dataMaxX <= dataMinX) { dataMinX -= 1; dataMaxX += 1; }
 
-      const activeZoomX = state.zoomState.zoomX;
+      const fullSpanX = Math.max(1e-9, dataMaxX - dataMinX);
+      const domainMaxX = dataMaxX + fullSpanX * 0.015;
+      const minSpanX = Math.max(
+        1e-4,
+        Math.min(fullSpanX * 0.015, state.xAxis === "step" ? 500 : fullSpanX * 0.003)
+      );
+
+      const rawZoomX = state.zoomState.zoomX;
+      const activeZoomX = (
+        validRangePair(rawZoomX) &&
+        !(rawZoomX[1] < dataMinX || rawZoomX[0] > dataMaxX)
+      ) ? rawZoomX : null;
       const activeZoomY = opts.getZoomY ? opts.getZoomY() : null;
       let minX = activeZoomX ? activeZoomX[0] : dataMinX;
-      let maxX = activeZoomX ? activeZoomX[1] : dataMaxX;
-      if (maxX <= minX) { minX = dataMinX; maxX = dataMaxX; }
+      let maxX = activeZoomX ? activeZoomX[1] : domainMaxX;
+      if (maxX <= minX) { minX = dataMinX; maxX = domainMaxX; }
 
       let minY, maxY;
       if (validRangePair(activeZoomY)) {
@@ -3221,11 +3334,34 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         gridHtml += `<line x1="${padL}" y1="${py}" x2="${W - padR}" y2="${py}" stroke="var(--border)" stroke-dasharray="3,3" stroke-width="1"/>`;
         gridHtml += `<text x="${padL - 6}" y="${Number(py) + 3.8}" fill="var(--muted)" font-size="10.5" text-anchor="end" class="mono">${esc(lbl)}</text>`;
       }
-      for (let i = 0; i <= 5; i++) {
-        const xv = minX + (i / 5) * spanX;
-        const px = sx(xv).toFixed(1);
-        gridHtml += `<text x="${px}" y="${H - 9}" fill="var(--muted)" font-size="10.5" text-anchor="middle" class="mono">${esc(fmtX(xv, spanX))}</text>`;
-      }
+      const xTicks = computeNiceTicks(minX, maxX, 5);
+      let lastTickPx = -Infinity;
+      let lastBoxR = -Infinity;
+      xTicks.forEach(xv => {
+        const pxNum = sx(xv);
+        if (pxNum < padL - 0.5 || pxNum > W - padR + 0.5) return;
+        const lbl = fmtX(xv, spanX);
+        const wEst = Math.max(18, lbl.length * 6.5);
+        let anchor = "middle";
+        let txNum = pxNum;
+        if (pxNum > W - 34 || pxNum + 0.5 * wEst > W - 6) {
+          anchor = "end";
+          txNum = Math.min(W - 6, pxNum);
+        } else if (pxNum < padL + 34 || pxNum - 0.5 * wEst < 8) {
+          anchor = "start";
+          txNum = Math.max(8, Math.max(padL, pxNum - 12));
+        }
+        const boxL = anchor === "start" ? txNum : (anchor === "end" ? txNum - wEst : txNum - 0.5 * wEst);
+        const boxR = anchor === "start" ? txNum + wEst : (anchor === "end" ? txNum : txNum + 0.5 * wEst);
+        if (pxNum - lastTickPx < 58 || boxL < lastBoxR + 6) return;
+        lastTickPx = pxNum;
+        lastBoxR = boxR;
+        const px = pxNum.toFixed(1);
+        const tx = txNum.toFixed(1);
+        gridHtml += `<line x1="${px}" y1="${padT}" x2="${px}" y2="${H - padB}" stroke="var(--border)" stroke-dasharray="2,4" stroke-opacity="0.45" stroke-width="1"/>`;
+        gridHtml += `<line x1="${px}" y1="${H - padB}" x2="${px}" y2="${H - padB + 4}" stroke="var(--muted)" stroke-opacity="0.65" stroke-width="1"/>`;
+        gridHtml += `<text x="${tx}" y="${H - 9}" fill="var(--muted)" font-size="10.5" text-anchor="${anchor}" class="mono">${esc(lbl)}</text>`;
+      });
 
       if (opts.refLines) {
         opts.refLines.forEach(rl => {
@@ -3239,7 +3375,6 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         });
       }
 
-      const fullSpanX = Math.max(1e-9, dataMaxX - dataMinX);
       const allY = allPts.map(p => p.y);
       const fullSpanY = Math.max(1e-9, Math.max(...allY) - Math.min(...allY));
       const zoomedNow = Boolean(activeZoomX || activeZoomY || opts.yCap != null);
@@ -3390,8 +3525,9 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
               let nx0 = dragSess.initMinX + dxData;
               let nx1 = dragSess.initMaxX + dxData;
               if (nx0 < dataMinX) { nx1 += (dataMinX - nx0); nx0 = dataMinX; }
-              if (nx1 > dataMaxX * 1.02) { const over = nx1 - dataMaxX * 1.02; nx0 -= over; nx1 -= over; }
+              if (nx1 > domainMaxX) { const over = nx1 - domainMaxX; nx0 -= over; nx1 -= over; }
               state.zoomState.zoomX = [Math.max(0, nx0), nx1];
+              state.zoomState.zoomXAxis = state.xAxis;
               state.xWinPreset = "custom";
             }
             if (activeZoomY && opts.setZoomY) {
@@ -3433,11 +3569,11 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
           const x0 = pxToDataX(Math.min(sess.startX, sess.curX));
           const x1 = pxToDataX(Math.max(sess.startX, sess.curX));
-          const minSpanX = Math.max(1e-4, fullSpanX * 0.015);
           if (x1 - x0 > 0) {
             const cx = 0.5 * (x0 + x1);
             const half = Math.max(0.5 * (x1 - x0), 0.5 * minSpanX);
             state.zoomState.zoomX = [Math.max(dataMinX, cx - half), cx + half];
+            state.zoomState.zoomXAxis = state.xAxis;
             state.xWinPreset = "custom";
           }
           if (dy >= 16 && opts.setZoomY) {
@@ -3469,8 +3605,9 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           const panStep = (ev.deltaY > 0 ? 0.16 : -0.16) * spanX;
           let nx0 = minX + panStep, nx1 = maxX + panStep;
           if (nx0 < dataMinX) { nx1 += (dataMinX - nx0); nx0 = dataMinX; }
-          if (nx1 > dataMaxX) { nx0 -= (nx1 - dataMaxX); nx1 = dataMaxX; }
-          state.zoomState.zoomX = [Math.max(dataMinX, nx0), Math.min(dataMaxX, nx1)];
+          if (nx1 > domainMaxX) { nx0 -= (nx1 - domainMaxX); nx1 = domainMaxX; }
+          state.zoomState.zoomX = [Math.max(dataMinX, nx0), Math.min(domainMaxX, nx1)];
+          state.zoomState.zoomXAxis = state.xAxis;
           state.xWinPreset = "custom";
           savePersistedState();
           syncControlsFromState();
@@ -3486,16 +3623,23 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         const newSpanX = spanX * factor;
 
         if (factor > 1 && newSpanX >= fullSpanX * 0.98) {
-          state.zoomState = { zoomX: null, zoomYBpb: null, zoomYCap: null, zoomYTelem: null, zoomYNll: null };
+          state.zoomState = {
+            zoomX: null,
+            zoomXAxis: state.xAxis,
+            zoomYBpb: null,
+            zoomYCap: null,
+            zoomYTelem: null,
+            zoomYNll: null
+          };
           state.xWinPreset = "full";
         } else {
-          const minSpanX = Math.max(1e-4, fullSpanX * 0.015);
-          const clampedSpanX = Math.max(minSpanX, Math.min(fullSpanX, newSpanX));
+          const clampedSpanX = Math.max(minSpanX, Math.min(fullSpanX * 1.015, newSpanX));
           let nx0 = cursorX - relX * clampedSpanX;
           let nx1 = nx0 + clampedSpanX;
           if (nx0 < dataMinX) { nx1 += (dataMinX - nx0); nx0 = dataMinX; }
-          if (nx1 > dataMaxX) { nx0 -= (nx1 - dataMaxX); nx1 = dataMaxX; }
-          state.zoomState.zoomX = [Math.max(dataMinX, nx0), Math.min(dataMaxX, nx1)];
+          if (nx1 > domainMaxX) { nx0 -= (nx1 - domainMaxX); nx1 = domainMaxX; }
+          state.zoomState.zoomX = [Math.max(dataMinX, nx0), Math.min(domainMaxX, nx1)];
+          state.zoomState.zoomXAxis = state.xAxis;
           state.xWinPreset = "custom";
 
           if ((activeZoomY || ev.altKey) && opts.setZoomY) {
@@ -4641,7 +4785,14 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         btn.addEventListener("click", () => {
           if (state.xAxis !== btn.dataset.x) {
             state.xAxis = btn.dataset.x;
-            state.zoomState = { zoomX: null, zoomYBpb: null, zoomYCap: null, zoomYTelem: null, zoomYNll: null };
+            state.zoomState = {
+              zoomX: null,
+              zoomXAxis: state.xAxis,
+              zoomYBpb: null,
+              zoomYCap: null,
+              zoomYTelem: null,
+              zoomYNll: null
+            };
             state.xWinPreset = "full";
           }
           savePersistedState();
