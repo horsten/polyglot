@@ -3,7 +3,7 @@ REVIEW 06 — OUTPUT 02: ZERO-HARKING GIT PRE-REG LEDGER (PR-50..PR-88b), 65,536
 PASS-1->PASS-2 ReLU^2 AMBIGUITY X-RAY, & LAWS 12j / 12k FACTORIAL + CROSS-SCALE DATA
 ==========================================================================================
 
-1. IMMUTABLE GIT [PRE-REG] SHA VS. METRICS.JSONL WALL-TIME AUDIT (52/52 COMPLETED RUNS)
+1. IMMUTABLE GIT [PRE-REG] SHA VS. METRICS.JSONL WALL-TIME AUDIT (53/53 COMPLETED RUNS)
 ------------------------------------------------------------------------------------------
   PR-ID    | Pre-Reg  | Commit UTC           | Run First-Step UTC   | Final Eval UTC       | Steps  | Final bpb | Gate
   PR-50    | 664957b  | 2026-12-26 01:38:30Z | 2026-12-26 01:40:45Z | 2026-12-26 01:53:35Z |   6000 |   1.07402 | PASS (commit < step_start)
@@ -58,9 +58,10 @@ PASS-1->PASS-2 ReLU^2 AMBIGUITY X-RAY, & LAWS 12j / 12k FACTORIAL + CROSS-SCALE 
   PR-89    | 7df7da6  | 2026-12-28 07:41:37Z | 2026-12-28 07:43:39Z | 2026-12-28 09:46:44Z |  72000 |   0.87619 | PASS (commit < step_start)
   PR-90    | ed27bcc  | 2026-12-28 10:00:05Z | 2026-12-28 10:00:38Z | 2026-12-28 13:56:05Z |  24000 |   0.90895 | PASS (commit < step_start)
   PR-91    | af27648  | 2026-12-28 14:09:18Z | 2026-12-28 14:11:48Z | 2026-12-28 17:13:17Z | 196000 |   0.82103 | PASS (commit < step_start)
+  PR-92    | d897d2b  | 2026-12-28 17:25:40Z | 2026-12-28 17:28:07Z | 2026-12-28 20:29:35Z | 196000 |   0.82083 | PASS (commit < step_start)
   --- Superseded / Currently Active Autonomous Runs on hal9001 ---
   PR-83    | a955bd2  | 2026-12-27 15:46:16Z | Superseded at s=184,000 after serendipitous condensation discovery -> PR-84..86
-  PR-86    | 80df5a2  | 2026-12-28 02:57:38Z | ACTIVE on RTX 5090 (196k->360k Law 12k Gold Marathon; passed 270k [75%] @ 0.81580 bpb, ppl=14.56, CORE=0.1903@215k)
+  PR-86    | 80df5a2  | 2026-12-28 02:57:38Z | ACTIVE on RTX 5090 (196k->360k Law 12k Gold Marathon; passed 287k [80%] @ 0.81512 bpb, ppl=14.53, CORE=0.1903@215k)
 
 2. 0-ULP BIT-FOR-BIT CONTINUATION PARITY INVARIANT (COMMIT 35892de)
 ------------------------------------------------------------------------------------------
@@ -417,3 +418,5 @@ Bucket D. Truly Open Ambiguous (H_P1>3.8 & H_P2>3.8) [n=20688]:
     PR-84b (190k, M=0.0, E=0.0, N=0.0)      : 190k 1M bpb=0.82197 (2.69872 nats, CORE=0.1855)
     PR-91  (196k, M=0.5, E=0.0, N=0.0)      : ΔS_M=2.3809 | 190k 1M bpb=0.82197 (2.69871 nats, CORE=0.1864) | 196k 1M bpb=0.82103 (2.69562 nats, +1.13m vs 85b), 2M=0.82870 (+1.11m), CORE=0.1875 ({192k..196k} mean=0.1856), SRank=127.93, T*=0.9768
     PR-85b (196k, M=0.5, E=0.5, N=0.0)      : ΔS_M=2.3951 | 190k 1M bpb=0.82170 (2.69783 nats, CORE=0.1804) | 196k 1M bpb=0.82069 (2.69449 nats), 2M=0.82837, CORE=0.1888 ({192k..196k} mean=0.1861), SRank=127.92, T*=0.9775
+    PR-92  (196k, M=0.0, E=0.5, N=0.0)      : ΔS_M=2.3868 | 190k 1M bpb=0.82194 (2.69860 nats, CORE=0.1820) | 196k 1M bpb=0.82083 (2.69497 nats, +0.48m vs 85b), 2M=0.82848 (+0.39m), CORE=0.1838 (0/4 evals > 0.1849!), SRank=127.85, T*=0.9787
+    >>> Law 12m Exact 2x2 ANOVA @ 190k: Δ_Muon=-0.010 mnat | Δ_Embed=-0.120 mnat | I_{M x E}=-0.760 mnat (85.4% = 6.85x sum-of-parts!) | Total=-0.890 mnat <<<

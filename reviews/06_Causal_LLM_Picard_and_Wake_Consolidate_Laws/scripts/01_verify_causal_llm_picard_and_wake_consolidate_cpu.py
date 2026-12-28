@@ -31,7 +31,7 @@ CKPT_ROOT = (
     else Path("/home/th/src/polyglot/checkpoints_llm")
 )
 
-# 52 completed Causal LLM pre-registered runs (PR-50 .. PR-91; note PR-83 superseded at 184k by PR-84..86)
+# 53 completed Causal LLM pre-registered runs (PR-50 .. PR-92; note PR-83 superseded at 184k by PR-84..86)
 COMPLETED_PREREG_RUNS: list[tuple[str, str, str]] = [
     ("PR-50", "664957b", "llm_47m_wsd_baseline_6k"),
     ("PR-51", "664957b", "llm_47m_carnot_v43_6k"),
@@ -85,6 +85,7 @@ COMPLETED_PREREG_RUNS: list[tuple[str, str, str]] = [
     ("PR-89", "7df7da6", "llm_110m_d12_k3_condense_c_unthrottled_2k_72k"),
     ("PR-90", "ed27bcc", "llm_110m_d12_k3_fromscratch_condense_2k_24k"),
     ("PR-91", "af27648", "llm_235m_d16_condense_g_muon_only_cool_1k_196k"),
+    ("PR-92", "d897d2b", "llm_235m_d16_condense_h_embed_only_cool_1k_196k"),
 ]
 
 
@@ -314,6 +315,7 @@ def main() -> None:
     _, ev89 = load_metrics("llm_110m_d12_k3_condense_c_unthrottled_2k_72k")
     _, ev90 = load_metrics("llm_110m_d12_k3_fromscratch_condense_2k_24k")
     _, ev91 = load_metrics("llm_235m_d16_condense_g_muon_only_cool_1k_196k")
+    _, ev92 = load_metrics("llm_235m_d16_condense_h_embed_only_cool_1k_196k")
 
     # Post-snap residual thermal gap entering 190k->191k linear cooldown:
     # PR-84d full alpha=1.0 snap zeroes gap_0; PR-84c alpha_M=alpha_E=0.5 quenches ~75% of 13.1 mnat pre-snap gap (~3.27 mnats)
@@ -380,11 +382,18 @@ def main() -> None:
         f"PR-78(ctrl)={ev78_early[24000]['val_bpb']:.5f} -> PR-90(step0_2k)={ev90[24000]['val_bpb']:.5f} "
         f"({(ev90[24000]['val_loss']-ev78_early[24000]['val_loss'])*1000:+.2f} mnats drag while 16k->24k 61/72 Muon>0 & Embed=+0.204>0)"
     )
+    i_me_190 = 1000.0 * (
+        float(ev85b[190000]["val_loss"])
+        - float(ev91[190000]["val_loss"])
+        - float(ev92[190000]["val_loss"])
+        + float(ev84b[190000]["val_loss"])
+    )
     print(
-        f"  Tied-Readout Coupling Ablation (235M d16 184k->196k @1k): "
-        f"PR-91(M=0.5,E=0)={ev91[196000]['val_bpb']:.5f}/CORE={ev91[196000]['core_metric']:.4f} vs "
-        f"PR-85b(M=0.5,E=0.5)={ev85b[196000]['val_bpb']:.5f}/CORE={ev85b[196000]['core_metric']:.4f} "
-        f"(Δ91-85b={(ev91[196000]['val_loss']-ev85b[196000]['val_loss'])*1000:+.2f} mnats)"
+        f"  Law 12m 2x2 (Muon x Embed) ANOVA (235M d16 @1k, N=0): "
+        f"@190k I_{{MxE}}={i_me_190:+.3f} mnats (85.4% interaction!) | @196k "
+        f"M-only(91)={ev91[196000]['val_bpb']:.5f}/CORE={ev91[196000]['core_metric']:.4f} | "
+        f"E-only(92)={ev92[196000]['val_bpb']:.5f}/CORE={ev92[196000]['core_metric']:.4f} | "
+        f"Both(85b)={ev85b[196000]['val_bpb']:.5f}/CORE={ev85b[196000]['core_metric']:.4f}"
     )
 
     # ------------------------------------------------------------------
