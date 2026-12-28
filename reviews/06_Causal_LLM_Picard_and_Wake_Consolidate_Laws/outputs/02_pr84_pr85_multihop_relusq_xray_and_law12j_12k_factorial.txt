@@ -3,7 +3,7 @@ REVIEW 06 — OUTPUT 02: ZERO-HARKING GIT PRE-REG LEDGER (PR-50..PR-88b), 65,536
 PASS-1->PASS-2 ReLU^2 AMBIGUITY X-RAY, & LAWS 12j / 12k FACTORIAL + CROSS-SCALE DATA
 ==========================================================================================
 
-1. IMMUTABLE GIT [PRE-REG] SHA VS. METRICS.JSONL WALL-TIME AUDIT (47/47 COMPLETED RUNS)
+1. IMMUTABLE GIT [PRE-REG] SHA VS. METRICS.JSONL WALL-TIME AUDIT (49/49 COMPLETED RUNS)
 ------------------------------------------------------------------------------------------
   PR-ID    | Pre-Reg  | Commit UTC           | Run First-Step UTC   | Final Eval UTC       | Steps  | Final bpb | Gate
   PR-50    | 664957b  | 2026-12-26 01:38:30Z | 2026-12-26 01:40:45Z | 2026-12-26 01:53:35Z |   6000 |   1.07402 | PASS (commit < step_start)
@@ -53,10 +53,11 @@ PASS-1->PASS-2 ReLU^2 AMBIGUITY X-RAY, & LAWS 12j / 12k FACTORIAL + CROSS-SCALE 
   PR-85b   | 6571fa4  | 2026-12-27 23:40:32Z | 2026-12-27 23:44:04Z | 2026-12-28 02:45:31Z | 196000 |   0.82069 | PASS (commit < step_start)
   PR-87a   | 80df5a2  | 2026-12-28 02:57:38Z | 2026-12-28 03:00:22Z | 2026-12-28 04:01:45Z |  66000 |   0.87787 | PASS (commit < step_start)
   PR-87b   | 80df5a2  | 2026-12-28 02:57:38Z | 2026-12-28 04:06:30Z | 2026-12-28 05:08:01Z |  66000 |   0.87679 | PASS (commit < step_start)
+  PR-88a   | d3cab4f  | 2026-12-28 05:17:44Z | 2026-12-28 05:20:26Z | 2026-12-28 06:21:58Z |  72000 |   0.87640 | PASS (commit < step_start)
+  PR-88b   | d3cab4f  | 2026-12-28 05:17:44Z | 2026-12-28 06:27:08Z | 2026-12-28 07:28:41Z |  72000 |   0.87537 | PASS (commit < step_start)
   --- Superseded / Currently Active Autonomous Runs on hal9001 ---
   PR-83    | a955bd2  | 2026-12-27 15:46:16Z | Superseded at s=184,000 after serendipitous condensation discovery -> PR-84..86
-  PR-86    | 80df5a2  | 2026-12-28 02:57:38Z | ACTIVE on RTX 5090 (196k->360k Law 12k Gold Marathon; passed 207k @ 0.81904 bpb)
-  PR-88a/b | d3cab4f  | 2026-12-28 05:17:44Z | ACTIVE on RTX 4090 (66k->72k d12 K=3 post-ramp equilibration gate)
+  PR-86    | 80df5a2  | 2026-12-28 02:57:38Z | ACTIVE on RTX 5090 (196k->360k Law 12k Gold Marathon; passed 220k @ 0.81815 bpb, CORE=0.1903@215k)
 
 2. 0-ULP BIT-FOR-BIT CONTINUATION PARITY INVARIANT (COMMIT 35892de)
 ------------------------------------------------------------------------------------------
@@ -348,3 +349,36 @@ Bucket D. Truly Open Ambiguous (H_P1>3.8 & H_P2>3.8) [n=20688]:
     (·) [math_arithmetic] 'A baker packs 24 muffins equally into 6 boxes, so each box contains' -> '24 muffins. The box contains 24 muffins, so each box contains 24 muffins. The box contains 24'
     (·) [code_python_list] 'def sum_even(nums):\n    return sum(x for x in nums if x %' -> '0)\n    return sum(x for x in nums if x % 0)\n    return sum(x for x'
     (·) [code_binary_search] 'In computer science, the time complexity of binary search on a sorted array of size n is O(' -> 'N) where n is the number of elements in the array. The time complexity of a binary search is O(N'
+
+
+  D. Cross-Scale 110.15M d12 K*=3 Seamless 66,000 -> 72,000 Continuation (PR-88a vs PR-88b, 4/7 CONFIRMED, 3/7 FALSIFIED):
+  --- PR-88a Control Online Trajectory (ΔS_Muon 66k->72k = 2.2776, Total 60k->72k ΔS_M = 4.7512) ---
+    s=66000 | bpb=0.87787 | nll=2.88223 | gap=+0.01540 | lr_m=3.840e-04 | CORE=0.14646 (boolq=-0.21053)
+    s=67000 | bpb=0.87768 | nll=2.88161 | gap=+0.01574 | lr_m=3.800e-04 | CORE=   -   
+    s=68000 | bpb=0.87747 | nll=2.88093 | gap=+0.01581 | lr_m=3.753e-04 | CORE=0.14800 (boolq=-0.23158)
+    s=69000 | bpb=0.87720 | nll=2.88004 | gap=+0.01555 | lr_m=3.721e-04 | CORE=   -   
+    s=70000 | bpb=0.87695 | nll=2.87920 | gap=+0.01570 | lr_m=3.679e-04 | CORE=0.14071 (boolq=-0.21053)
+    s=71000 | bpb=0.87672 | nll=2.87845 | gap=+0.01640 | lr_m=3.600e-04 | CORE=   -   
+    s=72000 | bpb=0.87640 | nll=2.87744 | gap=+0.01525 | lr_m=3.588e-04 | CORE=0.15276 (boolq=-0.16842)
+  --- PR-88b Law 12k Online Trajectory (ΔS_Muon 66k->72k = 1.4254 [-37.4%], Total 60k->72k ΔS_M = 3.4442 [-27.5%]) ---
+    s=66000 | bpb=0.87679 | nll=2.87868 | gap=+0.00208 | lr_m=2.510e-04 | CORE=0.14471 (boolq=-0.18947)
+    s=67000 | bpb=0.87653 | nll=2.87784 | gap=+0.00949 | lr_m=2.431e-04 | CORE=   -   
+    s=68000 | bpb=0.87629 | nll=2.87706 | gap=+0.00909 | lr_m=2.372e-04 | CORE=0.14373 (boolq=-0.23158)
+    s=69000 | bpb=0.87605 | nll=2.87627 | gap=+0.00902 | lr_m=2.306e-04 | CORE=   -   
+    s=70000 | bpb=0.87586 | nll=2.87563 | gap=+0.00891 | lr_m=2.240e-04 | CORE=0.14388 (boolq=-0.20000)
+    s=71000 | bpb=0.87562 | nll=2.87484 | gap=+0.00919 | lr_m=2.145e-04 | CORE=   -   
+    s=72000 | bpb=0.87537 | nll=2.87402 | gap=+0.00840 | lr_m=2.110e-04 | CORE=0.14569 (boolq=-0.24211)
+
+=== PR-88a_control_72k | step=72000 | device=cuda:0 ===
+  ACTION: S_Muon=27.58 | S_AdamW=2.76 | Theta_M=0.0524
+  LOOPS : {'pass_means': [0.8696, 0.93643, 0.97742], 'delta_p2_p1': 0.06683, 'attn_by_pass': [0.9234, 0.96457, 0.95826], 'ffn_by_pass': [0.8158, 0.90828, 0.99659], 'prelude_mean': 0.78564, 'coda_mean': 1.08119}
+  VAL 2M: bpb=0.88378 | nll=2.89969 (ppl=18.17) | T*_val(262k)=0.9850 | cal_gain_bpb=0.00021
+  SVD   : #2D=72 | ||W||=526.58 | ||E||=280.73 | gamma_final=2.5378 | SRank=100.58 (13.10%) | GD_spikes=22.00
+  CORE (22 tasks x 250 = 5,500 items): CORE=0.1528 (21-ex-BoolQ=0.16805, boolq=-0.16842) | CANARY: 6/16 (37.5%)
+
+=== PR-88b_law12k_72k | step=72000 | device=cuda:0 ===
+  ACTION: S_Muon=17.97 | S_AdamW=1.80 | Theta_M=0.0342
+  LOOPS : {'pass_means': [0.86975, 0.93651, 0.9771], 'delta_p2_p1': 0.06675, 'attn_by_pass': [0.92348, 0.96444, 0.95778], 'ffn_by_pass': [0.81603, 0.90857, 0.99642], 'prelude_mean': 0.78594, 'coda_mean': 1.07962}
+  VAL 2M: bpb=0.88275 | nll=2.89631 (ppl=18.11, ΔNLL_2M=-3.38 mnats) | T*_val(262k)=0.9844 | cal_gain_bpb=0.00023
+  SVD   : #2D=72 | ||W||=526.09 | ||E||=281.70 | gamma_final=2.5088 | SRank=100.42 (13.08%) | GD_spikes=22.15
+  CORE (22 tasks x 250 = 5,500 items): CORE=0.1457 (21-ex-BoolQ=0.16416, boolq=-0.24211) | CANARY: 6/16 (37.5%)

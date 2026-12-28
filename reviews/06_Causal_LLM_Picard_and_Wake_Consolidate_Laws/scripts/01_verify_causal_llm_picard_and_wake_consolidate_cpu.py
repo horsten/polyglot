@@ -31,7 +31,7 @@ CKPT_ROOT = (
     else Path("/home/th/src/polyglot/checkpoints_llm")
 )
 
-# 47 completed Causal LLM pre-registered runs (PR-50 .. PR-87b; note PR-83 superseded at 184k by PR-84..86)
+# 49 completed Causal LLM pre-registered runs (PR-50 .. PR-88b; note PR-83 superseded at 184k by PR-84..86)
 COMPLETED_PREREG_RUNS: list[tuple[str, str, str]] = [
     ("PR-50", "664957b", "llm_47m_wsd_baseline_6k"),
     ("PR-51", "664957b", "llm_47m_carnot_v43_6k"),
@@ -80,6 +80,8 @@ COMPLETED_PREREG_RUNS: list[tuple[str, str, str]] = [
     ("PR-85b", "6571fa4", "llm_235m_d16_condense_f_hybrid_cool_1k_196k"),
     ("PR-87a", "80df5a2", "llm_110m_d12_k3_condense_a_control_66k"),
     ("PR-87b", "80df5a2", "llm_110m_d12_k3_condense_b_law12k_66k"),
+    ("PR-88a", "d3cab4f", "llm_110m_d12_k3_condense_a_control_72k"),
+    ("PR-88b", "d3cab4f", "llm_110m_d12_k3_condense_b_law12k_72k"),
 ]
 
 
@@ -293,6 +295,8 @@ def main() -> None:
     _, ev85b = load_metrics("llm_235m_d16_condense_f_hybrid_cool_1k_196k")
     _, ev87a = load_metrics("llm_110m_d12_k3_condense_a_control_66k")
     _, ev87b = load_metrics("llm_110m_d12_k3_condense_b_law12k_66k")
+    _, ev88a = load_metrics("llm_110m_d12_k3_condense_a_control_72k")
+    _, ev88b = load_metrics("llm_110m_d12_k3_condense_b_law12k_72k")
 
     # Post-snap residual thermal gap entering 190k->191k linear cooldown:
     # PR-84d full alpha=1.0 snap zeroes gap_0; PR-84c alpha_M=alpha_E=0.5 quenches ~75% of 13.1 mnat pre-snap gap (~3.27 mnats)
@@ -345,11 +349,11 @@ def main() -> None:
         f"(> GPT-2 Medium 355M 0.1849!)"
     )
     print(
-        f"  Law 12k Cross-Scale 110M d12 K=3 @66k: "
-        f"PR-87a(ctrl)={ev87a[66000]['val_bpb']:.5f} ({ev87a[66000]['val_loss']:.5f}) | "
-        f"PR-87b(Law12k)={ev87b[66000]['val_bpb']:.5f} ({ev87b[66000]['val_loss']:.5f}, "
-        f"ΔNLL_1M={(ev87b[66000]['val_loss']-ev87a[66000]['val_loss'])*1000:+.2f} mnats, "
-        f"CORE@62k={ev87b[62000]['core_metric']:.4f} -> @66k={ev87b[66000]['core_metric']:.4f})"
+        f"  Law 12k Cross-Scale 110M d12 K=3 @66k->@72k: "
+        f"PR-87a/88a(ctrl)={ev87a[66000]['val_bpb']:.5f}->{ev88a[72000]['val_bpb']:.5f} (CORE@72k={ev88a[72000]['core_metric']:.4f}) | "
+        f"PR-87b/88b(Law12k)={ev87b[66000]['val_bpb']:.5f}->{ev88b[72000]['val_bpb']:.5f} "
+        f"(ΔNLL_1M={(ev88b[72000]['val_loss']-ev88a[72000]['val_loss'])*1000:+.2f} mnats, "
+        f"CORE@62k={ev87b[62000]['core_metric']:.4f} -> @66k={ev87b[66000]['core_metric']:.4f} -> @72k={ev88b[72000]['core_metric']:.4f})"
     )
 
     # ------------------------------------------------------------------
