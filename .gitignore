@@ -17,7 +17,9 @@ build/
 /artifacts/
 /checkpoints/
 /checkpoints_llm/
-/reports/
+/reports/*
+!/reports/snapshots/
+!/reports/snapshots/**
 /runs/
 *.pt
 *.safetensors
