@@ -212,6 +212,11 @@ class OptimConfig:
     muon_beta2: float = 0.9
     muon_cautious_wd: bool = False
     muon_equipartition: bool = False
+    muon_subspace_torch: bool = False
+    muon_torch_beta: float = 0.99
+    muon_torch_simmer: float = 0.55
+    muon_torch_gain: float = 2.50
+    muon_torch_normalize_rms: bool = False
     muon_fp64: bool = False
     muon_fp64_stages: int | None = None
     muon_fp64_square_only: bool = True
@@ -313,6 +318,59 @@ class OptimConfig:
             raise ValueError(
                 "optim.muon_equipartition=True requires optim.muon_backend='custom'."
             )
+        if not isinstance(self.muon_subspace_torch, bool):
+            raise ValueError(
+                f"muon_subspace_torch must be a bool, got {self.muon_subspace_torch!r}"
+            )
+        if not isinstance(self.muon_torch_normalize_rms, bool):
+            raise ValueError(
+                f"muon_torch_normalize_rms must be a bool, got {self.muon_torch_normalize_rms!r}"
+            )
+        if self.muon_subspace_torch and self.muon_backend == "torch":
+            raise ValueError(
+                "optim.muon_subspace_torch=True requires optim.muon_backend='custom'."
+            )
+        if (
+            isinstance(self.muon_torch_beta, bool)
+            or not isinstance(self.muon_torch_beta, (int, float))
+            or not math.isfinite(float(self.muon_torch_beta))
+            or not (0.0 <= float(self.muon_torch_beta) < 1.0)
+        ):
+            raise ValueError(
+                f"muon_torch_beta must lie in [0, 1), got {self.muon_torch_beta!r}"
+            )
+        if self.muon_subspace_torch and float(self.muon_torch_beta) <= 0.0:
+            raise ValueError(
+                f"muon_torch_beta must lie strictly in (0, 1) when muon_subspace_torch=True, got {self.muon_torch_beta!r}"
+            )
+        if (
+            isinstance(self.muon_torch_simmer, bool)
+            or not isinstance(self.muon_torch_simmer, (int, float))
+            or not (math.isfinite(float(self.muon_torch_simmer)) and float(self.muon_torch_simmer) > 0.0)
+        ):
+            raise ValueError(
+                f"muon_torch_simmer must be > 0, got {self.muon_torch_simmer!r}"
+            )
+        if (
+            isinstance(self.muon_torch_gain, bool)
+            or not isinstance(self.muon_torch_gain, (int, float))
+            or not (math.isfinite(float(self.muon_torch_gain)) and float(self.muon_torch_gain) >= 0.0)
+        ):
+            raise ValueError(
+                f"muon_torch_gain must be >= 0, got {self.muon_torch_gain!r}"
+            )
+        if self.muon_subspace_torch:
+            beta_v = float(self.muon_torch_beta)
+            min_conductivity = float(self.muon_torch_simmer) - float(self.muon_torch_gain) * (
+                (1.0 - beta_v) / (1.0 + beta_v)
+            )
+            if not (min_conductivity > 0.0):
+                raise ValueError(
+                    f"Subspace-Torch requires positive-definite conductivity "
+                    f"muon_torch_simmer - muon_torch_gain * (1 - beta)/(1 + beta) > 0, "
+                    f"got {min_conductivity:.6f} (simmer={self.muon_torch_simmer}, "
+                    f"gain={self.muon_torch_gain}, beta={self.muon_torch_beta})."
+                )
         if not isinstance(self.muon_fp64, bool):
             raise ValueError(f"muon_fp64 must be a bool, got {self.muon_fp64!r}")
         if not isinstance(self.muon_fp64_square_only, bool):

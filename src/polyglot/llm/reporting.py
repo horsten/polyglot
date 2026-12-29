@@ -582,8 +582,13 @@ def _describe_llm_optimizer(cfg: PolyglotLLMConfig | None) -> str:
     pe_tag = f", l0={pe_l0}" if (o.muon_ortho == "polar_express" and pe_l0 != "1e-3") else ""
     ortho = f"{o.muon_ortho}({o.muon_ns_steps}{pe_tag})" if o.muon_backend == "custom" else "torch.Muon"
     equi_tag = ", equipartition" if getattr(o, "muon_equipartition", False) else ""
+    torch_tag = (
+        f", torch(s={o.muon_torch_simmer:g},g={o.muon_torch_gain:g})"
+        if getattr(o, "muon_subspace_torch", False)
+        else ""
+    )
     parts = [
-        f"Muon lr={o.muon_lr:g} ({ortho}{', normuon' if o.muon_normuon else ''}{equi_tag})",
+        f"Muon lr={o.muon_lr:g} ({ortho}{', normuon' if o.muon_normuon else ''}{equi_tag}{torch_tag})",
         f"AdamW lr={o.adamw_lr:g}",
         f"sched={o.scheduler}",
     ]
@@ -669,6 +674,17 @@ def extract_llm_feature_tags(
             "good",
             "Angular Equipartition Muon: scales per-matrix orthogonal updates by ||W_i||_F / ||W||_tot so angular velocity Δθ_i is equipartitioned while conserving total Euclidean step energy",
         )
+    if getattr(o, "muon_subspace_torch", False):
+        rms_lbl = ", RMS-norm" if getattr(o, "muon_torch_normalize_rms", False) else ""
+        _add(
+            "Subspace-Torch",
+            "good",
+            (
+                f"SVD-free Subspace Drift-Conductivity Muon: simmers settled Stiefel modes at "
+                f"{o.muon_torch_simmer:g}× while amplifying coherent drifting subspaces by +{o.muon_torch_gain:g}× "
+                f"(β={o.muon_torch_beta:g}{rms_lbl})"
+            ),
+        )
     if o.muon_ortho == "polar_express" and getattr(o, "muon_pe_l0", "1e-3") != "1e-3":
         _add(
             f"PE-{o.muon_ns_steps} (l0={o.muon_pe_l0})",
@@ -699,6 +715,12 @@ def extract_llm_feature_tags(
                 "info",
                 f"Custom Carnot steady-state thermal-gap floor carnot_gap_min={t.carnot_gap_min:g} nats",
             )
+    if getattr(t, "carnot_monitor_carveout", False) and t.carnot_monitor_sequences > 0:
+        _add(
+            "Mon-Carveout",
+            "good",
+            f"Gradient-excluded Carnot monitor row-group carveout ({t.carnot_monitor_sequences} monitor sequences strictly excluded from BOSBestFitStream)",
+        )
 
     if t.homeostatic_muon_norm != 0.0 or t.homeostatic_adamw_norm != 0.0:
         w_str = (

@@ -686,6 +686,76 @@ def compute_muon_lr_scale(
     raise ValueError(f"Unknown Muon LR scale mode: {mode!r}")
 
 
+@torch.no_grad()
+def apply_subspace_torch_batched(
+    o_unscaled: torch.Tensor,
+    o_bar: torch.Tensor,
+    *,
+    steps: list[int] | int,
+    beta: float = 0.99,
+    simmer: float = 0.55,
+    gain: float = 2.50,
+    normalize_rms: bool = False,
+    norm_eps: float = 1e-8,
+) -> torch.Tensor:
+    """Apply SVD-free Subspace Drift-Conductivity operator and update `o_bar` in-place.
+
+    Given unit-orthogonalized updates `o_unscaled` (`[B, R, C]`), slow-drift observer
+    `o_bar` (`[B, R, C]` holding `\\bar{O}_{t-1}`), and pre-step counts `m = t - 1 >= 0`:
+      1. Computes the smaller-dimension Gram projection (`[B, R, R]` if `R <= C`, else `[B, C, C]`):
+         `gram_proj = (o_bar @ o_bar^T) @ o_unscaled` (`R <= C`) or `o_unscaled @ (o_bar^T @ o_bar)` (`C < R`).
+      2. Subtracts the exact finite-step Stiefel random-walk null `nu_m = (1 - beta^(2m)) * (1 - beta)/(1 + beta)`:
+         `o_torch = (simmer - gain * nu_m) * o_unscaled + gain * gram_proj`.
+      3. Optionally rescales each matrix in `o_torch` back to `||o_unscaled[b]||_F` (`normalize_rms=True`).
+      4. Advances `o_bar <- beta * o_bar + (1 - beta) * o_unscaled` using **unscaled** `o_unscaled`.
+    """
+    if o_unscaled.ndim != 3 or o_bar.shape != o_unscaled.shape:
+        raise ValueError(
+            f"apply_subspace_torch_batched expects matching 3D [B, R, C] tensors, "
+            f"got {tuple(o_unscaled.shape)} and {tuple(o_bar.shape)}."
+        )
+
+    work_dtype = o_bar.dtype
+    o_work = o_unscaled if o_unscaled.dtype == work_dtype else o_unscaled.to(dtype=work_dtype)
+    r_dim, c_dim = int(o_work.size(-2)), int(o_work.size(-1))
+
+    if r_dim <= c_dim:
+        gram_small = torch.bmm(o_bar, o_bar.transpose(-1, -2))
+        gram_proj = torch.bmm(gram_small, o_work)
+    else:
+        gram_small = torch.bmm(o_bar.transpose(-1, -2), o_bar)
+        gram_proj = torch.bmm(o_work, gram_small)
+
+    beta_f = float(beta)
+    simmer_f = float(simmer)
+    gain_f = float(gain)
+    inv_nv = (1.0 - beta_f) / (1.0 + beta_f)
+
+    if isinstance(steps, int):
+        nu = inv_nv * (1.0 - (beta_f ** (2 * steps)))
+        base_coeff: float | torch.Tensor = simmer_f - gain_f * nu
+    elif len(set(steps)) == 1:
+        m0 = int(steps[0])
+        nu = inv_nv * (1.0 - (beta_f ** (2 * m0)))
+        base_coeff = simmer_f - gain_f * nu
+    else:
+        nu_vals = [inv_nv * (1.0 - (beta_f ** (2 * int(m_i)))) for m_i in steps]
+        base_coeff = (
+            simmer_f
+            - gain_f * torch.tensor(nu_vals, device=o_work.device, dtype=work_dtype)
+        ).view(-1, 1, 1)
+
+    o_torch = o_work * base_coeff + gram_proj * gain_f
+
+    if normalize_rms:
+        pre_frob = torch.linalg.matrix_norm(o_work, ord="fro", keepdim=True)
+        post_frob = torch.linalg.matrix_norm(o_torch, ord="fro", keepdim=True)
+        o_torch = o_torch * (pre_frob / post_frob.clamp_min(norm_eps))
+
+    o_bar.lerp_(o_work, 1.0 - beta_f)
+    return o_torch
+
+
 class Muon(torch.optim.Optimizer):
     """Shape-batched pure-PyTorch Muon supporting Newton-Schulz, Polar Express, NorMuon, & Cautious WD."""
 
@@ -711,6 +781,11 @@ class Muon(torch.optim.Optimizer):
         coherence_gamma: float = 0.0,
         coherence_min_mult: float = 0.08,
         equipartition: bool = False,
+        subspace_torch: bool = False,
+        torch_beta: float = 0.99,
+        torch_simmer: float = 0.55,
+        torch_gain: float = 2.50,
+        torch_normalize_rms: bool = False,
         compile_ns: bool = True,
     ) -> None:
         if lr < 0.0:
@@ -719,6 +794,28 @@ class Muon(torch.optim.Optimizer):
             raise ValueError(f"Invalid momentum value: {momentum}")
         if not isinstance(equipartition, bool):
             raise ValueError(f"equipartition must be a bool, got {equipartition!r}")
+        if not isinstance(subspace_torch, bool):
+            raise ValueError(f"subspace_torch must be a bool, got {subspace_torch!r}")
+        if not isinstance(torch_normalize_rms, bool):
+            raise ValueError(
+                f"torch_normalize_rms must be a bool, got {torch_normalize_rms!r}"
+            )
+        if not (0.0 <= float(torch_beta) < 1.0) or (
+            subspace_torch and float(torch_beta) <= 0.0
+        ):
+            raise ValueError(f"Invalid torch_beta: {torch_beta!r}")
+        if float(torch_simmer) <= 0.0:
+            raise ValueError(f"torch_simmer must be > 0, got {torch_simmer!r}")
+        if float(torch_gain) < 0.0:
+            raise ValueError(f"torch_gain must be >= 0, got {torch_gain!r}")
+        if subspace_torch:
+            min_cond = float(torch_simmer) - float(torch_gain) * (
+                (1.0 - float(torch_beta)) / (1.0 + float(torch_beta))
+            )
+            if not (min_cond > 0.0):
+                raise ValueError(
+                    f"Subspace-Torch requires positive-definite conductivity > 0, got {min_cond:.6f}"
+                )
         defaults = dict(
             lr=lr,
             weight_decay=weight_decay,
@@ -739,6 +836,11 @@ class Muon(torch.optim.Optimizer):
             coherence_gamma=coherence_gamma,
             coherence_min_mult=coherence_min_mult,
             equipartition=equipartition,
+            subspace_torch=subspace_torch,
+            torch_beta=torch_beta,
+            torch_simmer=torch_simmer,
+            torch_gain=torch_gain,
+            torch_normalize_rms=torch_normalize_rms,
             compile_ns=compile_ns,
         )
         super().__init__(params, defaults)
@@ -783,6 +885,11 @@ class Muon(torch.optim.Optimizer):
                 coherence_gamma: float = float(group.get("coherence_gamma", 0.0))
                 coherence_min_mult: float = float(group.get("coherence_min_mult", 0.08))
                 use_equipartition: bool = bool(group.get("equipartition", False))
+                use_subspace_torch: bool = bool(group.get("subspace_torch", False))
+                torch_beta: float = float(group.get("torch_beta", 0.99))
+                torch_simmer: float = float(group.get("torch_simmer", 0.55))
+                torch_gain: float = float(group.get("torch_gain", 2.50))
+                torch_normalize_rms: bool = bool(group.get("torch_normalize_rms", False))
                 compile_ns: bool = group.get("compile_ns", True)
                 ortho_dtype = torch.float64 if use_fp64 else torch.bfloat16
                 sec_dtype = torch.float64 if use_fp64 else torch.float32
@@ -797,6 +904,8 @@ class Muon(torch.optim.Optimizer):
                         list[torch.Tensor],
                         list[torch.Tensor],
                         list[bool],
+                        list[torch.Tensor],
+                        list[int],
                         list[torch.Tensor],
                         list[int],
                     ],
@@ -832,10 +941,31 @@ class Muon(torch.optim.Optimizer):
                                 dtype=sec_dtype
                             )
 
+                    pre_torch_steps = 0
+                    if use_subspace_torch:
+                        if "torch_drift_buf" not in state:
+                            state["torch_drift_buf"] = torch.zeros_like(p, dtype=sec_dtype)
+                        elif state["torch_drift_buf"].dtype != sec_dtype:
+                            state["torch_drift_buf"] = state["torch_drift_buf"].to(
+                                dtype=sec_dtype
+                            )
+                        pre_torch_steps = int(state.get("torch_steps", 0))
+                        state["torch_steps"] = pre_torch_steps + 1
+
                     key = (p.shape, p.dtype, p.device)
                     if key not in buckets:
-                        buckets[key] = ([], [], [], [], [], [], [])
-                    p_list, g_list, b_list, s_list, new_list, v_list, cstep_list = buckets[key]
+                        buckets[key] = ([], [], [], [], [], [], [], [], [])
+                    (
+                        p_list,
+                        g_list,
+                        b_list,
+                        s_list,
+                        new_list,
+                        v_list,
+                        cstep_list,
+                        t_list,
+                        tstep_list,
+                    ) = buckets[key]
                     p_list.append(p)
                     g_list.append(p.grad)
                     b_list.append(state["momentum_buffer"])
@@ -845,6 +975,9 @@ class Muon(torch.optim.Optimizer):
                     if coherence_gamma > 0.0:
                         v_list.append(state["grad_sq_ema"])
                         cstep_list.append(int(state["coherence_steps"]))
+                    if use_subspace_torch:
+                        t_list.append(state["torch_drift_buf"])
+                        tstep_list.append(pre_torch_steps)
 
                 equi_r_eff: torch.Tensor | None = None
                 equi_scale_prefix: torch.Tensor | None = None
@@ -888,6 +1021,8 @@ class Muon(torch.optim.Optimizer):
                     sec_is_new,
                     v_bufs,
                     cstep_list,
+                    t_bufs,
+                    tstep_list,
                 ) in buckets.items():
                     shape, dtype, _device = b_key
                     # 1. Fused multi-tensor momentum accumulation: B_t = mu * B_{t-1} + G_t
@@ -934,6 +1069,21 @@ class Muon(torch.optim.Optimizer):
                         v_norm_new = scaled_sq.sum(dim=(-2, -1), keepdim=True).sqrt()
                         final_scale = step_size * (v_norm / v_norm_new.clamp_min(clamp_floor))
                         ortho_3d = ortho_3d * final_scale.to(ortho_3d.dtype)
+
+                    # 3b. Optional SVD-Free Subspace Drift-Conductivity Torch ("Chef's Gas Torch")
+                    if use_subspace_torch and t_bufs:
+                        o_bar_stack = torch.stack(t_bufs, dim=0)
+                        ortho_3d = apply_subspace_torch_batched(
+                            ortho_3d,
+                            o_bar_stack,
+                            steps=tstep_list,
+                            beta=torch_beta,
+                            simmer=torch_simmer,
+                            gain=torch_gain,
+                            normalize_rms=torch_normalize_rms,
+                            norm_eps=1e-16 if use_fp64 else 1e-8,
+                        )
+                        _foreach_copy_(t_bufs, list(o_bar_stack.unbind(dim=0)))
 
                     # 4. Endogenous Brownian-Floor Coherence Cooling (`v_t = mu^2 v_{t-1} + ||G_t||_F^2`)
                     alpha_coh: torch.Tensor | None = None
@@ -1151,6 +1301,10 @@ class HybridMuonAdamW:
                     raise ValueError(
                         "optim.muon_equipartition=True requires optim.muon_backend='custom'."
                     )
+                if cfg.muon_subspace_torch:
+                    raise ValueError(
+                        "optim.muon_subspace_torch=True requires optim.muon_backend='custom'."
+                    )
                 if not hasattr(torch.optim, "Muon"):
                     raise RuntimeError(
                         "torch.optim.Muon is not available in this PyTorch version; "
@@ -1191,6 +1345,11 @@ class HybridMuonAdamW:
                     coherence_gamma=cfg.muon_coherence_gamma,
                     coherence_min_mult=cfg.muon_coherence_min_mult,
                     equipartition=cfg.muon_equipartition,
+                    subspace_torch=cfg.muon_subspace_torch,
+                    torch_beta=cfg.muon_torch_beta,
+                    torch_simmer=cfg.muon_torch_simmer,
+                    torch_gain=cfg.muon_torch_gain,
+                    torch_normalize_rms=cfg.muon_torch_normalize_rms,
                     compile_ns=compile_muon,
                 )
             for group in self.muon_opt.param_groups:
@@ -1307,6 +1466,11 @@ class HybridMuonAdamW:
                     group["fp64_square_only"] = self.cfg.muon_fp64_square_only
                 group["tikhonov_gate"] = self.cfg.muon_tikhonov_gate
                 group["equipartition"] = self.cfg.muon_equipartition
+                group["subspace_torch"] = self.cfg.muon_subspace_torch
+                group["torch_beta"] = self.cfg.muon_torch_beta
+                group["torch_simmer"] = self.cfg.muon_torch_simmer
+                group["torch_gain"] = self.cfg.muon_torch_gain
+                group["torch_normalize_rms"] = self.cfg.muon_torch_normalize_rms
             target_sec_dtype = torch.float64 if self.cfg.muon_fp64 else torch.float32
             for param, p_state in self.muon_opt.state.items():
                 target_buf_dtype = torch.float64 if self.cfg.muon_fp64 else param.dtype
@@ -1316,6 +1480,9 @@ class HybridMuonAdamW:
                 sbuf = p_state.get("second_momentum_buffer")
                 if isinstance(sbuf, torch.Tensor) and sbuf.dtype != target_sec_dtype:
                     p_state["second_momentum_buffer"] = sbuf.to(dtype=target_sec_dtype)
+                tbuf = p_state.get("torch_drift_buf")
+                if isinstance(tbuf, torch.Tensor) and tbuf.dtype != target_sec_dtype:
+                    p_state["torch_drift_buf"] = tbuf.to(dtype=target_sec_dtype)
         if self.adamw_opt is not None and state.get("adamw") is not None:
             self.adamw_opt.load_state_dict(state["adamw"])
             for group in self.adamw_opt.param_groups:

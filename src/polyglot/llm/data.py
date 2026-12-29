@@ -387,6 +387,7 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
         tokenizer_threads: int = 4,
         tokenizer_batch_size: int = 128,
         resume_state: dict[str, Any] | None = None,
+        excluded_row_groups: set[tuple[Path, int]] | None = None,
     ) -> None:
         if not shards:
             raise ValueError("BOSBestFitStream requires at least 1 parquet shard.")
@@ -398,6 +399,12 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
             raise ValueError(f"buffer_size must be >= 1, got {buffer_size}")
 
         self.shards: list[Path] = [Path(s) for s in shards]
+        self._resolved_shards: list[Path] = [s.resolve() for s in self.shards]
+        self._excluded_row_groups: frozenset[tuple[Path, int]] = (
+            frozenset((Path(p).resolve(), int(rg)) for p, rg in excluded_row_groups)
+            if excluded_row_groups
+            else frozenset()
+        )
         self.tokenizer: LLMTokenizer = tokenizer
         self.batch_size: int = int(batch_size)
         self.seq_len: int = int(seq_len)
@@ -440,6 +447,28 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
         self._cached_rg_key: tuple[int, int] | None = None
         self._cached_rg_texts: list[str] = []
         self._cached_num_rgs: dict[int, int] = {}
+
+        if self._excluded_row_groups:
+            has_unexcluded = False
+            for pq_i, sp in enumerate(self.shards):
+                pf = pq.ParquetFile(sp)
+                if pf.schema_arrow.get_field_index("text") < 0:
+                    raise ValueError(
+                        f"Parquet shard {sp} does not contain a 'text' column "
+                        f"(columns: {pf.schema_arrow.names})."
+                    )
+                n_rgs = pf.num_row_groups
+                self._cached_num_rgs[pq_i] = n_rgs
+                for rg_i in range(n_rgs):
+                    if not self._is_rg_excluded(pq_i, rg_i):
+                        has_unexcluded = True
+                        break
+                if has_unexcluded:
+                    break
+            if not has_unexcluded:
+                raise ValueError(
+                    "All row groups across all training shards are excluded by excluded_row_groups."
+                )
 
         if resume_state:
             lens_b = resume_state.get("doc_buffer_lens")
@@ -514,6 +543,11 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
         except Exception:
             pass
 
+    def _is_rg_excluded(self, pq_idx: int, rg_idx: int) -> bool:
+        if not self._excluded_row_groups:
+            return False
+        return (self._resolved_shards[pq_idx], int(rg_idx)) in self._excluded_row_groups
+
     def _next_rg_coordinates(
         self,
         pq_idx: int,
@@ -529,6 +563,17 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
             return
         if not (0 <= pq_idx < len(self.shards)):
             return
+        if self._excluded_row_groups:
+            steps_checked = 0
+            max_checks = max(1, len(self.shards) * 64)
+            while self._is_rg_excluded(pq_idx, rg_idx) and steps_checked < max_checks:
+                n_rgs = self._cached_num_rgs.get(pq_idx)
+                if n_rgs is None:
+                    return
+                pq_idx, rg_idx = self._next_rg_coordinates(pq_idx, rg_idx, n_rgs)
+                steps_checked += 1
+            if self._is_rg_excluded(pq_idx, rg_idx):
+                return
         key = (pq_idx, rg_idx)
         if self._cached_rg_key == key or self._prefetch_key == key:
             return
@@ -593,6 +638,24 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
                     raise ValueError(
                         f"Parquet shards contain zero valid text rows: {self.shards}"
                     )
+
+            if self._is_rg_excluded(self._pq_idx, self._rg_idx):
+                num_rgs = self._cached_num_rgs.get(self._pq_idx)
+                if num_rgs is None:
+                    pf = pq.ParquetFile(self.shards[self._pq_idx])
+                    if pf.schema_arrow.get_field_index("text") < 0:
+                        raise ValueError(
+                            f"Parquet shard {self.shards[self._pq_idx]} does not contain a 'text' column "
+                            f"(columns: {pf.schema_arrow.names})."
+                        )
+                    num_rgs = pf.num_row_groups
+                    self._cached_num_rgs[self._pq_idx] = num_rgs
+                self._rg_idx += 1
+                self._text_offset = 0
+                if self._rg_idx >= num_rgs:
+                    self._pq_idx += 1
+                    self._rg_idx = 0
+                continue
 
             texts, num_rgs = self._load_rg_texts(self._pq_idx, self._rg_idx)
             if self._rg_idx >= num_rgs:
@@ -699,6 +762,7 @@ def build_fixed_eval_batches(
     buffer_size: int = 1000,
     tokenizer_threads: int = 4,
     tokenizer_batch_size: int = 128,
+    consumed_row_groups: set[tuple[Path, int]] | None = None,
 ) -> list[tuple[torch.Tensor, torch.Tensor]]:
     """Deterministically pre-pack `num_sequences` BOS-aligned CPU sequences of length `seq_len`.
 
@@ -741,6 +805,7 @@ def build_fixed_eval_batches(
 
     def _iter_rg_chunks() -> Iterator[list[str]]:
         pf_cache: dict[Path, pq.ParquetFile] = {}
+        resolved_cache: dict[Path, Path] = {}
         while True:
             yielded = False
             for sp, rg_idx in row_groups:
@@ -752,6 +817,12 @@ def build_fixed_eval_batches(
                 texts = [t for t in raw_texts if isinstance(t, str)]
                 if not texts:
                     continue
+                if consumed_row_groups is not None:
+                    rsp = resolved_cache.get(sp)
+                    if rsp is None:
+                        rsp = sp.resolve()
+                        resolved_cache[sp] = rsp
+                    consumed_row_groups.add((rsp, int(rg_idx)))
                 yielded = True
                 for i in range(0, len(texts), tok_batch_size):
                     yield texts[i : i + tok_batch_size]

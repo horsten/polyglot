@@ -384,6 +384,7 @@ class LLMTrainingConfig:
     carnot_adamw_phase2_power: float = 0.72
     carnot_min_mult: float = 0.005
     carnot_monitor_sequences: int = 256  # Fixed deterministic train sequences (`0` VAL bits!) for Carnot & Law-8b T*_mon
+    carnot_monitor_carveout: bool = False  # Exclude row groups consumed by `carnot_mon_batches` from `BOSBestFitStream`
 
     # Temporal Epistemic Truthiness Scoreboard & Classification-Only Probation (`EpistemicScoreboard`):
     epistemic_scoreboard: bool = False
@@ -477,6 +478,10 @@ class LLMTrainingConfig:
         if self.carnot_monitor_sequences < 0:
             raise ValueError(
                 f"carnot_monitor_sequences must be >= 0, got {self.carnot_monitor_sequences}"
+            )
+        if not isinstance(self.carnot_monitor_carveout, bool):
+            raise ValueError(
+                f"carnot_monitor_carveout must be a bool, got {self.carnot_monitor_carveout!r}"
             )
         if not (8 <= self.epistemic_table_bits <= 26):
             raise ValueError(

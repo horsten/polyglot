@@ -965,6 +965,11 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         parts.append("cautious_wd")
     if getattr(o, "muon_equipartition", False):
         parts.append("equipartition")
+    if getattr(o, "muon_subspace_torch", False):
+        rms_sfx = ",rms" if getattr(o, "muon_torch_normalize_rms", False) else ""
+        parts.append(
+            f"subspace_torch(s={o.muon_torch_simmer:g},g={o.muon_torch_gain:g},b={o.muon_torch_beta:g}{rms_sfx})"
+        )
     if abs(o.adamw_lr - 0.0006) > 1e-9 or abs(o.adamw_weight_decay - 0.01) > 1e-9:
         aw_tag = f"adamw={o.adamw_lr:g}"
         if abs(o.adamw_weight_decay - 0.01) > 1e-9:
@@ -1245,6 +1250,17 @@ def _extract_run_feature_tags(
             "EquiMuon",
             "good",
             "Angular Equipartition Muon: scales per-matrix orthogonal updates by ||W_i||_F / ||W||_tot so angular velocity Δθ_i is equipartitioned while conserving total Euclidean step energy",
+        )
+    if getattr(o, "muon_subspace_torch", False):
+        rms_lbl = ", RMS-norm" if getattr(o, "muon_torch_normalize_rms", False) else ""
+        _add(
+            "Subspace-Torch",
+            "good",
+            (
+                f"SVD-free Subspace Drift-Conductivity Muon: simmers settled Stiefel modes at "
+                f"{o.muon_torch_simmer:g}× while amplifying coherent drifting subspaces by +{o.muon_torch_gain:g}× "
+                f"(β={o.muon_torch_beta:g}{rms_lbl})"
+            ),
         )
     if o.muon_tikhonov_gate > 0.0:
         _add(

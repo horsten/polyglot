@@ -1008,6 +1008,11 @@ class Trainer:
             muon_tags.append("cautious_wd")
         if self.cfg.optim.muon_equipartition:
             muon_tags.append("equipartition")
+        if self.cfg.optim.muon_subspace_torch:
+            rms_tag = ",rms" if self.cfg.optim.muon_torch_normalize_rms else ""
+            muon_tags.append(
+                f"torch(s={self.cfg.optim.muon_torch_simmer:g},g={self.cfg.optim.muon_torch_gain:g},b={self.cfg.optim.muon_torch_beta:g}{rms_tag})"
+            )
         table.add_row(
             "Muon (2D Matrices)",
             f"{routing.muon_numel:,} ({routing.muon_percentage:.1f}%) across {len(routing.muon_params)} tensors | lr={self.cfg.optim.muon_lr} ({', '.join(muon_tags)})",

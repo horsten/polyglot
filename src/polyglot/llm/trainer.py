@@ -650,6 +650,17 @@ class LLMTrainer:
         )
         # Anchor 0-VAL Carnot monitor sequences to shard #0 so appending future training shards
         # (`extra_data_dirs`) on a continuation run never shifts `carnot_mon_batches`.
+        carnot_carveout_rgs: set[tuple[Path, int]] | None = (
+            set()
+            if (
+                self.cfg.training.carnot_monitor_carveout
+                and self.cfg.training.carnot_monitor_sequences > 0
+            )
+            else None
+        )
+        self.carnot_excluded_row_groups: set[tuple[Path, int]] = (
+            carnot_carveout_rgs if carnot_carveout_rgs is not None else set()
+        )
         self.carnot_mon_batches = (
             build_fixed_eval_batches(
                 self.train_shards[:1],
@@ -658,6 +669,14 @@ class LLMTrainer:
                 seq_len=self.cfg.data.seq_len,
                 batch_size=self.cfg.training.device_batch_size,
                 seed=self.cfg.training.seed + 7919,
+                **(
+                    {
+                        "buffer_size": self.cfg.data.buffer_size,
+                        "consumed_row_groups": carnot_carveout_rgs,
+                    }
+                    if carnot_carveout_rgs is not None
+                    else {}
+                ),
             )
             if self.cfg.training.carnot_monitor_sequences > 0
             else []
@@ -674,6 +693,7 @@ class LLMTrainer:
             tokenizer_threads=self.cfg.data.tokenizer_threads,
             tokenizer_batch_size=self.cfg.data.tokenizer_batch_size,
             resume_state=self._dataloader_state,
+            excluded_row_groups=carnot_carveout_rgs,
         )
 
         # 11. Fixed-shape `[B, T]` static compilation (`dynamic=False`) on CUDA
@@ -883,6 +903,11 @@ class LLMTrainer:
             muon_tags.append("cautious_wd")
         if ocfg.muon_equipartition:
             muon_tags.append("equipartition")
+        if ocfg.muon_subspace_torch:
+            rms_tag = ",rms" if ocfg.muon_torch_normalize_rms else ""
+            muon_tags.append(
+                f"torch(s={ocfg.muon_torch_simmer:g},g={ocfg.muon_torch_gain:g},b={ocfg.muon_torch_beta:g}{rms_tag})"
+            )
         if ocfg.muon_tikhonov_gate > 0.0:
             muon_tags.append(f"tikhonov={ocfg.muon_tikhonov_gate:g}")
         table.add_row(
@@ -930,8 +955,13 @@ class LLMTrainer:
             else "EMA off"
         )
         if tcfg.carnot_control:
+            carve_sfx = (
+                f", carveout={len(self.carnot_excluded_row_groups)}rg"
+                if self.carnot_excluded_row_groups
+                else ""
+            )
             mon_desc = (
-                f"0-VAL TrainMon ({tcfg.carnot_monitor_sequences} seqs)"
+                f"0-VAL TrainMon ({tcfg.carnot_monitor_sequences} seqs{carve_sfx})"
                 if tcfg.carnot_monitor_sequences > 0
                 else "VAL gap"
             )
