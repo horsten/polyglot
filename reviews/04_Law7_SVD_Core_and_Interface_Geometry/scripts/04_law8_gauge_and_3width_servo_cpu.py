@@ -98,13 +98,17 @@ def inspect_checkpoint_fast(
     """Load `model_state_dict` on CPU for local files, or use in-workspace JSON digest for external symlinks."""
     rel_key = f"{ckpt_path.parent.name}/{ckpt_path.name}"
     is_ext_symlink = ckpt_path.is_symlink() and str(os.readlink(ckpt_path)).startswith("/run/media/")
-    if not reload_archived and is_ext_symlink and digest_ckpts and rel_key in digest_ckpts:
-        return dict(digest_ckpts[rel_key])
+    if not reload_archived and (is_ext_symlink or not ckpt_path.exists()) and digest_ckpts and rel_key in digest_ckpts:
+        rec = dict(digest_ckpts[rel_key])
+        rec["provenance"] = "DIGEST"
+        return rec
     try:
         model, _tok, cfg, meta = load_checkpoint(ckpt_path, device="cpu", include_optimizer=False)
-    except (PermissionError, OSError):
+    except (PermissionError, OSError, FileNotFoundError):
         if digest_ckpts and rel_key in digest_ckpts:
-            return dict(digest_ckpts[rel_key])
+            rec = dict(digest_ckpts[rel_key])
+            rec["provenance"] = "DIGEST"
+            return rec
         raise
     sd = model.state_dict()
     d = int(cfg.model.d_model)
@@ -197,6 +201,7 @@ def inspect_checkpoint_fast(
         "d0_rho_v": cone_gain_ratio(d0_wv, c_d0),
         "e0_heads": per_head_qk_cone_gains(e0_wq, e0_wk, c_e0, n_heads),
         "d0_heads": per_head_qk_cone_gains(d0_wq, d0_wk, c_d0, n_heads),
+        "provenance": "LIVE",
     }
     del model, sd
     return res
@@ -246,13 +251,16 @@ def main() -> None:
     w0_p = root / "flagship_tempered_200k/best.pt"
     r1_p = root / "revival_r1_tikhonov_spring/best.pt"
     r2_p = root / "revival_r2_svd_corelock/best.pt"
-    use_law7_digest = (
-        not args.reload_archived
-        and bool(digest_data.get("law7_spot_check"))
-        and any(p.is_symlink() and str(os.readlink(p)).startswith("/run/media/") for p in (w0_p, r1_p, r2_p) if p.exists())
+    can_read_live_law7 = w0_p.exists() and r1_p.exists() and r2_p.exists()
+    has_ext_symlink_law7 = any(
+        os.path.lexists(p) and p.is_symlink() and str(os.readlink(p)).startswith("/run/media/")
+        for p in (w0_p, r1_p, r2_p)
+    )
+    use_law7_digest = bool(digest_data.get("law7_spot_check")) and (
+        (not args.reload_archived and has_ext_symlink_law7) or not can_read_live_law7
     )
     if use_law7_digest:
-        print("\n[1] FAST LAW-7 SPOT-CHECK (`U_64^T W V_64 == Sigma_64` on 4 Representative Square & SwiGLU Matrices):")
+        print("\n[1] FAST LAW-7 SPOT-CHECK (`U_64^T W V_64 == Sigma_64` on 4 Representative Matrices) [Src: DIGEST]:")
         print("  Matrix Parameter                           | Shape       | ||Sigma_64||_F | R1 Core Drift (%) | R2 Locked Err (%)")
         print("  -------------------------------------------+-------------+----------------+-------------------+------------------")
         for row in digest_data["law7_spot_check"]:
@@ -264,7 +272,7 @@ def main() -> None:
                 f"  {row['param']:42s} | {sh_s:11s} |    {s_norm:8.4f}    | "
                 f" {e1:7.4f} ({100.0*e1/s_norm:5.2f}%) | {e2:8.2e} ({100.0*e2/s_norm:6.4f}%)"
             )
-    elif w0_p.exists() and r1_p.exists() and r2_p.exists():
+    elif can_read_live_law7:
         m0, _, _, _ = load_checkpoint(w0_p, device="cpu", include_optimizer=False)
         m1, _, _, _ = load_checkpoint(r1_p, device="cpu", include_optimizer=False)
         m2, _, _, _ = load_checkpoint(r2_p, device="cpu", include_optimizer=False)
@@ -275,7 +283,7 @@ def main() -> None:
             "decoder_layers.5.cross_attn.q_proj.weight",
             "decoder_layers.5.ffn.w_down.weight",
         )
-        print("\n[1] FAST LAW-7 SPOT-CHECK (`U_64^T W V_64 == Sigma_64` on 4 Representative Square & SwiGLU Matrices):")
+        print("\n[1] FAST LAW-7 SPOT-CHECK (`U_64^T W V_64 == Sigma_64` on 4 Representative Matrices) [Src: LIVE]:")
         print("  Matrix Parameter                           | Shape       | ||Sigma_64||_F | R1 Core Drift (%) | R2 Locked Err (%)")
         print("  -------------------------------------------+-------------+----------------+-------------------+------------------")
         for pk in probe_keys:
@@ -291,7 +299,7 @@ def main() -> None:
             )
         del m0, m1, m2, sd0, sd1, sd2
 
-    # 2. Law-8 Exact Gauge Cancellation of `||E||_F` Sphere Caps (`PR-07, PR-08, PR-10, PR-12, PR-11`)
+    # 2. Law-8 Readout-Scale Degeneracy / Servo Across `||E||_F` Sphere Caps (`PR-07, PR-08, PR-10, PR-12, PR-11`)
     gauge_specs = [
         ("PR-07 carnot_v3 (ls=0.0385, E<=320)", root / "evergreen_carnot_v3/best.pt", "0.9752"),
         ("PR-08 carnot_ls0 (ls=0.0, E<=320)", root / "evergreen_carnot_ls0_v3/best.pt", "1.0624"),
@@ -304,83 +312,105 @@ def main() -> None:
     gauge_rows: list[tuple[str, dict[str, Any], str]] = []
     for lbl, path, tstar_str in gauge_specs:
         rel_key = f"{path.parent.name}/{path.name}"
-        if path.exists() or rel_key in digest_ckpts:
+        if os.path.lexists(path) or rel_key in digest_ckpts:
             gauge_rows.append((lbl, inspect_checkpoint_fast(path, digest_ckpts, args.reload_archived), tstar_str))
 
-    print("\n[2] LAW-8 EXACT `decoder_norm` GAUGE CANCELLATION OF `||E||_F` SPHERE CAPS (`PR-07..12`):")
-    print("    (Proving `d L_train / d gamma_dec = 0` expands un-decayed `gamma_dec` to cancel `Homeo E: 320 -> 300`,")
-    print("     holding `T* = 1.061-1.065` strictly invariant under `ls = 0.0`!)")
+    print("\n[2] LAW-8 READOUT-SCALE SERVO ACROSS `||E||_F` SPHERE CAPS (`PR-07..12`):")
+    print("    (Provenance tags: LIVE = loaded from .pt; DIGEST = loaded from outputs/04_checkpoint_scalars_digest.json;")
+    print("     VAL T*[LIT] = forward-pass calibration values from RESEARCH_LOG.md / Review 02 r4.)")
     print(
-        "  Run / Checkpoint                      |  Step  | ValNLL |    ||E||_F / Cap   | Cone%  | dec_g  | beta_out | beta_sem | VAL T*"
+        "  Run / Checkpoint                      | Src    |  Step  | ValNLL |    ||E||_F / Cap   | Cone%  | dec_g  | beta_out | beta_sem | T*[LIT]"
     )
-    print("  " + "-" * 129)
+    print("  " + "-" * 138)
     for lbl, rec, tstar_str in gauge_rows:
         print(
-            f"  {lbl:37s} | {rec['step']:6d} | {rec['best_val_loss']:6.4f} | "
+            f"  {lbl:37s} | {rec.get('provenance', 'LIVE'):6s} | {rec['step']:6d} | {rec['best_val_loss']:6.4f} | "
             f"{rec['e_frob']:6.2f} / {rec['e_cap']:5.1f}  | {rec['cone_pct']:5.2f}% | "
-            f"{rec['dec_g_mean']:6.4f} |  {rec['beta_out']:6.3f}  |  {rec['beta_sem']:6.3f}  | {tstar_str:>6s}"
+            f"{rec['dec_g_mean']:6.4f} |  {rec['beta_out']:6.3f}  |  {rec['beta_sem']:6.3f}  | {tstar_str:>7s}"
         )
 
-    # Also print PR-11 longitudinal telemetry from metrics.jsonl (`60k, 80k, 100k, 249k`)
+    # Also print PR-11 longitudinal telemetry from metrics.jsonl + archived/digest step_*.pt (`60k, 80k, 100k, 200k, 249k`)
     gold_ms = read_metrics_milestones(
         root / "flagship_evergreen_gold_v3/metrics.jsonl",
         (60000, 80000, 100000, 200000, 249000, 250000),
     )
+    arch_gold_dir = Path("/run/media/th/Library/scratch/polyglot/checkpoints/flagship_evergreen_gold_v3")
     if any(gold_ms.values()):
-        # Known archived `dec_norm` values documented in RESEARCH_LOG.md L209, L242, L251:
-        known_dec_g = {60000: "1.2909 (archived)", 80000: "1.4208 (archived)", 100000: "1.5300 (archived)", 249000: "2.1045 (best.pt)"}
-        known_tstar = {60000: "~1.059", 80000: "1.0634", 100000: "1.0613", 249000: "1.0655"}
-        print("\n  PR-11 (`flagship_evergreen_gold_v3`, `Homeo W<=300, E<=300, ls=0`) Longitudinal Telemetry (`metrics.jsonl`):")
+        known_tstar = {60000: "~1.059", 80000: "1.0634", 100000: "1.0613", 200000: "---", 249000: "1.0655"}
+        print("\n  PR-11 (`flagship_evergreen_gold_v3`, `Homeo W<=300, E<=300, ls=0`) Longitudinal Telemetry (`metrics.jsonl` + step ckpts):")
         for st in (60000, 80000, 100000, 200000, 249000):
             ev = gold_ms.get(st, {}).get("eval", {})
             tr = gold_ms.get(st, {}).get("train", {})
             if not ev:
                 continue
+            if st == 249000:
+                sp_path = root / "flagship_evergreen_gold_v3/best.pt"
+                sp_key = "flagship_evergreen_gold_v3/best.pt"
+            else:
+                sp_name = f"step_{st:06d}.pt"
+                sp_path = arch_gold_dir / sp_name if (args.reload_archived and (arch_gold_dir / sp_name).exists()) else (root / "flagship_evergreen_gold_v3" / sp_name)
+                sp_key = f"flagship_evergreen_gold_v3/{sp_name}"
+            if (args.reload_archived and sp_path.exists()) or os.path.lexists(sp_path) or sp_key in digest_ckpts:
+                srec = inspect_checkpoint_fast(sp_path, digest_ckpts, args.reload_archived)
+                dg_str = f"{srec['dec_g_mean']:.4f} [{srec.get('provenance', 'LIVE')}]"
+                ef_str = f"{srec['e_frob']:6.2f}"
+            else:
+                dg_str = "n/a"
+                ef_str = str(tr.get("emb_frob", "n/a"))
             print(
-                f"    step={st:6d} | val_loss={ev.get('val_loss'):6.4f} | live_W={str(tr.get('muon_frob', 'n/a')):>6s} | "
-                f"live_E={str(tr.get('emb_frob', 'n/a')):>6s} | dec_g={known_dec_g.get(st, '---'):18s} | T*={known_tstar.get(st, '---')}"
+                f"    step={st:6d} | val_loss={ev.get('val_loss'):6.4f} [METRICS] | live_W={str(tr.get('muon_frob', 'n/a')):>6s} | "
+                f"||E||_F={ef_str:>6s} | dec_g={dg_str:17s} | T*[LIT]={known_tstar.get(st, '---')}"
             )
 
-    # 3. Three-Width `d_model^(-1/2)` Automatic `decoder_norm` Readout Servo (`PR-13, PR-11, PR-14`)
+    # 3. Three-Width Readout Scaling Under Width-Invariant `||E||_F <= 300` (`PR-13, PR-11 @80k & @249k, PR-14`)
     s26_p = root / "scale_26m_carnot_v3/best.pt"
+    s60_80k_p = (
+        arch_gold_dir / "step_080000.pt"
+        if (args.reload_archived and (arch_gold_dir / "step_080000.pt").exists())
+        else root / "flagship_evergreen_gold_v3/step_080000.pt"
+    )
     s60_p = root / "flagship_evergreen_gold_v3/best.pt"
     s119_p = root / "scale_119m_carnot_v3/best.pt"
     scale_recs: list[tuple[str, dict[str, Any], str]] = []
-    if s26_p.exists() or "scale_26m_carnot_v3/best.pt" in digest_ckpts:
+    if os.path.lexists(s26_p) or "scale_26m_carnot_v3/best.pt" in digest_ckpts:
         scale_recs.append(("PR-13 scale_26m (4E+4D)", inspect_checkpoint_fast(s26_p, digest_ckpts, args.reload_archived), "1.0715"))
-    if s60_p.exists() or "flagship_evergreen_gold_v3/best.pt" in digest_ckpts:
-        scale_recs.append(("PR-11 gold_v3 (6E+6D @249k)", inspect_checkpoint_fast(s60_p, digest_ckpts, args.reload_archived), "1.0655"))
-    if s119_p.exists() or "scale_119m_carnot_v3/best.pt" in digest_ckpts:
+    if (args.reload_archived and s60_80k_p.exists()) or "flagship_evergreen_gold_v3/step_080000.pt" in digest_ckpts:
+        scale_recs.append(("PR-11 gold_v3 (6E+6D @80k)", inspect_checkpoint_fast(s60_80k_p, digest_ckpts, args.reload_archived), "1.0634"))
+    if os.path.lexists(s119_p) or "scale_119m_carnot_v3/best.pt" in digest_ckpts:
         scale_recs.append(("PR-14 scale_119m (8E+8D)", inspect_checkpoint_fast(s119_p, digest_ckpts, args.reload_archived), "1.0591"))
+    if os.path.lexists(s60_p) or "flagship_evergreen_gold_v3/best.pt" in digest_ckpts:
+        scale_recs.append(("PR-11 gold_v3 (6E+6D @249k)", inspect_checkpoint_fast(s60_p, digest_ckpts, args.reload_archived), "1.0655"))
 
-    print("\n[3] THREE-WIDTH `d_model^(-1/2)` AUTOMATIC `decoder_norm` SERVO & DIMENSIONLESS SPHERE-CAP (`PR-13 / PR-11 / PR-14`):")
-    print("    (Matched `s = 80,000` anchor for `PR-11` `d=512` from `RESEARCH_LOG.md` L238-242, L287:")
-    print("     `val=1.3686`, `||W||_F=302.91/300.0 (1.0097)`, `dec_g=1.4208`, `dec_g*sqrt(512)=32.15`, `T*=1.0634`!)")
+    print("\n[3] THREE-WIDTH `decoder_norm` SCALING UNDER WIDTH-INVARIANT `||E||_F <= 300` (`PR-13 / PR-11 @80k / PR-14`):")
     print(
-        "  Scale Arm                   | Step  | d_mod | N_circ (Total)   |  ||W||_F / W_cap  (Ratio) | ||E||_F | dec_g  | g*sqrt(d) | Pred d^-1/2 | VAL T*"
+        "  Scale Arm                   | Src    | Step  | d_mod | N_circ (Total)   |  ||W||_F / W_cap  (Ratio) | ||E||_F | dec_g  | g*sqrt(d) | Cap-Id d^-1/2    | T*[LIT]"
     )
-    print("  " + "-" * 149)
+    print("  " + "-" * 158)
 
-    g_512_80k = 1.4208
+    g_512_80k = next((r["dec_g_mean"] for _, r, _ in scale_recs if r["d_model"] == 512 and r["step"] == 80000), 1.4208)
+    pts_80k: list[tuple[float, float]] = []
     for lbl, rec, tstar in scale_recs:
         d = rec["d_model"]
         pred_g = g_512_80k * math.sqrt(512.0 / float(d))
         err_pct = 100.0 * (rec["dec_g_mean"] - pred_g) / pred_g
         pred_str = f"{pred_g:.4f} ({err_pct:+.2f}%)" if rec["step"] == 80000 else f"{pred_g:.4f} (@80k ref)"
         w_ratio = rec["w_frob"] / max(1e-9, rec["w_cap"])
+        if rec["step"] == 80000:
+            pts_80k.append((math.log(float(d)), math.log(float(rec["dec_g_mean"]))))
         print(
-            f"  {lbl:27s} | {rec['step']//1000:3d}k  |  {d:3d}  | "
+            f"  {lbl:27s} | {rec.get('provenance', 'LIVE'):6s} | {rec['step']//1000:3d}k  |  {d:3d}  | "
             f"{rec['n_circ']/1e6:6.2f}M ({rec['n_total']/1e6:6.2f}M) | "
             f"{rec['w_frob']:6.2f} / {rec['w_cap']:5.1f} ({w_ratio:.4f}) | "
-            f"{rec['e_frob']:6.2f}  | {rec['dec_g_mean']:6.4f} |   {rec['g_sqrt_d']:5.2f}   | {pred_str:16s} | {tstar:>6s}"
+            f"{rec['e_frob']:6.2f}  | {rec['dec_g_mean']:6.4f} |   {rec['g_sqrt_d']:5.2f}   | {pred_str:16s} | {tstar:>7s}"
         )
-    # Print the exact matched s=80k middle row explicitly for side-by-side 80k comparison:
-    print(
-        f"  {'PR-11 gold_v3 (6E+6D @80k*)':27s} |  80k  |  512  | "
-        f"{51.92:6.2f}M ({60.31:6.2f}M) | "
-        f"{302.91:6.2f} / {300.0:5.1f} ({302.91/300.0:.4f}) | "
-        f"{'~311.5':>6s}  | {g_512_80k:6.4f} |   {g_512_80k*math.sqrt(512.0):5.2f}   | {'1.4208 (anchor)':16s} | 1.0634"
-    )
+    if len(pts_80k) == 3:
+        mx = sum(x for x, _ in pts_80k) / 3.0
+        my = sum(y for _, y in pts_80k) / 3.0
+        slope = sum((x - mx) * (y - my) for x, y in pts_80k) / sum((x - mx) ** 2 for x, _ in pts_80k)
+        print(
+            f"  -> Matched-80k 3-pt OLS slope d(ln dec_g)/d(ln d_model) = {slope:+.4f} "
+            f"(3 snapshot pts; non-stationary: d=512 grows +48.1% from 80k -> 249k)."
+        )
 
     # 4. Multi-Scale `Gao (2019) <-> Barbero (ICLR 2025)` RoPE Cone-Harvesting & Per-Head Specialization
     print("\n[4] MULTI-WIDTH `GAO (2019) <-> BARBERO (ICLR 2025)` CONE-INVARIANCE & PER-HEAD ROPE CARRIER SPECIALIZATION:")
