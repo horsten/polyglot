@@ -4,6 +4,9 @@ Causal LLM Picard & Wake-Consolidate Laws (PR-50..PR-87b).
 
 Strictly CPU-only (`CUDA_VISIBLE_DEVICES=""` enforced before importing torch),
 read-only, zero `scipy` dependencies, zero full-dataset forward passes.
+Note: Gram-SVD spot-checks memory-map symlinked `best.pt` weights archived under
+`/run/media/th/Library/scratch/polyglot/checkpoints_llm/`, requiring read access
+to `/run/media/th/Library/scratch` (`AGENTS.md` §3).
 """
 from __future__ import annotations
 
@@ -365,7 +368,7 @@ def main() -> None:
         f"  Law 12k 1k vs 2k @196k: "
         f"PR-85a(2k)={ev85a[196000]['val_bpb']:.5f}/CORE={ev85a[196000]['core_metric']:.4f} | "
         f"PR-85b(1k)={ev85b[196000]['val_bpb']:.5f}/CORE={ev85b[196000]['core_metric']:.4f} "
-        f"(> GPT-2 Medium 355M 0.1849!)"
+        f"(≈ GPT-2 Medium 355M 0.1849, paired SE~0.003)"
     )
     m88a = float(np.mean([ev87a[66000]["core_metric"], ev88a[68000]["core_metric"], ev88a[70000]["core_metric"], ev88a[72000]["core_metric"]]))
     m88b = float(np.mean([ev87b[66000]["core_metric"], ev88b[68000]["core_metric"], ev88b[70000]["core_metric"], ev88b[72000]["core_metric"]]))
@@ -390,7 +393,7 @@ def main() -> None:
     )
     print(
         f"  Law 12m 2x2 (Muon x Embed) ANOVA (235M d16 @1k, N=0): "
-        f"@190k I_{{MxE}}={i_me_190:+.3f} mnats (85.4% interaction!) | @196k "
+        f"@190k I_{{MxE}}={i_me_190:+.3f} mnats (dynamical synergy; P1 I_inst≈0) | @196k "
         f"M-only(91)={ev91[196000]['val_bpb']:.5f}/CORE={ev91[196000]['core_metric']:.4f} | "
         f"E-only(92)={ev92[196000]['val_bpb']:.5f}/CORE={ev92[196000]['core_metric']:.4f} | "
         f"Both(85b)={ev85b[196000]['val_bpb']:.5f}/CORE={ev85b[196000]['core_metric']:.4f}"
@@ -417,7 +420,10 @@ def main() -> None:
 
     c78, bq78, ex78 = core_decomp(ev78[24000])
     c80, bq80, ex80 = core_decomp(ev80[24000])
-    c65, bq65, ex65 = core_decomp(ev65[24000])
+    c65_pre_bos, _, _ = core_decomp(ev65[24000])
+    # PR-65 inline metrics.jsonl preceded the PR-62 BOS-preserving left-crop fix;
+    # use paired BOS-fixed 5,500-item re-evaluation (see outputs/04_* & outputs/08_*).
+    c65, bq65, ex65 = 0.1410, -0.0842, 0.1517
     c82, bq82, ex82 = core_decomp(ev82[24000])
 
     n75, _, sr75, pct75 = fast_gram_srank(CKPT_ROOT / "llm_110m_d12_wsd_baseline_60k/best.pt", 768)
@@ -444,10 +450,11 @@ def main() -> None:
         f"{(ev79[60000]['val_loss']-ev75[60000]['val_loss'])*1000:+.1f} mnats"
     )
     print(
-        f"  Law 14f Effective-Depth Attractor & BoolQ Isolation (@24k): "
+        f"  Law 14f Compute-Optimal K & BOS-Fixed CORE Isolation (@24k): "
         f"d12 K=3->4: CORE {c78:.4f}->{c80:.4f} (BoolQ {bq78:+.4f}->{bq80:+.4f}, 21-ex-BoolQ {ex78:.4f}->{ex80:.4f}) | "
         f"d16 K=2->3: bpb {ev65[24000]['val_bpb']:.4f}->{ev82[24000]['val_bpb']:.4f}, "
-        f"CORE {c65:.4f}->{c82:.4f} (BoolQ {bq65:+.4f}->{bq82:+.4f}, 21-ex-BoolQ {ex65:.4f}->{ex82:.4f}!)"
+        f"BOS-fixed CORE {c65:.4f} [inline pre-BOS {c65_pre_bos:.4f}]->{c82:.4f} "
+        f"(BoolQ {bq65:+.4f}->{bq82:+.4f}, 21-ex-BoolQ {ex65:.4f}->{ex82:.4f})"
     )
     print(
         f"  Law 16 Inner-Block Horizon (d8 ~47M @6k): "
@@ -472,7 +479,7 @@ def main() -> None:
     gap53 = 1000.0 * (float(ev73[53000]["val_loss"]) - float(ev70[53000]["val_loss"]))
     gap60 = 1000.0 * (float(ev73[60000]["val_loss"]) - float(ev70[60000]["val_loss"]))
 
-    # Fit 183-pt Unified 3-scale L^p surface vs p=1 additive Chinchilla (circuit params N_circ: 30.41M, 84.93M, 201.33M)
+    # Fit 183-pt post-warmup (s >= 1500) Unified 3-scale L^p surface vs p=1 additive Chinchilla
     uni_runs = [
         ("llm_47m_unified_looped_relusq_carnot_6k", 30.41e6),
         ("llm_110m_d12_unified_looped_relusq_carnot_24k", 84.93e6),
@@ -485,7 +492,7 @@ def main() -> None:
     for rname, n_circ in uni_runs:
         _, evs = load_metrics(rname)
         for st, r in sorted(evs.items()):
-            if st >= 2000 and (n_circ, st) not in seen_scale_step:
+            if st >= 1500 and (n_circ, st) not in seen_scale_step:
                 seen_scale_step.add((n_circ, st))
                 pts_n.append(n_circ)
                 pts_d.append(st * 32768.0)

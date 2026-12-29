@@ -38,7 +38,7 @@ PLUS LAW 14e RECURSIVE PICARD ORTHOGONALITY TO 2D STABLE RANK (CONFRONTING XIAO 
   PR-65 (235M d16 K=2 @24k)         | 30L   | [0.93002, 0.95583]               | [0.86930, 1.00597]               | +0.13667
   PR-82 (235M d16 K=3 @24k)         | 44L   | [0.93289, 0.97580, 0.96929] (P2^)| [0.87203, 0.95196, 1.02334] (P3^)| +0.15131
 
-3. PR-69 FALSIFICATION AUDIT — INTERLEAVED ATTN-FFN LIE-TROTTER COUPLING INVARIANT
+3. PR-69 FALSIFICATION AUDIT — INTERLEAVED ATTN-FFN LIE-TROTTER COUPLING (CF. LU ET AL. 2019, arXiv:1906.02762)
 ------------------------------------------------------------------------------------------
   Hypothesis falsified in PR-69: Since `attn_by_pass` turns down on Pass 3 while `ffn_by_pass` rises,
   can Pass 3 omit `SelfAttention` (`n_loops=2, ffn_extra_loops=1`: Pass-3 `[FFN_1 -> ... -> FFN_6]`)?
@@ -60,7 +60,7 @@ PLUS LAW 14e RECURSIVE PICARD ORTHOGONALITY TO 2D STABLE RANK (CONFRONTING XIAO 
 
 4. LAW 14e — ORTHOGONALITY OF RECURSIVE PICARD DEPTH TO 2D STABLE RANK (1.966B TOKENS, 23.1:1 CHINCHILLA)
 ------------------------------------------------------------------------------------------
-  Confrontation with Xiao & Li (2026, arXiv:2603.23121, linear depth-rank tradeoff): under Polar-Express
+  Confrontation with Xiao & Li (2026, arXiv:2612.33405, linear depth-rank tradeoff): under Polar-Express
   NorMuon + Homeostatic Sphere-Cap + degree-2 ReLU^2, all 72 matrices of the 84,934,656-param d12 circuit
   saturate at the EXACT SAME 13.1% Stable Rank ceiling across K = 1, 2, 3 (and d16 across K = 2, 3),
   while validation NLL drops -58.3 mnats and DCLM CORE surges +35.1 points (+31.3%):

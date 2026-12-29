@@ -131,9 +131,9 @@ SELF-EXONERATION PARADOX, & EXACT 48-TOKEN POLAR-EXPRESS MUON COUNTERFACTUAL STA
 
   Statistical Power Disclosure for Reviewer:
   In `bucket_1A_joint_rejected` (n = 16), the mean counterfactual influence is significantly negative
-  (`mean = -0.13570`, 95% bootstrap CI `[-0.25198, -0.02273]`, `p_bs = 0.0165*`, exact Wilcoxon `p = 0.0507`),
+  (`mean = -0.13570`, 95% bootstrap CI `[-0.25193, -0.02646]`, `p_bs = 0.0145*`, exact Wilcoxon `p = 0.0507`),
   confirming that naively dropping all low-entropy high-surprise tokens discards valuable tail-calibration
   signal (`farmer's [ stall]`, `([Optional) Step 4`, `surface[ I]onian`). However, binary sign count alone
   (`11/16 = 68.8%`, exact two-sided binomial `p = 0.2101`) is underpowered at `n = 16`, and `Bucket 1C`
-  (`5/12 = 41.7%` helping, `mean = +0.02404`, `p_bs = 0.622`) exhibits high token-level variance — motivating
-  a larger `n >= 100` per-bucket GPU counterfactual sweep if §6.13.4 is elevated beyond Exploratory Tier-2.
+  (`5/12 = 41.7%` helping, `mean = +0.02404`, `p_bs = 0.4915`, exact Wilcoxon `p = 0.6221`) exhibits high token-level variance — motivating
+  a larger `n >= 100` per-bucket GPU counterfactual sweep if §6.13.4 is elevated beyond Exploratory.

@@ -65,10 +65,10 @@ Total elapsed: 112.43s
   Identically on d16, stepping from `K=2` (`30L_eff`, PR-65) to `K=3` (`44L_eff`, PR-82) inflates Post-Coda
   prompt-entity echo from `51.26% -> 68.93%` and drops `Yes/No` ratio from `0.87 -> 0.71`!
 
-3. LAW 16 — INNER-BLOCK OPERATOR-DIVERSITY HORIZON (L_inner >= 6) & ASPECT-RATIO SADDLE (PR-71/72 vs PR-66)
+3. LAW 16 (EXPLORATORY, WIDTH-CONFOUNDED) — INNER-BLOCK OPERATOR-DIVERSITY HORIZON (L_inner >= 6) & ASPECT-RATIO SADDLE (PR-71/72 vs PR-66)
 ------------------------------------------------------------------------------------------
   Run                          | Physical Topology      | L_inner | L_eff | #2D | SRank (% d)    | 6k val_bpb (val_nll) | ΔNLL vs PR-66 | CORE
-  PR-71 (Wide-Shallow 6Lx3)    | d=640, 6L, K=3, 52.3M  |    4    |  16L  |  36 | 91.86 (14.35%) |  1.0841 (3.5594)  |  +166.6 mnats | 0.0292
+  PR-71 (Wide-Shallow 6Lx3)    | d=640, 6L, K=3, 52.3M  |    4    |  14L  |  36 | 91.86 (14.35%) |  1.0841 (3.5594)  |  +166.6 mnats | 0.0292
   PR-57 (Balanced 8Lx2)        | d=512, 8L, K=2, 47.2M  |    6    |  14L  |  48 | 80.27 (15.68%) |  1.0367 (3.4038)  |   +11.2 mnats | 0.0546
   PR-72 (Deep-Narrow 12Lx2)    | d=448, 12L, K=2, 45.1M |   10    |  22L  |  72 | 73.20 (16.34%) |  1.0352 (3.3989)  |    +6.4 mnats | 0.0587
   PR-66 (Saddle Optimum 8Lx3)  | d=512, 8L, K=3, 47.2M  |    6    |  20L  |  48 | 78.16 (15.26%) |  1.0333 (3.3928)  |     0.0 mnats | 0.0551
