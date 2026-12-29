@@ -816,6 +816,8 @@ class LLMTrainer:
             ocfg.muon_ortho if ocfg.muon_backend == "custom" else "torch.optim.Muon",
             f"ns={ocfg.muon_ns_steps}",
         ]
+        if ocfg.muon_ortho == "polar_express" and getattr(ocfg, "muon_pe_l0", "1e-3") != "1e-3":
+            muon_tags.append(f"pe_l0={ocfg.muon_pe_l0}")
         if ocfg.muon_normuon:
             muon_tags.append(f"normuon(b2={ocfg.muon_beta2})")
         if ocfg.muon_cautious_wd:

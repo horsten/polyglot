@@ -713,3 +713,56 @@ def test_plaintext_controller_scalars_in_saved_checkpoints_llm_and_seq2seq(
     assert seq_m["homeo_muon_wd"] > 0.0
     assert seq_m["homeo_adamw_wd"] > 0.0
     assert seq_m["ema_beta_eff"] > 0.0
+
+
+def test_muon_pe_l0_rescues_deep_tail_and_promotes_on_resume() -> None:
+    """`muon_pe_l0='1e-6'` with `ns_steps=12` rescues `1e-5` singular modes and promotes cleanly via `load_state_dict`."""
+    cfg_old = OptimConfig(
+        muon_backend="custom",
+        muon_ortho="polar_express",
+        muon_ns_steps=8,
+        muon_pe_l0="1e-3",
+        muon_lr=0.01,
+    )
+    cfg_new = OptimConfig(
+        muon_backend="custom",
+        muon_ortho="polar_express",
+        muon_ns_steps=12,
+        muon_pe_l0=1e-6,  # type: ignore[arg-type]  # verify float->str normalization
+        muon_lr=0.01,
+    )
+    assert cfg_new.muon_pe_l0 == "1e-6"
+
+    with pytest.raises(ValueError, match="muon_pe_l0"):
+        OptimConfig(muon_pe_l0="1.5")
+
+    # Construct ill-conditioned 16x16 gradient with 1 dominant mode (1.0) and 15 deep-tail modes (2e-5)
+    g = torch.Generator().manual_seed(77)
+    u, _ = torch.linalg.qr(torch.randn(16, 16, generator=g, dtype=torch.float32))
+    v, _ = torch.linalg.qr(torch.randn(16, 16, generator=g, dtype=torch.float32))
+    s = torch.full((16,), 2e-5, dtype=torch.float32)
+    s[0] = 1.0
+    grad = (u * s.unsqueeze(0)) @ v.T
+
+    out_1e3 = _run_orthogonalizer(
+        grad, method="polar_express", steps=8, pe_l0="1e-3", dtype=torch.float32, use_compile=False
+    )
+    out_1e6 = _run_orthogonalizer(
+        grad, method="polar_express", steps=12, pe_l0="1e-6", dtype=torch.float32, use_compile=False
+    )
+    sat_1e3 = float(out_1e3.norm()) / 4.0
+    sat_1e6 = float(out_1e6.norm()) / 4.0
+    assert sat_1e3 < 0.45
+    assert sat_1e6 > 0.99
+
+    # Verify HybridMuonAdamW.load_state_dict promotes legacy pe_l0='1e-3', ns_steps=8 -> '1e-6', 12
+    m_old = nn.Sequential(nn.Linear(16, 16, bias=False))
+    m_new = nn.Sequential(nn.Linear(16, 16, bias=False))
+    opt_old = HybridMuonAdamW(m_old, cfg_old, compile_muon=False)
+    opt_new = HybridMuonAdamW(m_new, cfg_new, compile_muon=False)
+    sd_legacy = opt_old.state_dict()
+    sd_legacy["muon"]["param_groups"][0].pop("pe_l0", None)
+    opt_new.load_state_dict(sd_legacy)
+    assert opt_new.muon_opt is not None
+    assert opt_new.muon_opt.param_groups[0]["ns_steps"] == 12
+    assert opt_new.muon_opt.param_groups[0]["pe_l0"] == "1e-6"

@@ -476,6 +476,7 @@ def zeropower_via_polar_express(
     eps: float | None = None,
     safety_factor: float = 1.01,
     *,
+    l0: str = _PE_DEFAULT_L0,
     dtype: torch.dtype = torch.bfloat16,
     fp64_stages: int | None = None,
     fp64_square_only: bool = True,
@@ -497,7 +498,7 @@ def zeropower_via_polar_express(
     else:
         eff_eps = eps
 
-    schedule = get_polar_express_schedule(steps)
+    schedule = get_polar_express_schedule(steps, l0=l0)
     transposed = g.size(-2) > g.size(-1)
 
     if tikhonov_gate > 0.0:
@@ -579,7 +580,7 @@ def zeropower_via_polar_express(
 
 
 _COMPILED_ORTHO_CACHE: dict[
-    tuple[str, int, torch.dtype, int | None, float], Callable[[torch.Tensor], torch.Tensor]
+    tuple[str, int, torch.dtype, int | None, float, str], Callable[[torch.Tensor], torch.Tensor]
 ] = {}
 
 
@@ -588,6 +589,7 @@ def _run_orthogonalizer(
     *,
     method: MuonOrthoType = "newton_schulz",
     steps: int = 5,
+    pe_l0: str = _PE_DEFAULT_L0,
     eps: float = 1e-7,
     dtype: torch.dtype = torch.bfloat16,
     fp64_stages: int | None = None,
@@ -609,6 +611,7 @@ def _run_orthogonalizer(
             eff_fp64_stages = resolved
 
     gate_val = float(tikhonov_gate) if (method == "polar_express" and tikhonov_gate > 0.0) else 0.0
+    eff_pe_l0 = str(pe_l0) if method == "polar_express" else _PE_DEFAULT_L0
     uses_ieee_fp32 = (dtype == torch.float32) or (eff_fp64_stages is not None)
     matmul_ctx = _ieee_fp32_matmul_context() if uses_ieee_fp32 else nullcontext()
 
@@ -619,6 +622,7 @@ def _run_orthogonalizer(
                     g,
                     steps=steps,
                     eps=pe_eps,
+                    l0=eff_pe_l0,
                     dtype=dtype,
                     fp64_stages=eff_fp64_stages,
                     fp64_square_only=False,
@@ -633,7 +637,7 @@ def _run_orthogonalizer(
                 fp64_square_only=False,
             )
 
-        key = (method, steps, dtype, eff_fp64_stages, round(gate_val, 6))
+        key = (method, steps, dtype, eff_fp64_stages, round(gate_val, 6), eff_pe_l0)
         if key not in _COMPILED_ORTHO_CACHE:
             if method == "polar_express":
 
@@ -642,6 +646,7 @@ def _run_orthogonalizer(
                         x,
                         steps=steps,
                         eps=pe_eps,
+                        l0=eff_pe_l0,
                         dtype=dtype,
                         fp64_stages=eff_fp64_stages,
                         fp64_square_only=False,
@@ -690,6 +695,7 @@ class Muon(torch.optim.Optimizer):
         momentum: float = 0.95,
         nesterov: bool = True,
         ns_steps: int = 5,
+        pe_l0: str = _PE_DEFAULT_L0,
         eps: float = 1e-7,
         lr_scale: MuonLRScaleType = "spectral",
         ortho_method: MuonOrthoType = "newton_schulz",
@@ -717,6 +723,7 @@ class Muon(torch.optim.Optimizer):
             momentum=momentum,
             nesterov=nesterov,
             ns_steps=ns_steps,
+            pe_l0=pe_l0,
             eps=eps,
             lr_scale=lr_scale,
             ortho_method=ortho_method,
@@ -760,6 +767,7 @@ class Muon(torch.optim.Optimizer):
                 momentum: float = group["momentum"]
                 nesterov: bool = group["nesterov"]
                 ns_steps: int = group["ns_steps"]
+                pe_l0: str = str(group.get("pe_l0", _PE_DEFAULT_L0))
                 eps: float = group["eps"]
                 lr_scale_mode: MuonLRScaleType = group["lr_scale"]
                 ortho_method: MuonOrthoType = group.get("ortho_method", "newton_schulz")
@@ -895,6 +903,7 @@ class Muon(torch.optim.Optimizer):
                         stacked,
                         method=ortho_method,
                         steps=ns_steps,
+                        pe_l0=pe_l0,
                         eps=eff_eps,
                         dtype=ortho_dtype,
                         fp64_stages=fp64_stages,
@@ -1167,6 +1176,7 @@ class HybridMuonAdamW:
                     momentum=cfg.muon_momentum,
                     nesterov=cfg.muon_nesterov,
                     ns_steps=cfg.muon_ns_steps,
+                    pe_l0=cfg.muon_pe_l0,
                     lr_scale=cfg.muon_lr_scale,
                     ortho_method=cfg.muon_ortho,
                     normuon=cfg.muon_normuon,
@@ -1278,6 +1288,7 @@ class HybridMuonAdamW:
                 group["momentum"] = self.cfg.muon_momentum
                 group["nesterov"] = self.cfg.muon_nesterov
                 group["ns_steps"] = self.cfg.muon_ns_steps
+                group["pe_l0"] = self.cfg.muon_pe_l0
                 if "ortho_method" in group:
                     group["ortho_method"] = self.cfg.muon_ortho
                 if "normuon" in group:

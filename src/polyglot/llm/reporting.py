@@ -568,7 +568,9 @@ def _describe_llm_optimizer(cfg: PolyglotLLMConfig | None) -> str:
         return "unknown optimizer"
     o = cfg.optim
     t = cfg.training
-    ortho = f"{o.muon_ortho}({o.muon_ns_steps})" if o.muon_backend == "custom" else "torch.Muon"
+    pe_l0 = getattr(o, "muon_pe_l0", "1e-3")
+    pe_tag = f", l0={pe_l0}" if (o.muon_ortho == "polar_express" and pe_l0 != "1e-3") else ""
+    ortho = f"{o.muon_ortho}({o.muon_ns_steps}{pe_tag})" if o.muon_backend == "custom" else "torch.Muon"
     equi_tag = ", equipartition" if getattr(o, "muon_equipartition", False) else ""
     parts = [
         f"Muon lr={o.muon_lr:g} ({ortho}{', normuon' if o.muon_normuon else ''}{equi_tag})",
@@ -651,6 +653,12 @@ def extract_llm_feature_tags(
             "EquiMuon",
             "good",
             "Angular Equipartition Muon: scales per-matrix orthogonal updates by ||W_i||_F / ||W||_tot so angular velocity Δθ_i is equipartitioned while conserving total Euclidean step energy",
+        )
+    if o.muon_ortho == "polar_express" and getattr(o, "muon_pe_l0", "1e-3") != "1e-3":
+        _add(
+            f"PE-{o.muon_ns_steps} (l0={o.muon_pe_l0})",
+            "good",
+            f"Deep-tail Polar Express schedule ({o.muon_ns_steps} stages, lower spectral cutoff l0={o.muon_pe_l0}) rescuing ultra-ill-conditioned Layer-0 singular modes down to {o.muon_pe_l0}",
         )
     if t.carnot_control:
         ver = "v4.3" if t.carnot_monitor_sequences > 0 else "v4.2"

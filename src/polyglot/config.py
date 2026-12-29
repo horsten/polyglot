@@ -154,6 +154,7 @@ class OptimConfig:
     muon_momentum: float = 0.95
     muon_nesterov: bool = True
     muon_ns_steps: int = 5
+    muon_pe_l0: str = "1e-3"
     muon_weight_decay: float = 0.01
     muon_wd_schedule: MuonWDScheduleType = "constant"
     muon_wd_min_ratio: float = 0.0  # Floor ratio in [0, 1] when muon_wd_schedule == 'coupled_lr'
@@ -237,6 +238,24 @@ class OptimConfig:
             raise ValueError(f"Unsupported muon_backend: {self.muon_backend!r}")
         if self.muon_ortho not in ("newton_schulz", "polar_express"):
             raise ValueError(f"Unsupported muon_ortho: {self.muon_ortho!r}")
+        if isinstance(self.muon_pe_l0, (int, float)) and not isinstance(self.muon_pe_l0, bool):
+            raw_s = f"{self.muon_pe_l0:.6e}" if self.muon_pe_l0 < 1e-2 else f"{self.muon_pe_l0:g}"
+            mant, _, exp = raw_s.partition("e")
+            if exp:
+                mant = mant.rstrip("0").rstrip(".")
+                sign = "-" if exp.startswith("-") else ""
+                digits = exp.lstrip("+-").lstrip("0") or "0"
+                self.muon_pe_l0 = f"{mant}e{sign}{digits}"
+            else:
+                self.muon_pe_l0 = raw_s
+        if not isinstance(self.muon_pe_l0, str) or not self.muon_pe_l0.strip():
+            raise ValueError(f"muon_pe_l0 must be a non-empty numeric string, got {self.muon_pe_l0!r}")
+        try:
+            pe_l0_val = float(self.muon_pe_l0)
+        except ValueError as exc:
+            raise ValueError(f"muon_pe_l0 must parse as a positive float in (0, 1), got {self.muon_pe_l0!r}") from exc
+        if not (0.0 < pe_l0_val < 1.0):
+            raise ValueError(f"muon_pe_l0 must lie strictly in (0, 1), got {self.muon_pe_l0!r}")
         if not isinstance(self.muon_equipartition, bool):
             raise ValueError(
                 f"muon_equipartition must be a bool, got {self.muon_equipartition!r}"
