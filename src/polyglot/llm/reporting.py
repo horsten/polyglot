@@ -577,12 +577,6 @@ def _describe_llm_optimizer(cfg: PolyglotLLMConfig | None) -> str:
         f"AdamW lr={o.adamw_lr:g}",
         f"sched={o.scheduler}",
     ]
-    if getattr(t, "homeostatic_per_matrix", False):
-        _add(
-            "Per-Matrix Cap",
-            "info",
-            "Per-matrix Law-12 dead-zone sphere caps R_{i,cap} = R_global * (u_{0,i} / U_0) conserving total squared cap sum_i R_{i,cap}^2 == R_global^2",
-        )
     if t.carnot_control:
         parts.append(f"Carnot[{t.carnot_gap_min:g}..{t.carnot_gap_max:g}]")
     if t.ema_shadow_decay > 0:

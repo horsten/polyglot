@@ -893,7 +893,7 @@ class LLMTrainer:
 
         homeo_parts = []
         if self.homeo_muon_cap > 0.0:
-            pm_tag = " [per-matrix]" if tcfg.homeostatic_per_matrix else ""
+            pm_tag = r" \[per-matrix]" if tcfg.homeostatic_per_matrix else ""
             homeo_parts.append(
                 f"W <= {self.homeo_muon_cap:.3f}{pm_tag} (||W_0||_F={self.init_muon_frob:.3f})"
             )
