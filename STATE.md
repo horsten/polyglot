@@ -19,4 +19,8 @@
 3. **`PR-98` (`234.94M d16 K*=2`) `478x` Causal `Layer-0` `<|bos|>` Sink Proof & Same-GPU Paired `CORE`**: Projecting `<|bos|>` out of `L0.k_proj` explodes `StdMuon` `PR-65 @ 24k` NLL `+10.679` nats (`2.886 -> 13.565`) vs. `+0.022` nats (`478x` immunity) on `EquiMuon` `PR-98 @ 24k`; `12k` same-GPU paired `CORE` `+0.0198 ± 0.0089` ($p = 0.0282^*$).
 
 ## Queued Next
-- **`PR-100a` (`seed = 43`, `~19:55 +0100`) & `PR-100b` (`seed = 44`, `~22:10 +0100`) Readouts on RTX 4090** + **`PR-98` `s = 60,000` Completion on RTX 5090 (`~23:15 +0100`)**, followed by `Law 12k` solidification/condensation off `PR-98 @ 60k` and packaging `reviews/07_EquiMuon_Bilinear_Gauge_and_Implicit_Tikhonov/`.
+- **`PR-100a` (`seed = 43`, `~20:05 +0100`), `PR-100b` (`seed = 44`, `~22:20 +0100`), & `PR-100c` (`seed = 42`) Readouts on RTX 4090** + **`PR-98` `s = 60,000` Completion on RTX 5090 (`~23:15 +0100`)**.
+- **Next RTX 4090 Pre-Registered Probes (Being Prepared & Unit-Tested on CPU in Isolated `branch` Workspace Per `AGENTS.md` §1)**:
+  1. **`Probe A` (`PR-101` — `IDEAS_BACKLOG.md` §6)**: Decoupled `"Muon-Focus / AdamW-Calibrate"` Knife-Edge Token Sampling (`1`-flag diff vs. `PR-100a` on `60.31M` Unified + `EquiMuon`, zero-$T^*$-drift split-readout backward hook).
+  2. **`Probe B` (`PR-102` — `IDEAS_BACKLOG.md` §3)**: Iso-Parameter `60.31M` Asymmetric `SwiGLU-Encoder (1792) + Wide ReLU²-Decoder (2688)` + From-Scratch `EquiMuon`.
+  3. **`reviews/07_EquiMuon_Bilinear_Gauge_and_Implicit_Tikhonov/`** packaging + `Law 12k` solidification/condensation off `PR-98 @ 60k`.

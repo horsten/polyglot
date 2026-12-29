@@ -57,10 +57,11 @@ Living scratchpad of exploratory architectural, optimizer, and mechanistic ideas
   3. **Inference Bandwidth Win-Win**:
      - During Beam-4 translation, the **Encoder executes only once (`1×` parallel prefill)**, whereas the **Looped Decoder (`K* = 2 → 10L_eff`) executes sequentially at every Beam-4 step (`4 × L_tgt` autoregressive steps, `>85%` of total decode wall-time)**.
      - Keeping `SwiGLU` in the Encoder + `ReLU²` in the Decoder preserves nearly **`100%` of `ReLU²`'s Beam-4 autoregressive decoding speedup** while retaining full bilinear gating on source conditioning!
-- **Minimal Clean Implementation & Two Controlled `60k` Ablations (For Next Translator Slot)**:
-  - Add optional `encoder_ffn_type: FFNType | None = None` / `decoder_ffn_type: FFNType | None = None` (plus optional `decoder_d_ff: int | None = None`) overrides to `ModelConfig` (`src/polyglot/config.py`, defaulting to `ffn_type` / `d_ff` for 100% backward compatibility).
-  - **Arm 3A (Iso-Parameter `60.31M` Hybrid)**: `Encoder = SwiGLU (d_ff = 1792)` + `Decoder = ReLU² (d_ff = 2688)`, `K_enc = 1, K_dec = 2` (`10E/2D` or `6E/6D×2`) vs. symmetric `SwiGLU` (`PR-33`) and symmetric `ReLU²` (`PR-43`) at `60,000` steps (`TEST` NLL + Beam-4 BLEU + 56-probe Tiebreaker).
-  - **Arm 3B (Compact Fast-Decode `~54.8M` Hybrid)**: `Encoder = SwiGLU (d_ff = 1792)` + `Decoder = Direct-Collapse ReLU² (d_ff = 1792)` — cutting `-33%` of autoregressive decoder FFN memory bandwidth while keeping full `SwiGLU` source encoding.
+  - **Minimal Clean Implementation & Two Controlled `60k` Ablations (Probe B — Paired With From-Scratch `EquiMuon`!)**:
+    - Add optional `encoder_ffn_type: FFNType | None = None`, `decoder_ffn_type: FFNType | None = None`, `encoder_d_ff: int | None = None`, and `decoder_d_ff: int | None = None` overrides to `ModelConfig` (`src/polyglot/config.py`, defaulting to `ffn_type` / `d_ff` for 100% backward compatibility).
+    - **Synergy With `EquiMuon` (`PR-99g` + `PR-100a` Discovery)**: Under From-Scratch `EquiMuon`, `3-Matrix SwiGLU` concentrates `73%–75%` of squared Frobenius capacity into trilinear `w_gate + w_up` while `2-Matrix ReLU²` concentrates `~65%–67%` (`≈ 2/3` bilinear optimum) into `+50%`-wider `w_in` (`2,688` neurons) at `+14%` faster Beam-4 decoding. Pairing `SwiGLU-Encoder (d_ff = 1792, K_enc = 2)` + `ReLU²-Decoder (d_ff = 2688, K_dec = 1)` + `EquiMuon` puts soft multiplicative gating in `1×` parallel source disambiguation and wide sparse associative slots in sequential autoregressive generation at exact `60.31M` iso-parameters!
+    - **Arm 3A / Probe B (Iso-Parameter `60.31M` Hybrid + `EquiMuon`)**: `Encoder = SwiGLU (d_ff = 1792)` + `Decoder = ReLU² (d_ff = 2688)` + `optim.muon_equipartition: true` vs. symmetric `SwiGLU + EquiMuon` (`PR-100a..c`) and symmetric `ReLU²` (`PR-43`) at `60,000` steps (`TEST` NLL + Beam-4 BLEU + 56-probe Tiebreaker).
+    - **Arm 3B (Compact Fast-Decode `~54.8M` Hybrid + `EquiMuon`)**: `Encoder = SwiGLU (d_ff = 1792)` + `Decoder = Direct-Collapse ReLU² (d_ff = 1792)` — cutting `-33%` of autoregressive decoder FFN memory bandwidth while keeping full `SwiGLU` source encoding.
 
 
 ---
@@ -139,3 +140,42 @@ Living scratchpad of exploratory architectural, optimizer, and mechanistic ideas
        - **`PR-96b` (`Global Cap + EquiMuon` From Scratch)**: **`1.03028 bpb` (`-9.98` mnats ahead of `PR-66` on `1.05M`, `-9.92` mnats on `2.10M` at `T*_val = 0.9933`, `48`-mat `SRank: 78.16 → 81.68`, `L0_o SRank: 18.20 → 51.75`, `Pass3 - Pass1: +0.0532 → +0.1195`)**! By rotating compact `1/\sqrt{2L}`-initialized `W_O` and `W_out` (`mean_o = 5.58`) at full angular velocity without wasting Frobenius norm inflating them to `42`, `EquiMuon` + Global Sphere Cap automatically reallocates squared radius into `ReLU²` `FFN_in` (`64.76%` $\approx 2/3$ Lagrange optimum) and `W_V` (`L7_v = 122.42`)!
        - `PR-96c` (`Per-Matrix Caps + EquiMuon`): `1.03413 bpb` (`-3.57` mnat ahead of `PR-96a`, `+12.64` mnat behind `PR-96b`), confirming the `-6.41`-mnat synergistic `Global Cap × EquiMuon` interaction.
        - **3-Scale & Multi-Seed Graduation (`PR-97` COMPLETED `2026-12-29` [`7 / 8 CONFIRMED`: `110.15M d12 K = 3` `24k = 0.90293` vs. `0.90471 bpb`, `-5.82` mnat `1.05M` / `-5.67` mnat `2.10M`, `o_proj + w_out` sq share `22.02% → 0.63%`, `w_in SRank +21.7%`, `SRank: 103.04 → 106.87`, `prior62-cal BoolQ +6.32 pp`]; `PR-98` `234.94M d16 K* = 2` live on RTX 5090 [`-10.97` mnat @ `6k`, `-8.99` mnat @ `12k`, `12k CORE = 0.1252 > GPT-2 124M`]; `PR-99a..g` `n = 3` seeds + `SwiGLU` vs. `ReLU²` gauge suite launching on RTX 4090)**.
+
+
+---
+
+## Out-of-the-Box Live-Feedback & Untraditional Sampling Queue (`2026-12-29` Synthesis — Queued After `PR-100a..c`)
+
+### 6. Probe A — Decoupled `"Muon-Focus / AdamW-Calibrate"` Knife-Edge & Picard-Learnability Token Sampling (Zero-$T^*$-Drift Split-Objective Backward Hook)
+- **Origin**: Joint synthesis (`2026-12-29`) from the `PR-100a` / `PR-98` NLL-vs-Reasoning decoupling: `~75%–80%` of uniform `1/N` cross-entropy gradient traffic comes from already-mastered local boilerplate (`m_t = z_{y_t} - \max_{v \neq y_t} z_v \gg +2.5`) or irreducible synonym coin-flips, monopolizing the top singular directions of `0`-homogeneous `PolarExpress(B_t)` and crowding multi-hop reasoning / disambiguation branch points into noisy tail modes (`k = 257..480`).
+- **Why Naive Token Reweighting Distorted Calibration in `R3` (`Law 9`) — And How Split-Readout Differentiation Solves It Exact-Algebraically in `1` Forward + `1` Backward Pass (`0` Extra GEMMs!)**:
+  - In `R3`, applying `zpd_surprise_curriculum` to the entire network hit `41.96` BLEU and `87.41%` Mastery, *but* shifted optimal temperature to $T^* = 1.028$ (`+16`-mnat proper-scoring penalty) because `decoder_norm` and `lm_head` adapted to the distorted token weights.
+  - **Exact Split-Readout DAG (`0.00%` Extra Matmul FLOPs, `0` Graph Breaks in Compiled Trunk)**:
+    $$\text{compiled\_trunk} \;\longrightarrow\; x_{\text{trunk}} \;\xrightarrow{\;\text{eager hook }\times w_t\;}\; x_{\text{gate}} \;\longrightarrow\; \operatorname{norm}_{\gamma_{\text{out}}}(x_{\text{gate}}) \;\longrightarrow\; \operatorname{lm\_head}_E(h) \;\longrightarrow\; z \;\longrightarrow\; \mathcal{L}_{\text{unif}}(z, y)$$
+    1. Run `1` forward pass to obtain unweighted proper-scoring loss $\mathcal{L}_{\text{unif}} = \frac{1}{N}\sum_{t=1}^N \ell_t(z_t)$.
+    2. In `torch.no_grad()`, compute the **signed true-vs-rival decision margin** $m_t = z_{t, y_t} - \max_{v \neq y_t} z_{t, v}$ (`1` vectorized `max`, `< 0.2 ms`) and predictive entropy $H_t$, defining smooth knife-edge focus weights normalized to $\frac{1}{N}\sum_t w_t \equiv 1.000$:
+       - Mastered boilerplate ($m_t \gg +2.5$): attenuate toward `muon_focus_easy_floor` ($\approx 0.30$) so boilerplate stops dominating `PolarExpress` top singular vectors.
+       - Bistable decision-boundary / knife-edge tokens ($m_t \in [-2.0, +2.0]$, where `argmax` flips decide `sin/hans`, `saw/then`, `Saturday/Sunday`, and Beam-4 BLEU!): boost smoothly up to `muon_focus_boost` ($\approx 2.20$) via $\exp(-(m_t - m_0)^2 / (2\sigma_m^2))$.
+       - Extreme low-entropy outliers ($m_t \ll -5.5, H_t < 0.40$): damp gently toward `muon_focus_outlier_floor` ($\approx 0.50$) to block corrupted web-scrape hijacking.
+    3. Register `x_gate.register_hook(lambda g: g * w_scale)` right before `L_unif.backward()`.
+    4. **Result**: **`decoder_norm` / `final_norm` ($\gamma_{\text{out}}$) and readout `lm_head` ($E$) receive the `100%` unweighted proper-scoring MLE gradient $\nabla_{\gamma, E}\mathcal{L}_{\text{unif}}$** (preserving Law 8 stationarity $\partial\mathcal{L}_{\text{unif}}/\partial\bar{\gamma}_{\text{out}} = 0 \implies T^*_{\text{train}} \equiv 1.000$ to machine precision!), while **all `108` (`Seq2Seq`) / `96` (`CausalLLM`) 2D `EquiMuon` trunk matrices receive the exact knife-edge-focused gradient $\nabla_{W_{\text{trunk}}}\mathcal{L}_{\text{focus}}$**!
+- **Queued Single-Variable RTX 4090 Test (`PR-101`, Post-`PR-100a..c`)**: `60.31M` Unified `Looped 10E_eff - 6D` + `EquiMuon` + `muon_focus_sampling: true` (`0 → 60,000` steps, `seed = 43` `1`-flag diff vs. `PR-100a`), predicting preserved unit calibration ($T^*_{\text{TEST}} \in [1.000, 1.025]$), expanded deep-tail `SRank`, and superior Held-Out `TEST` Beam-4 BLEU + 56-Probe Compositional Tiebreaker at matched or better proper-scoring `TEST` NLL!
+
+---
+
+### 7. Probe C — Per-Matrix Trajectory-Chord Anti-Persistence ($c_{1,i}$) Servo & Dual-Observable `"Margin Carnot"` Live Feedback
+- **Per-Matrix Canyon-Wall Bounce Feedback (Zero Forward Passes, Solving Theorem 11a on Multi-Hundred-Step Chords)**:
+  - Track `1` lightweight `500–1,000`-step CPU weight snapshot to measure non-overlapping per-matrix live chord cosine $c_{1,i} = \cos(\Delta_{1,i}, \Delta_{2,i})$ (`zero-drift null = 0`).
+  - Matrices rattling across stiff canyon walls ($c_{1,i} \ll -0.08$, e.g. crystallized `Layer 0` or `Q/K`) automatically damp their per-matrix `EquiMuon` temperature and receive stronger fractional Wake-Consolidate snaps $\alpha_{\text{snap}, i}$, while actively drifting associative `FFN` matrices ($c_{1,i} \gtrsim -0.02$) remain hot and plastic.
+- **Dual-Observable `"Margin Carnot"`**:
+  - Augment `carnot_monitor` (using the *already-computed* `W_live` and `W_EMA` monitor logits, `0` extra forward passes) with **knife-edge top-2 margin velocity** $\Delta\mathcal{M}_{\text{knife}}$ (`|margin| < 1.0` nat) alongside scalar bulk NLL gap $\Delta\mathcal{L}_{\text{bulk}}$, keeping angular exploration open while `W_EMA` decision margins are actively sharpening and triggering condensation pulses once knife-edge flips become symmetric noise.
+
+---
+
+### 8. Live Self-Triggering Picard Depth Unrolling (`K = 1 -> 2 -> 3`), Token-Wise Sparse Recurrence, & Carnot-Gated Parallel Rival-Prefix Sampling
+1. **Live Picard Readiness Unrolling (`-30%` Early Compute Tax + Test-Time Compute Scaling)**:
+   - Start Gaussian breakout at `K = 1` (`+40%` higher `tok/s` while `Layer 0` and `Pass 1` form), automatically trigger `K = 1 -> 2` (and `2 -> 3`) online via `E0/L0 SRank` & `carnot_state_c` thresholds using zero-shock identity-ramped `loop_norms`, and sample $K_t \sim \{2, 3, 4\}$ late in training so a single checkpoint supports adaptive test-time depth.
+2. **Token-Wise Sparse `Pass 3+` Routing**:
+   - Execute `Pass 3` `FFN`/`Attn-Q,O` exclusively on the `~25%` unresolved high-entropy / knife-edge tokens ($H(p^{(2)}) > \tau$, reading cached `Pass 2` `K, V` on settled tokens), cutting `Pass 3` FLOPs `~3.5×`.
+3. **Carnot-Gated Parallel Rival-Prefix Sampling (Exposure-Bias Closure Without Autoregressive Rollouts)**:
+   - Once `carnot_state_c < 1.0`, on `5%–10%` of live knife-edge positions (`|margin| < 0.8` nat), substitute the model's detached `no_grad` runner-up token into the parallel causal input prefix (`100%` FlashAttention speed preserved) so the decoder learns mid-sentence trajectory recovery from its own top beam-search traps.
