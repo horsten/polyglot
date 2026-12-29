@@ -2288,3 +2288,40 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
      - **`s = 12,000`**: `val_loss ≤ 3.09986` nats (`val_bpb ≤ 0.94414`, **`≥ -4.0` mnats** ahead of `PR-78` `3.10386` / `0.94536`);
      - **`s = 24,000`**: `val_loss ≤ 2.96688` nats (`val_bpb ≤ 0.90364`, **`≥ -3.5` mnats** ahead of `PR-78` `2.97038` / `0.90471`), with `T*_val ∈ [0.97, 1.02]` and `24k` `5,500`-item **`CORE ≥ 0.1280`**.
 - **Explicit Falsification Criterion (`H_Bilinear_CompactInjector_ScaleLaw` vs. `H_EarlyHorizon_Transient`)**: *`H_Bilinear_CompactInjector_ScaleLaw` is falsified in favor of `H_EarlyHorizon_Transient` if `PR-97(24k)` fails to beat `PR-78(24k)` by at least `-2.0` millinats on `1.05M` `val_loss` (`> 2.96838` nats / `> 0.90410 bpb`) OR if `mean(||o_proj||_F) > 25.0`.*
+
+### `PR-86` — **`[OUTCOME]`** (`2026-12-29`, Pre-Reg Commit `80df5a2` — **`9 / 11 CONFIRMED, 2 / 11 FALSIFIED`**; **Both Explicit Falsification Gates `(a)` & `(b)` PASSED**, Setting All-Time `polyglot-llm` Perplexity Records **`1.05M val_bpb = 0.81296` (`ppl = 14.428`) & `2.10M val_bpb = 0.82075`** Across `11.796B` Unique Tokens!)
+- **Summary Verdict**: **`9 / 11` numeric predictions `CONFIRMED`, `2 / 11` `FALSIFIED` (`0 / 2` explicit falsification gates triggered)**. Across `164` consecutive `Law 12k` cycles (`196,000 → 360,000` steps = `6.423B → 11.796B` unique `ClimbMix-400B` tokens = `58.6:1` tok/circuit-param on RTX 5090), `PR-86` (`234.94M d16 K* = 2`, `carnot_gap_min = 0.0050` + `1k` `M=0.50, E=0.50, N=0.00`) descended smoothly without saturation to **`1.05M val_bpb = 0.81296`** (`val_loss = 2.66914`, `ppl = 14.428`) and **`2.10M val_bpb = 0.82075`** (`2.69286` nats, `ppl = 14.77`, `T*_val = 0.9780`), with zero spectral collapse (`SRank = 126.20 / 1024`), reaching peak **`CORE = 0.19210` at `s = 330,000`** (`≥ 0.1915` falsification floor, `< 0.1940` target) and `240k..360k` `25`-eval mean **`CORE = 0.18700`** (`+0.0021` above OpenAI `GPT-2 Medium 355M`'s `0.1849` in `-33.8%` fewer parameters, missing `0.1875` by `-0.0005` = `0.15 SE`).
+- **Strict Binary Item-by-Item Scoring**:
+  1. `s = 197,000` `val_bpb ≤ 0.8208` (`0` restart spike): Observed **`0.82047 ≤ 0.8208`** — **`CONFIRMED`**.
+  2. `lr_muon ∈ [8.5e-5, 2.2e-4]` across `196k..360k`: Observed **`[8.968e-5, 1.652e-4] ⊂ [8.5e-5, 2.2e-4]`** — **`CONFIRMED`**.
+  3. `96`-matrix `SRank ∈ [124.0, 130.5]` at `360k`: Observed **`126.20 ∈ [124.0, 130.5]`** — **`CONFIRMED`**.
+  4. `s = 240,000` (`7.86B` tok) `val_bpb ∈ [0.8115, 0.8180]`: Observed **`0.81702 ∈ [0.8115, 0.8180]`** — **`CONFIRMED`**.
+  5. `s = 300,000` (`9.83B` tok, iso-`GPT-2`) `val_bpb ∈ [0.8065, 0.8150]`: Observed **`0.81474 ∈ [0.8065, 0.8150]`** — **`CONFIRMED`**.
+  6. `s = 360,000` (`11.80B` tok) `1.05M` `val_bpb ∈ [0.8025, 0.8130]` (`ppl ∈ [13.95, 14.45]`): Observed **`val_bpb = 0.81296 ∈ [0.8025, 0.8130]`** (`val_loss = 2.66914`, **`ppl = 14.428 ∈ [13.95, 14.45]`**) — **`CONFIRMED`**.
+  7. `s = 360,000` `2.10M`-tok `val_bpb ≤ 0.8210`: Observed **`0.82075 ≤ 0.8210`** (`2.69286` nats) — **`CONFIRMED`**.
+  8. `s = 360,000` `T*_val ∈ [0.97, 1.02]`: Observed **`0.9780 ∈ [0.97, 1.02]`** (`gamma_final = 3.4565`, `cal_gain_bpb = 0.00043`) — **`CONFIRMED`**.
+  9. `s = 360,000` `Pass2 - Pass1 ≥ +0.085`: Observed **`+0.09710 ≥ +0.085`** (`[0.88934, 0.98644]`) — **`CONFIRMED`**.
+  10. `240k..360k` `25`-eval mean `5,500`-item `CORE ≥ 0.1875`: Observed **`0.18700 < 0.1875`** (`300k..355k` 12-eval mean `= 0.18873`; terminal `360k CORE = 0.18380`) — **`FALSIFIED`**.
+  11. `200k..360k` peak `5,500`-item `CORE ≥ 0.1940`: Observed **`0.19210 < 0.1940`** at `s = 330,000` (cleared explicit falsification bar `≥ 0.1915`) — **`FALSIFIED`**.
+
+---
+
+### `PR-97` — **`[INTERIM MILESTONE 6k & 12k]`** (`2026-12-29`, Pre-Reg Commit `bece972` — **`2 / 2` Early/Midpoint Milestones `CONFIRMED` by `> 2.3×`!**)
+- **`s = 6,000`** (`val_loss ≤ 3.30453` / `val_bpb ≤ 1.00644`): Observed **`val_loss = 3.29500` / `val_bpb = 1.00355`** (**`-13.53` millinats** ahead of Control `PR-78` `3.30853` / `1.00766`, `CORE = 0.08670` vs. `0.07789`) — **`CONFIRMED`**.
+- **`s = 12,000`** (`val_loss ≤ 3.09986` / `val_bpb ≤ 0.94414`): Observed **`val_loss = 3.09460` / `val_bpb = 0.94253`** (**`-9.26` millinats** ahead of Control `PR-78` `3.10386` / `0.94536`, `CORE = 0.10840` vs. `0.10029`) — **`CONFIRMED`** *(continuing to `s = 24,000` on RTX 4090)*.
+
+---
+
+### `PR-98` — 3rd-Scale (`234.94M d16 K* = 2`, `201.33M` 2D Circuit = `6.62×` `47M` Circuit) & `1.966B`-Token Verification of From-Scratch `EquiMuon` + Global Sphere Cap (`optim.muon_equipartition: true`) vs. On-5090 Control `PR-65 → PR-70` (`0 → 60,000` Steps on RTX 5090) — **`[PRE-REG]`**
+- **Motivation & Zero-Confound 3-Scale Ladder (`AGENTS.md` §6.2.4)**: Following `-9.98` mnats on `47.21M d8 K = 3` (`PR-96b`) and `-13.53` / `-9.26` mnats at `6k` / `12k` on `110.15M d12 K = 3` (`PR-97`), **`PR-98`** (`configs/llm_235m_d16_k2_equimuon_carnot_60k.yaml`, `--device 5090`, `bsz = 8 × accum = 4`, `seed = 42`) tests the **Bilinear Compact-Injector Gauge Law** at **`234.94M d16 K* = 2` (`16L × 2 → 30L_eff`)** across `0 → 60,000` steps (`1.966B` tokens), changing ONLY **`optim.muon_equipartition: false → true`** (plus `core_max_per_task = 250`) relative to on-5090 Control **`PR-65 → PR-70`** (`6k`: `0.98632 bpb` / `3.23841`; `12k`: `0.92302 bpb` / `3.03051`; `24k`: `0.87807 bpb` / `2.88290`, BOS-fixed `CORE = 0.1410`; `60k`: **`0.84800 bpb` / `2.78414` nats**, `2.10M = 0.8556`, BOS-fixed `CORE = 0.1631`, `SRank ≈ 130.6`, `FFN_in_sq ≈ 51.0%`, `mean_o ≈ 54.0`).
+- **Quantitative Predictions (`s = 6,000`, `12,000`, `24,000`, & `60,000`)**:
+  1. **Bilinear Compact-Injector Gauge Geometry at `60,000` Steps**:
+     - `mean(||layers.{0..15}.self_attn.o_proj.weight||_F) ≤ 22.0` (vs. `~54.0` in Standard Muon `d16`);
+     - `FFN_in` squared Frobenius share **`≥ 57.5%`** (vs. `51.0%` in Standard Muon `d16`);
+     - `96`-matrix mean Stable Rank **`SRank ≥ 131.5`**.
+  2. **Multi-Horizon Perplexity & `CORE` Dominance Over `PR-65 → PR-70`**:
+     - **`s = 6,000`**: `val_loss ≤ 3.23341` nats (`val_bpb ≤ 0.98480`, **`≥ -5.0` mnats** ahead of `PR-65` `3.23841`);
+     - **`s = 12,000`**: `val_loss ≤ 3.02551` nats (`val_bpb ≤ 0.92150`, **`≥ -5.0` mnats** ahead of `PR-65` `3.03051`);
+     - **`s = 24,000`**: `val_loss ≤ 2.87940` nats (`val_bpb ≤ 0.87700`, **`≥ -3.5` mnats** ahead of `PR-65` `2.88290`), with `5,500`-item **`CORE ≥ 0.1410`**;
+     - **`s = 60,000`**: `val_loss ≤ 2.78164` nats (`val_bpb ≤ 0.84724`, **`≥ -2.5` mnats** ahead of `PR-70` `2.78414`, and `2.10M` **`val_bpb ≤ 0.8549`** vs. `0.8556`), with `T*_val ∈ [0.97, 1.02]` and `5,500`-item **`CORE ≥ 0.1600`**.
+- **Explicit Falsification Criterion**: *3-Scale (`47M → 110M → 235M`) & $K^* = 2$ Invariance of the Bilinear Compact-Injector Gauge Law is falsified if `PR-98(60k)` fails to beat `PR-70(60k)` by at least `-1.5` millinats on `1.05M` `val_loss` (`> 2.78264` nats / `> 0.84754 bpb`) OR fails to beat `PR-65(24k)` by at least `-2.0` millinats at `s = 24,000` (`> 2.88090` nats / `> 0.87746 bpb`).*
