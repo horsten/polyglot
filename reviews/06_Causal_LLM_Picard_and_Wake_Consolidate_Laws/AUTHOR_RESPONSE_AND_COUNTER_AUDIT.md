@@ -69,3 +69,22 @@ Immediately upon `PR-93` completing step `196,000` on RTX 4090 (`PCI_BUS_ID=1`):
 1. **`P1` (`~3 min`)**: Instantaneous `2.10M`-token snap loss geometry $\Delta\mathcal{L}(S)$ across $S \in \{\emptyset, M, E, N, \text{final\_norm}, \text{loop\_norms}, M+E, M+E+N\}$ on `anchor_235m_d16_gold_184k_fullstate.pt` and `PR-84a @ 190k` (decides static cross-Hessian $\delta_M^\top H_{ME}\delta_E$ vs. dynamical trajectory coupling, and measures exact `final_norm` snap cost vs. `~0.3 mnat` analytical estimate).
 2. **`P3` (`~3 min`)**: Per-matrix Frobenius-norm-matched isotropic Gaussian random perturbation null $\delta_{\text{rand}}$ on the `65,536`-token `Pass 1 → Pass 2` `ReLU²` X-Ray.
 3. **`P2` (`~12 min`)**: Same-GPU (`RTX 4090`) per-item `CORE` evaluation with paired item-level bootstrap / McNemar CIs and contextual-calibrated `BoolQ` across `PR-85b / PR-91 / PR-92 / PR-93 @ 196k` and `PR-88a / PR-88b / PR-89 @ 72k`.
+
+
+---
+
+## 5. Completed Post-Review RTX 4090 Verification Results (`P1, P3, P2` in `outputs/08_post_review_p1_p2_p3_4090.txt`)
+
+All three GPU verification suites executed cleanly on RTX 4090 (`1,851.8s` wall-clock), resolving the remaining open empirical questions in `REVIEW_NOTES.md` §6:
+
+1. **`P1` — `Law 12m` Is `100%` Dynamical Trajectory Coupling (`I_inst ≈ 0`), and `final_norm` vs. `inner_loop_norms` Opposite-Signed Snap Effect Is Verified**:
+   - **Static Cross-Hessian Null**: On `2.10M` validation tokens, instantaneous `0.5` snaps yield `I_inst(M, E) = dL(M+E) - dL(M) - dL(E) = -0.034` mnat at `184k` (`-11.255 - [-7.997 - 3.223]`) and **`+0.087` mnat at `190k`** (`-10.950 - [-7.808 - 3.229]`). Thus $\delta_M^\top H_{ME} \delta_E \approx 0$ statically: `Law 12m`'s `-0.760`-mnat multi-step interaction (`184k → 190k`) arises entirely from **dynamical trajectory coherence** across subsequent gradient steps when `(W_trunk, E)` are co-condensed in a common coordinate frame.
+   - **Opposite-Signed Sub-Norm Anatomy Verified**: Snapping **`final_norm.weight` (`α = 1.0`) alone** degrades NLL by **`+0.179` mnat (`184k`) / `+0.176` mnat (`190k`)** (and `+0.148 / +0.129` mnat at `W_EMA`, lowering $T^*: 0.9806 \to 0.9788$), whereas snapping **`inner_loop_norms` (`α = 1.0`) alone** **improves** NLL by **`-0.070` mnat (`184k`) / `-0.078` mnat (`190k`)**—confirming `final_norm`'s radial Law-8 servo role vs. `inner_loop_norms`' mean-reverting oscillation!
+
+2. **`P3` — Matched-Frobenius-Norm Random Perturbation Null (`65,536` Tokens)**:
+   - Three independent seeds of per-matrix Frobenius-norm-matched isotropic Gaussian noise also concentrate top-1 flips onto knife-edge tokens (`8.60%–9.17%` vs. `0.00%` on confident tokens; Pass-2 gate flips `0.56%–0.59%` vs. `0.70%`), confirming the reviewer's point that raw flip-rate ratios reflect generic threshold geometry.
+   - However, matched-norm random perturbations **degrade** knife-edge NLL by **`+1.65` mnats mean** (`+1.15, +2.66, +1.13` mnat; `+1.25` mnat all-token mean), whereas true `0.5` condensation **improves** knife-edge NLL by **`-13.67` mnats (`3.70×` larger gain than `-3.70` mnats on confident tokens; `-11.25` mnats overall)**—isolating directional high-curvature NLL sharpening as the genuine multi-hop condensation signal.
+
+3. **`P2` — Same-GPU (`RTX 4090`) Paired `5,500`-Item `CORE` Bootstrap & Prior-Calibrated `10-Shot BoolQ`**:
+   - **Paired `CORE` Contrasts (`SE = 0.0022–0.0037`)**: Across `PR-85b / PR-91 / PR-92 / PR-93 @ 196k` and `PR-88a / PR-88b / PR-89 @ 72k`, all pairwise `CORE` deltas lie inside `[-0.0052, +0.0015]` (`p ∈ [0.054, 0.930]`; specifically `PR-88b - PR-88a = -0.00449, p = 0.226`, and `PR-91 - PR-92 = +0.00126, p = 0.704`). Thus **all late-horizon `Law 12k / 12m` claims rest strictly on deterministic paired `val_loss / val_bpb`**, with **zero statistically significant `CORE` trade-off** under `Law 12k` (`PR-88b`) and no `CORE` division-of-labor claim between `PR-91` and `PR-92`.
+   - **`10-Shot BoolQ` Label-Prior Verification (`Law 14f`)**: On `110M d12` (`K = 3 → 4`, `PR-78 → PR-80`), raw `BoolQ` dropped `-0.2947 → -0.4526` solely because marginal `P(yes)` shifted from `56.8%` (`+0.072` margin) to `37.2%` (`-0.336` margin). Under **Zhao et al. (2021) `0.62`-prior quantile calibration**, `BoolQ` is **identical (`-0.2211 → -0.2211`)** and **`ROC-AUC` slightly rises (`0.4875 → 0.4935`)**, confirming `Law 14f` should be framed strictly around **iso-GPU-wall-clock compute-optimal $K^*$**.

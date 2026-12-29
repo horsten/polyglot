@@ -1,0 +1,80 @@
+==========================================================================================
+REVIEW 06 — OUTPUT 08: POST-REVIEW RTX 4090 VERIFICATION SUITE (PROBES P1, P3, & P2)
+Executed on NVIDIA GeForce RTX 4090 (PCI_BUS_ID=1, BF16, 1851.8s wall-clock, 2026-12-29)
+==========================================================================================
+[Note on P2 few-shot pool: P2 sampled fixed deterministic 10-shot context examples (`Random(1234+idx)`)
+ from the full shuffled task pool `eval_pool` identically across all 11 checkpoints on the same RTX 4090,
+ providing exact item-paired prompt parity across every contrast below.]
+
+Running Review 06 Follow-Up Suite (P1, P3, P2) strictly on NVIDIA GeForce RTX 4090 (cuda:0)
+==========================================================================================
+P1 — INSTANTANEOUS SNAP LOSS GEOMETRY, CROSS-HESSIAN (d_M^T H_ME d_E), & NORM SNAP COST
+==========================================================================================
+
+--- Checkpoint: anchor_184k (step=184000) ---
+  live_base (0,0,0)              | NLL=2.741272 | bpb=0.835498 | dNLL= +0.000 mnat | T*=0.9802
+  ema_full (1,1,1)               | NLL=2.726512 | bpb=0.831008 | dNLL=-14.760 mnat | T*=0.9790
+  M_0.5_only                     | NLL=2.733275 | bpb=0.833063 | dNLL= -7.997 mnat
+  E_0.5_only                     | NLL=2.738050 | bpb=0.834519 | dNLL= -3.223 mnat
+  ME_0.5_joint                   | NLL=2.730018 | bpb=0.832073 | dNLL=-11.255 mnat | T*=0.9806
+  N_all_0.5_only                 | NLL=2.741317 | bpb=0.835511 | dNLL= +0.045 mnat
+  N_all_1.0_only                 | NLL=2.741410 | bpb=0.835539 | dNLL= +0.138 mnat
+  final_norm_1.0_only            | NLL=2.741452 | bpb=0.835552 | dNLL= +0.179 mnat | T*=0.9788
+  inner_norms_1.0_only           | NLL=2.741202 | bpb=0.835476 | dNLL= -0.070 mnat
+  MEN_0.5_uniform                | NLL=2.730121 | bpb=0.832105 | dNLL=-11.151 mnat
+  ME_1.0_nonorm (PR-93 stroke)   | NLL=2.726364 | bpb=0.830962 | dNLL=-14.909 mnat
+  => Static 0.5 Cross-Hessian Interaction I_inst(M,E) = dME - (dM + dE) = -11.255 - (-7.997 + -3.223) = -0.0343 mnat
+  => Instantaneous Norm-Snap Cost: at W_live (final_norm_1.0 = +0.179 mnat, inner_norms_1.0 = -0.070 mnat) | at W_EMA (EMA_full - ME_1.0_nonorm = +0.148 mnat)
+
+--- Checkpoint: pr84a_190k (step=190000) ---
+  live_base (0,0,0)              | NLL=2.738615 | bpb=0.834671 | dNLL= +0.000 mnat | T*=0.9810
+  ema_full (1,1,1)               | NLL=2.724199 | bpb=0.830304 | dNLL=-14.417 mnat | T*=0.9792
+  M_0.5_only                     | NLL=2.730807 | bpb=0.832301 | dNLL= -7.808 mnat
+  E_0.5_only                     | NLL=2.735386 | bpb=0.833690 | dNLL= -3.229 mnat
+  ME_0.5_joint                   | NLL=2.727665 | bpb=0.831347 | dNLL=-10.950 mnat | T*=0.9807
+  N_all_0.5_only                 | NLL=2.738652 | bpb=0.834682 | dNLL= +0.036 mnat
+  N_all_1.0_only                 | NLL=2.738707 | bpb=0.834699 | dNLL= +0.091 mnat
+  final_norm_1.0_only            | NLL=2.738791 | bpb=0.834724 | dNLL= +0.176 mnat | T*=0.9796
+  inner_norms_1.0_only           | NLL=2.738537 | bpb=0.834648 | dNLL= -0.078 mnat
+  MEN_0.5_uniform                | NLL=2.727708 | bpb=0.831360 | dNLL=-10.907 mnat
+  ME_1.0_nonorm (PR-93 stroke)   | NLL=2.724070 | bpb=0.830264 | dNLL=-14.545 mnat
+  => Static 0.5 Cross-Hessian Interaction I_inst(M,E) = dME - (dM + dE) = -10.950 - (-7.808 + -3.229) = +0.0872 mnat
+  => Instantaneous Norm-Snap Cost: at W_live (final_norm_1.0 = +0.176 mnat, inner_norms_1.0 = -0.078 mnat) | at W_EMA (EMA_full - ME_1.0_nonorm = +0.129 mnat)
+
+==========================================================================================
+P3 — MATCHED-FROBENIUS-NORM RANDOM PERTURBATION NULL FOR 65,536-TOKEN RELU^2 X-RAY (184k)
+==========================================================================================
+  true_condense_0.5 (M=0.5,E=0.5,N=0)  | dNLL_all=-11.247m | dNLL_knife=-13.668m | dNLL_conf= -3.698m | flip(knife/conf)=12.17%/0.00% | gate_flip=0.700% | dH_open=-0.02607
+  iso_norm_random_seed101              | dNLL_all= +1.158m | dNLL_knife= +1.149m | dNLL_conf= +0.301m | flip(knife/conf)= 9.17%/0.00% | gate_flip=0.586% | dH_open=-0.04913
+  iso_norm_random_seed102              | dNLL_all= +1.607m | dNLL_knife= +2.661m | dNLL_conf= +0.277m | flip(knife/conf)= 8.84%/0.00% | gate_flip=0.581% | dH_open=-0.03383
+  iso_norm_random_seed103              | dNLL_all= +1.000m | dNLL_knife= +1.133m | dNLL_conf= -0.496m | flip(knife/conf)= 8.60%/0.00% | gate_flip=0.561% | dH_open=+0.00221
+[Completed P1 & P3 in 832.9s]
+
+==========================================================================================
+P2 — SAME-GPU (RTX 4090) PER-ITEM PAIRED CORE BOOTSTRAP & CALIBRATED 10-SHOT BOOLQ AUDIT
+==========================================================================================
+  PR-85b_196k (0.5,0.5,0)    | CORE=0.17830 | 21-ex-BQ=0.19331 | BoolQ raw=-0.1368 (P1=0.652, shift=+0.3932) -> prior62-cal=-0.1368 | ROC-AUC=0.5608 [93.1s]
+  PR-91_196k (0.5,0,0)       | CORE=0.17811 | 21-ex-BQ=0.19360 | BoolQ raw=-0.1474 (P1=0.656, shift=+0.3644) -> prior62-cal=-0.1579 | ROC-AUC=0.5603 [98.9s]
+  PR-92_196k (0,0.5,0)       | CORE=0.17685 | 21-ex-BQ=0.19128 | BoolQ raw=-0.1263 (P1=0.632, shift=+0.3255) -> prior62-cal=-0.1368 | ROC-AUC=0.5606 [98.5s]
+  PR-93_196k (1.0,1.0,0)     | CORE=0.17530 | 21-ex-BQ=0.19217 | BoolQ raw=-0.1789 (P1=0.644, shift=+0.3747) -> prior62-cal=-0.1789 | ROC-AUC=0.5557 [98.7s]
+  PR-88a_72k (d12 ctrl)      | CORE=0.14664 | 21-ex-BQ=0.16415 | BoolQ raw=-0.2211 (P1=0.612, shift=+0.3239) -> prior62-cal=-0.2211 | ROC-AUC=0.5004 [77.7s]
+  PR-88b_72k (d12 cool1k)    | CORE=0.14215 | 21-ex-BQ=0.16246 | BoolQ raw=-0.2842 (P1=0.556, shift=+0.1122) -> prior62-cal=-0.2421 | ROC-AUC=0.4947 [77.0s]
+  PR-89_72k (d12 unthrot2k)  | CORE=0.14141 | 21-ex-BQ=0.16218 | BoolQ raw=-0.2947 (P1=0.584, shift=+0.2316) -> prior62-cal=-0.2421 | ROC-AUC=0.4992 [78.3s]
+  PR-65_24k (d16 K=2)        | CORE=0.12871 | 21-ex-BQ=0.15539 | BoolQ raw=-0.4316 (P1=0.316, shift=-0.5078) -> prior62-cal=-0.1789 | ROC-AUC=0.5485 [97.0s]
+  PR-82_24k (d16 K=3)        | CORE=0.14386 | 21-ex-BQ=0.16324 | BoolQ raw=-0.2632 (P1=0.444, shift=-0.1566) -> prior62-cal=-0.2000 | ROC-AUC=0.5114 [128.9s]
+  PR-78_24k (d12 K=3)        | CORE=0.12363 | 21-ex-BQ=0.14355 | BoolQ raw=-0.2947 (P1=0.568, shift=+0.0719) -> prior62-cal=-0.2211 | ROC-AUC=0.4875 [74.6s]
+  PR-80_24k (d12 K=4)        | CORE=0.11040 | 21-ex-BQ=0.13722 | BoolQ raw=-0.4526 (P1=0.372, shift=-0.3355) -> prior62-cal=-0.2211 | ROC-AUC=0.4935 [94.0s]
+
+--- Paired 5,500-Item Bootstrap Contrasts (10,000 Resamples, Same RTX 4090 GPU) ---
+  PR-85b_196k (0.5,0.5,0)   - PR-91_196k (0.5,0,0)      | ΔCORE = +0.00020 (paired SE=0.00219, 95% CI [-0.00405, +0.00453], p=0.9298)
+  PR-85b_196k (0.5,0.5,0)   - PR-92_196k (0,0.5,0)      | ΔCORE = +0.00145 (paired SE=0.00298, 95% CI [-0.00449, +0.00732], p=0.6220)
+  PR-91_196k (0.5,0,0)      - PR-92_196k (0,0.5,0)      | ΔCORE = +0.00126 (paired SE=0.00327, 95% CI [-0.00515, +0.00776], p=0.7042)
+  PR-93_196k (1.0,1.0,0)    - PR-85b_196k (0.5,0.5,0)   | ΔCORE = -0.00300 (paired SE=0.00291, 95% CI [-0.00882, +0.00265], p=0.2992)
+  PR-88b_72k (d12 cool1k)   - PR-88a_72k (d12 ctrl)     | ΔCORE = -0.00449 (paired SE=0.00370, 95% CI [-0.01180, +0.00268], p=0.2256)
+  PR-89_72k (d12 unthrot2k) - PR-88a_72k (d12 ctrl)     | ΔCORE = -0.00523 (paired SE=0.00278, 95% CI [-0.01081, +0.00014], p=0.0542)
+  PR-89_72k (d12 unthrot2k) - PR-88b_72k (d12 cool1k)   | ΔCORE = -0.00074 (paired SE=0.00333, 95% CI [-0.00731, +0.00581], p=0.8284)
+  PR-82_24k (d16 K=3)       - PR-65_24k (d16 K=2)       | ΔCORE = +0.01515 (paired SE=0.00886, 95% CI [-0.00210, +0.03255], p=0.0892)
+  PR-80_24k (d12 K=4)       - PR-78_24k (d12 K=3)       | ΔCORE = -0.01323 (paired SE=0.00900, 95% CI [-0.03102, +0.00422], p=0.1428)
+[Completed P2 in 1018.4s]
+
+ALL REVIEW 06 PROBES (P1, P3, P2) COMPLETED IN 1851.8s.
