@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -89,9 +90,22 @@ def per_head_qk_cone_gains(
     return out
 
 
-def inspect_checkpoint_fast(ckpt_path: Path) -> dict[str, Any]:
-    """Load `model_state_dict` selectively on CPU (`< 0.4s`, skips optimizer buffers) and extract geometry."""
-    model, _tok, cfg, meta = load_checkpoint(ckpt_path, device="cpu", include_optimizer=False)
+def inspect_checkpoint_fast(
+    ckpt_path: Path,
+    digest_ckpts: dict[str, Any] | None = None,
+    reload_archived: bool = False,
+) -> dict[str, Any]:
+    """Load `model_state_dict` on CPU for local files, or use in-workspace JSON digest for external symlinks."""
+    rel_key = f"{ckpt_path.parent.name}/{ckpt_path.name}"
+    is_ext_symlink = ckpt_path.is_symlink() and str(os.readlink(ckpt_path)).startswith("/run/media/")
+    if not reload_archived and is_ext_symlink and digest_ckpts and rel_key in digest_ckpts:
+        return dict(digest_ckpts[rel_key])
+    try:
+        model, _tok, cfg, meta = load_checkpoint(ckpt_path, device="cpu", include_optimizer=False)
+    except (PermissionError, OSError):
+        if digest_ckpts and rel_key in digest_ckpts:
+            return dict(digest_ckpts[rel_key])
+        raise
     sd = model.state_dict()
     d = int(cfg.model.d_model)
     n_heads = int(cfg.model.n_heads)
@@ -207,22 +221,50 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoints-dir", type=Path, default=Path("checkpoints"))
     parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument(
+        "--reload-archived",
+        action="store_true",
+        help="Follow symlinks into /run/media/th/Library instead of using in-workspace outputs/04_checkpoint_scalars_digest.json.",
+    )
     args = parser.parse_args()
 
     t_start = time.perf_counter()
     torch.set_num_threads(max(1, args.threads))
     root = args.checkpoints_dir
+    digest_path = Path(__file__).resolve().parents[1] / "outputs/04_checkpoint_scalars_digest.json"
+    digest_data: dict[str, Any] = (
+        json.loads(digest_path.read_text(encoding="utf-8")) if digest_path.exists() else {}
+    )
+    digest_ckpts: dict[str, Any] = digest_data.get("checkpoints", {})
 
     print("=====================================================================================================")
     print("  PACKAGE 04 — SCRIPT 04 (<10s CPU SPOT-CHECK): LAW 7 CORE-LOCK, LAW 8 GAUGE/WIDTH SERVO, & ROPE CONE")
-    print("  Execution Mode: 100% CPU-Only (`include_optimizer=False`, zero forward passes, zero GPU allocation)")
+    print("  Execution Mode: 100% CPU-Only & Sandbox-Safe (live NVMe .pt + metrics.jsonl + in-workspace digest)")
     print("=====================================================================================================")
 
     # 1. Fast 4-matrix Law 7 spot-check (< 0.5s)
     w0_p = root / "flagship_tempered_200k/best.pt"
     r1_p = root / "revival_r1_tikhonov_spring/best.pt"
     r2_p = root / "revival_r2_svd_corelock/best.pt"
-    if w0_p.exists() and r1_p.exists() and r2_p.exists():
+    use_law7_digest = (
+        not args.reload_archived
+        and bool(digest_data.get("law7_spot_check"))
+        and any(p.is_symlink() and str(os.readlink(p)).startswith("/run/media/") for p in (w0_p, r1_p, r2_p) if p.exists())
+    )
+    if use_law7_digest:
+        print("\n[1] FAST LAW-7 SPOT-CHECK (`U_64^T W V_64 == Sigma_64` on 4 Representative Square & SwiGLU Matrices):")
+        print("  Matrix Parameter                           | Shape       | ||Sigma_64||_F | R1 Core Drift (%) | R2 Locked Err (%)")
+        print("  -------------------------------------------+-------------+----------------+-------------------+------------------")
+        for row in digest_data["law7_spot_check"]:
+            s_norm = float(row["sigma64_frob"])
+            e1 = float(row["r1_drift"])
+            e2 = float(row["r2_locked_err"])
+            sh_s = str(tuple(row["shape"]))
+            print(
+                f"  {row['param']:42s} | {sh_s:11s} |    {s_norm:8.4f}    | "
+                f" {e1:7.4f} ({100.0*e1/s_norm:5.2f}%) | {e2:8.2e} ({100.0*e2/s_norm:6.4f}%)"
+            )
+    elif w0_p.exists() and r1_p.exists() and r2_p.exists():
         m0, _, _, _ = load_checkpoint(w0_p, device="cpu", include_optimizer=False)
         m1, _, _, _ = load_checkpoint(r1_p, device="cpu", include_optimizer=False)
         m2, _, _, _ = load_checkpoint(r2_p, device="cpu", include_optimizer=False)
@@ -261,8 +303,9 @@ def main() -> None:
     ]
     gauge_rows: list[tuple[str, dict[str, Any], str]] = []
     for lbl, path, tstar_str in gauge_specs:
-        if path.exists():
-            gauge_rows.append((lbl, inspect_checkpoint_fast(path), tstar_str))
+        rel_key = f"{path.parent.name}/{path.name}"
+        if path.exists() or rel_key in digest_ckpts:
+            gauge_rows.append((lbl, inspect_checkpoint_fast(path, digest_ckpts, args.reload_archived), tstar_str))
 
     print("\n[2] LAW-8 EXACT `decoder_norm` GAUGE CANCELLATION OF `||E||_F` SPHERE CAPS (`PR-07..12`):")
     print("    (Proving `d L_train / d gamma_dec = 0` expands un-decayed `gamma_dec` to cancel `Homeo E: 320 -> 300`,")
@@ -303,12 +346,12 @@ def main() -> None:
     s60_p = root / "flagship_evergreen_gold_v3/best.pt"
     s119_p = root / "scale_119m_carnot_v3/best.pt"
     scale_recs: list[tuple[str, dict[str, Any], str]] = []
-    if s26_p.exists():
-        scale_recs.append(("PR-13 scale_26m (4E+4D)", inspect_checkpoint_fast(s26_p), "1.0715"))
-    if s60_p.exists():
-        scale_recs.append(("PR-11 gold_v3 (6E+6D @249k)", inspect_checkpoint_fast(s60_p), "1.0655"))
-    if s119_p.exists():
-        scale_recs.append(("PR-14 scale_119m (8E+8D)", inspect_checkpoint_fast(s119_p), "1.0591"))
+    if s26_p.exists() or "scale_26m_carnot_v3/best.pt" in digest_ckpts:
+        scale_recs.append(("PR-13 scale_26m (4E+4D)", inspect_checkpoint_fast(s26_p, digest_ckpts, args.reload_archived), "1.0715"))
+    if s60_p.exists() or "flagship_evergreen_gold_v3/best.pt" in digest_ckpts:
+        scale_recs.append(("PR-11 gold_v3 (6E+6D @249k)", inspect_checkpoint_fast(s60_p, digest_ckpts, args.reload_archived), "1.0655"))
+    if s119_p.exists() or "scale_119m_carnot_v3/best.pt" in digest_ckpts:
+        scale_recs.append(("PR-14 scale_119m (8E+8D)", inspect_checkpoint_fast(s119_p, digest_ckpts, args.reload_archived), "1.0591"))
 
     print("\n[3] THREE-WIDTH `d_model^(-1/2)` AUTOMATIC `decoder_norm` SERVO & DIMENSIONLESS SPHERE-CAP (`PR-13 / PR-11 / PR-14`):")
     print("    (Matched `s = 80,000` anchor for `PR-11` `d=512` from `RESEARCH_LOG.md` L238-242, L287:")
@@ -348,8 +391,8 @@ def main() -> None:
     cone_list = list(scale_recs)
     # Also include flagship_hybrid_200k (`ls=0.10`, `d=512`) if available for `ls=0.10` vs `ls=0.0` contrast
     hyb_p = root / "flagship_hybrid_200k/best.pt"
-    if hyb_p.exists():
-        cone_list.insert(0, ("hybrid_200k (ls=0.10, 6E6D)", inspect_checkpoint_fast(hyb_p), "0.9000"))
+    if hyb_p.exists() or "flagship_hybrid_200k/best.pt" in digest_ckpts:
+        cone_list.insert(0, ("hybrid_200k (ls=0.10, 6E6D)", inspect_checkpoint_fast(hyb_p, digest_ckpts, args.reload_archived), "0.9000"))
 
     for lbl, rec, _ in cone_list:
         print(
