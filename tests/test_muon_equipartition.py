@@ -766,3 +766,95 @@ def test_muon_pe_l0_rescues_deep_tail_and_promotes_on_resume() -> None:
     assert opt_new.muon_opt is not None
     assert opt_new.muon_opt.param_groups[0]["ns_steps"] == 12
     assert opt_new.muon_opt.param_groups[0]["pe_l0"] == "1e-6"
+
+
+def test_homeostatic_per_matrix_shape_caps_conserve_budget_and_isolate_decay(tmp_path: Path) -> None:
+    """`homeostatic_per_matrix=True` allocates `R_{i,cap} = R_global * u_{0,i} / U_0` (immune to `1/sqrt(2L)` init) and decays only oversized matrices."""
+    shard_dir = tmp_path / "pm_shards"
+    shard_dir.mkdir(parents=True)
+    docs = [f"Doc {i}: Per-matrix shape sphere caps prevent radial cannibalization." for i in range(32)]
+    for s_name in ("shard_00000.parquet", "shard_06542.parquet"):
+        pq.write_table(pa.table({"text": docs}), shard_dir / s_name, row_group_size=8)
+    tok = LLMTokenizer.from_tiktoken("gpt2")
+
+    llm_cfg = PolyglotLLMConfig(
+        model=LLMModelConfig(
+            vocab_size=tok.vocab_size,
+            d_model=64,
+            n_heads=4,
+            n_layers=3,
+            n_loops=1,
+            d_ff=128,
+            ffn_type="relu_sq",
+            max_seq_len=32,
+        ),
+        data=LLMDataConfig(
+            data_dir=str(shard_dir),
+            extra_data_dirs=[],
+            seq_len=32,
+            buffer_size=8,
+            tokenizer_threads=1,
+            tokenizer_batch_size=8,
+        ),
+        optim=OptimConfig(
+            muon_backend="custom",
+            muon_ortho="polar_express",
+            muon_ns_steps=5,
+            muon_lr=0.01,
+            adamw_lr=0.001,
+        ),
+        training=LLMTrainingConfig(
+            output_dir=str(tmp_path / "pm_out"),
+            device="cpu",
+            precision="fp32",
+            compile=False,
+            max_steps=2,
+            device_batch_size=2,
+            grad_accum_steps=1,
+            eval_tokens=64,
+            core_every=0,
+            sample_every=0,
+            homeostatic_muon_norm=-2.05,
+            homeostatic_adamw_norm=-1.45,
+            homeostatic_wd_gain=0.25,
+            homeostatic_per_matrix=True,
+            canary_prompts=[],
+        ),
+    )
+
+    tr = LLMTrainer(llm_cfg, tokenizer=tok, console=Console(quiet=True))
+    assert tr._homeo_muon_param_caps is not None
+    caps = tr._homeo_muon_param_caps
+    assert len(caps) == len(tr.optimizer.routing.muon_params)
+
+    # 1. Exact global squared sphere-cap conservation: sum_i R_{i,cap}^2 == R_global^2
+    sq_sum = sum(c * c for c in caps)
+    assert math.isclose(math.sqrt(sq_sum), tr.homeo_muon_cap, rel_tol=1e-6)
+
+    # 2. Same-shape q_proj and depth-scaled o_proj get identical shape-capacity cap despite different ||W_0||
+    names = tr.optimizer.routing.muon_names
+    q0_idx = names.index("layers.0.self_attn.q_proj.weight")
+    o0_idx = names.index("layers.0.self_attn.o_proj.weight")
+    w_in_idx = names.index("layers.0.ffn.w_in.weight")
+    assert math.isclose(caps[q0_idx], caps[o0_idx], rel_tol=1e-7)
+    # 128x64 FFN_in has s_i = sqrt(2), d_min = 64 -> u_0 = sqrt(128) = sqrt(2) * sqrt(64)
+    assert math.isclose(caps[w_in_idx] / caps[q0_idx], math.sqrt(2.0), rel_tol=1e-6)
+
+    # 3. Inflate ONLY w_in_idx to 2x its cap while keeping q0_idx at 0.5x its cap:
+    #    q0_idx must suffer ZERO homeostatic decay while w_in_idx shrinks!
+    with torch.no_grad():
+        p_q0 = tr.optimizer.routing.muon_params[q0_idx]
+        p_win = tr.optimizer.routing.muon_params[w_in_idx]
+        p_q0.mul_((0.5 * caps[q0_idx]) / float(p_q0.norm()))
+        p_win.mul_((2.0 * caps[w_in_idx]) / float(p_win.norm()))
+        q0_before = float(p_q0.norm())
+        win_before = float(p_win.norm())
+
+    tr._refresh_homeostatic_norms(sync=True)
+    assert tr._homeo_muon_wd_vec_t is not None
+    assert float(tr._homeo_muon_wd_vec_t[q0_idx].item()) == 0.0
+    assert math.isclose(float(tr._homeo_muon_wd_vec_t[w_in_idx].item()), 0.25, rel_tol=1e-5)
+
+    tr._apply_post_step_substrate_hooks(step=0)
+    assert math.isclose(float(p_q0.norm()), q0_before, rel_tol=1e-7)
+    assert float(p_win.norm()) < win_before

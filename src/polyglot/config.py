@@ -678,6 +678,7 @@ class TrainingConfig:
     homeostatic_muon_norm: float = 0.0  # Target 108-matrix Frobenius radius (0 = off; zero WD inside)
     homeostatic_adamw_norm: float = 0.0  # Target AdamW decay/embedding Frobenius norm (0 = off)
     homeostatic_wd_gain: float = 0.25  # Elastic wall gain `wd_eff = gain * max(0, ||W|| / target - 1)`
+    homeostatic_per_matrix: bool = False  # Enforce independent Law-12 dead-zone caps R_{i,cap} = rho * ||W_{i,0}||_F per 2D matrix
     carnot_control: bool = False  # Real-time closed-loop Carnot thermal-gap (`val_live - val_shad`) lever
     carnot_gap_min: float = 0.006  # Minimum target thermal gap (nats) near convergence
     carnot_gap_max: float = 0.080  # Maximum target thermal gap (nats) during rapid descent
@@ -735,6 +736,10 @@ class TrainingConfig:
         if self.homeostatic_wd_gain < 0.0:
             raise ValueError(
                 f"homeostatic_wd_gain must be >= 0, got {self.homeostatic_wd_gain}"
+            )
+        if not isinstance(self.homeostatic_per_matrix, bool):
+            raise ValueError(
+                f"homeostatic_per_matrix must be a bool, got {self.homeostatic_per_matrix!r}"
             )
         if not (0.0 < self.carnot_gap_min <= self.carnot_gap_max):
             raise ValueError(

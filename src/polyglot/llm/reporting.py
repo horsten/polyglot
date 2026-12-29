@@ -577,12 +577,19 @@ def _describe_llm_optimizer(cfg: PolyglotLLMConfig | None) -> str:
         f"AdamW lr={o.adamw_lr:g}",
         f"sched={o.scheduler}",
     ]
+    if getattr(t, "homeostatic_per_matrix", False):
+        _add(
+            "Per-Matrix Cap",
+            "info",
+            "Per-matrix Law-12 dead-zone sphere caps R_{i,cap} = R_global * (u_{0,i} / U_0) conserving total squared cap sum_i R_{i,cap}^2 == R_global^2",
+        )
     if t.carnot_control:
         parts.append(f"Carnot[{t.carnot_gap_min:g}..{t.carnot_gap_max:g}]")
     if t.ema_shadow_decay > 0:
         parts.append(f"EMA={t.ema_shadow_decay:g}")
     if t.homeostatic_muon_norm != 0 or t.homeostatic_adamw_norm != 0:
-        parts.append(f"Homeo(W={t.homeostatic_muon_norm:g},E={t.homeostatic_adamw_norm:g})")
+        pm_s = ",per-matrix" if getattr(t, "homeostatic_per_matrix", False) else ""
+        parts.append(f"Homeo(W={t.homeostatic_muon_norm:g},E={t.homeostatic_adamw_norm:g}{pm_s})")
     if getattr(t, "epistemic_scoreboard", False):
         parts.append(
             f"Epistemic(H<{t.epistemic_entropy_max:g},w>={t.epistemic_min_weight:g})"
@@ -659,6 +666,12 @@ def extract_llm_feature_tags(
             f"PE-{o.muon_ns_steps} (l0={o.muon_pe_l0})",
             "good",
             f"Deep-tail Polar Express schedule ({o.muon_ns_steps} stages, lower spectral cutoff l0={o.muon_pe_l0}) rescuing ultra-ill-conditioned Layer-0 singular modes down to {o.muon_pe_l0}",
+        )
+    if getattr(t, "homeostatic_per_matrix", False):
+        _add(
+            "Per-Matrix Cap",
+            "info",
+            "Per-matrix Law-12 dead-zone sphere caps R_{i,cap} = R_global * (u_{0,i} / U_0) conserving total squared cap sum_i R_{i,cap}^2 == R_global^2",
         )
     if t.carnot_control:
         ver = "v4.3" if t.carnot_monitor_sequences > 0 else "v4.2"

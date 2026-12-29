@@ -371,6 +371,7 @@ class LLMTrainingConfig:
     homeostatic_muon_norm: float = 0.0  # 0 = off; < 0 (e.g. -1.125) auto-sets `abs(val) * ||W_0||_F`!
     homeostatic_adamw_norm: float = 0.0  # 0 = off; < 0 auto-sets `abs(val) * ||E_0||_F`!
     homeostatic_wd_gain: float = 0.25
+    homeostatic_per_matrix: bool = False  # Independent per-matrix sphere caps R_{i,cap} = rho * ||W_{i,0}||_F conserving sum R_{i,cap}^2
     carnot_control: bool = False
     carnot_gap_min: float = 0.006
     carnot_gap_max: float = 0.080
@@ -430,6 +431,10 @@ class LLMTrainingConfig:
             )
         if self.homeostatic_wd_gain < 0.0:
             raise ValueError(f"homeostatic_wd_gain must be >= 0, got {self.homeostatic_wd_gain}")
+        if not isinstance(self.homeostatic_per_matrix, bool):
+            raise ValueError(
+                f"homeostatic_per_matrix must be a bool, got {self.homeostatic_per_matrix!r}"
+            )
         if not (0.0 < self.carnot_gap_min <= self.carnot_gap_max):
             raise ValueError(
                 f"Require 0 < carnot_gap_min <= carnot_gap_max, got "

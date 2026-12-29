@@ -640,6 +640,8 @@ def _run_orthogonalizer(
         key = (method, steps, dtype, eff_fp64_stages, round(gate_val, 6), eff_pe_l0)
         if key not in _COMPILED_ORTHO_CACHE:
             if method == "polar_express":
+                # Pre-populate schedule in memory outside torch.compile so Dynamo never traces Path resolution.
+                get_polar_express_schedule(steps, l0=eff_pe_l0)
 
                 def _fn(x: torch.Tensor) -> torch.Tensor:
                     return zeropower_via_polar_express(

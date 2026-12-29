@@ -402,7 +402,14 @@ class LLMTrainer:
             enabled=(self.device.type == "cuda" and self.precision == "fp16"),
         )
 
+        from polyglot.optim.muon import compute_muon_lr_scale
+
         # 7. Dimensionless Auto Sphere-Cap Resolution (`< 0` => `abs(val) * ||W_0||_F` / `||E_0||_F`)
+        self.muon_shape_u0s: list[float] = [
+            compute_muon_lr_scale(p.shape, self.cfg.optim.muon_lr_scale)
+            * math.sqrt(min(int(p.shape[0]), int(p.shape[1])))
+            for p in self.optimizer.routing.muon_params
+        ]
         self.init_muon_frob = _compute_group_frob_norm(
             self.optimizer.routing.muon_params
         )
@@ -451,6 +458,42 @@ class LLMTrainer:
             if resume_trainer_state.get("homeo_adamw_cap") is not None:
                 self.homeo_adamw_cap = float(resume_trainer_state["homeo_adamw_cap"])
                 self.cfg.training.homeostatic_adamw_norm = self.homeo_adamw_cap
+
+        self._homeo_muon_param_caps: list[float] | None = None
+        self._homeo_muon_caps_t: torch.Tensor | None = None
+        self._homeo_muon_wd_vec_t: torch.Tensor | None = None
+        if (
+            self.cfg.training.homeostatic_per_matrix
+            and self.optimizer.routing.muon_params
+        ):
+            saved_caps = (
+                resume_trainer_state.get("homeo_muon_param_caps")
+                if resume_trainer_state is not None
+                else None
+            )
+            if (
+                isinstance(saved_caps, list)
+                and len(saved_caps) == len(self.muon_shape_u0s)
+            ):
+                param_caps = [max(1e-6, float(x)) for x in saved_caps]
+            else:
+                u0_tot = math.sqrt(sum(u * u for u in self.muon_shape_u0s))
+                scale_u = (
+                    self.homeo_muon_cap / max(1e-12, u0_tot)
+                    if self.homeo_muon_cap > 0.0
+                    else 0.0
+                )
+                param_caps = [
+                    max(1e-6, scale_u * u0) if scale_u > 0.0 else 0.0
+                    for u0 in self.muon_shape_u0s
+                ]
+            self._homeo_muon_param_caps = param_caps
+            self._homeo_muon_caps_t = torch.tensor(
+                param_caps, device=self.device, dtype=torch.float64
+            )
+            self._homeo_muon_wd_vec_t = torch.zeros(
+                len(param_caps), device=self.device, dtype=torch.float64
+            )
 
         self._homeo_muon_wd_eff: float = 0.0
         self._homeo_adamw_wd_eff: float = 0.0
@@ -850,8 +893,9 @@ class LLMTrainer:
 
         homeo_parts = []
         if self.homeo_muon_cap > 0.0:
+            pm_tag = " [per-matrix]" if tcfg.homeostatic_per_matrix else ""
             homeo_parts.append(
-                f"W <= {self.homeo_muon_cap:.3f} (||W_0||_F={self.init_muon_frob:.3f})"
+                f"W <= {self.homeo_muon_cap:.3f}{pm_tag} (||W_0||_F={self.init_muon_frob:.3f})"
             )
         if self.homeo_adamw_cap > 0.0:
             homeo_parts.append(
@@ -983,6 +1027,20 @@ class LLMTrainer:
         self._homeo_adamw_wd_t = torch.tensor(
             self._homeo_adamw_wd_eff, device=self.device, dtype=torch.float64
         )
+        if (
+            self.cfg.training.homeostatic_per_matrix
+            and self._homeo_muon_caps_t is not None
+            and self.optimizer.routing.muon_params
+        ):
+            if self.homeo_muon_cap > 0.0:
+                gain = float(self.cfg.training.homeostatic_wd_gain)
+                raw_ns = torch._foreach_norm(self.optimizer.routing.muon_params)  # pyright: ignore[reportPrivateImportUsage]
+                p_ns = torch.stack([n.to(dtype=torch.float64) for n in raw_ns])
+                self._homeo_muon_wd_vec_t = (
+                    p_ns / self._homeo_muon_caps_t - 1.0
+                ).clamp_min_(0.0) * gain
+            elif self._homeo_muon_wd_vec_t is not None:
+                self._homeo_muon_wd_vec_t.zero_()
         self._homeo_scalars_dirty = False
 
     @torch.no_grad()
@@ -1007,17 +1065,36 @@ class LLMTrainer:
         """
         gain = float(self.cfg.training.homeostatic_wd_gain)
         if self.optimizer.routing.muon_params:
-            self._last_muon_frob_t = _compute_group_frob_norm_tensor(
-                self.optimizer.routing.muon_params,
-                device=self.device,
-            )
-            if self.homeo_muon_cap > 0.0:
-                self._homeo_muon_wd_t = (
-                    self._last_muon_frob_t.to(dtype=torch.float64) / self.homeo_muon_cap
-                    - 1.0
-                ).clamp_min_(0.0) * gain
+            if (
+                self.cfg.training.homeostatic_per_matrix
+                and self._homeo_muon_caps_t is not None
+            ):
+                raw_ns = torch._foreach_norm(self.optimizer.routing.muon_params)  # pyright: ignore[reportPrivateImportUsage]
+                p_ns = torch.stack([n.to(dtype=torch.float64) for n in raw_ns])
+                self._last_muon_frob_t = torch.linalg.vector_norm(p_ns).to(
+                    dtype=torch.float32
+                )
+                if self.homeo_muon_cap > 0.0:
+                    wd_vec = (p_ns / self._homeo_muon_caps_t - 1.0).clamp_min_(0.0) * gain
+                    self._homeo_muon_wd_vec_t = wd_vec
+                    sq = p_ns.square()
+                    self._homeo_muon_wd_t = (wd_vec * sq).sum() / sq.sum().clamp_min(1e-24)
+                else:
+                    if self._homeo_muon_wd_vec_t is not None:
+                        self._homeo_muon_wd_vec_t.zero_()
+                    self._homeo_muon_wd_t.zero_()
             else:
-                self._homeo_muon_wd_t.zero_()
+                self._last_muon_frob_t = _compute_group_frob_norm_tensor(
+                    self.optimizer.routing.muon_params,
+                    device=self.device,
+                )
+                if self.homeo_muon_cap > 0.0:
+                    self._homeo_muon_wd_t = (
+                        self._last_muon_frob_t.to(dtype=torch.float64) / self.homeo_muon_cap
+                        - 1.0
+                    ).clamp_min_(0.0) * gain
+                else:
+                    self._homeo_muon_wd_t.zero_()
         if self.optimizer.routing.adamw_decay_params:
             self._last_adamw_frob_t = _compute_group_frob_norm_tensor(
                 self.optimizer.routing.adamw_decay_params,
@@ -1114,7 +1191,19 @@ class LLMTrainer:
                 and lr_m > 0.0
                 and self.optimizer.routing.muon_params
             ):
-                if not self._homeo_scalars_dirty:
+                if (
+                    self.cfg.training.homeostatic_per_matrix
+                    and self._homeo_muon_wd_vec_t is not None
+                ):
+                    muls_m = (
+                        (1.0 - lr_m * self._homeo_muon_wd_vec_t)
+                        .clamp_min(0.5)
+                        .to(dtype=torch.float32)
+                    )
+                    torch._foreach_mul_(
+                        self.optimizer.routing.muon_params, list(muls_m.unbind(0))
+                    )
+                elif not self._homeo_scalars_dirty:
                     if self._homeo_muon_wd_eff > 0.0:
                         torch._foreach_mul_(
                             self.optimizer.routing.muon_params,
@@ -1373,6 +1462,8 @@ class LLMTrainer:
             "last_ema_beta_eff": float(self._last_ema_beta_eff),
             "rng_state": self._capture_rng_state(),
         }
+        if self._homeo_muon_param_caps is not None:
+            payload["homeo_muon_param_caps"] = list(self._homeo_muon_param_caps)
         if self.epistemic_board is not None:
             payload["epistemic_state"] = self.epistemic_board.state_dict()
         return payload
