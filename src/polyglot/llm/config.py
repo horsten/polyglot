@@ -10,6 +10,7 @@ bits-per-byte (`bpb`) + DCLM 22-task `CORE` evaluation, and SFT task mixtures.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
+import math
 from pathlib import Path
 from typing import Any
 
@@ -397,6 +398,15 @@ class LLMTrainingConfig:
     epistemic_min_weight: float = 0.25
     epistemic_probation_capacity: int = 0  # > 0 enables bounded `no_grad` classification-only re-audit queue
 
+    # Decoupled "Muon-Focus / AdamW-Calibrate" Split-Objective Knife-Edge Token Sampling (`Probe A`):
+    muon_focus_sampling: bool = False
+    muon_focus_warmup_steps: int = 3_000
+    muon_focus_easy_floor: float = 0.30
+    muon_focus_boost: float = 2.20
+    muon_focus_margin_center: float = 0.25
+    muon_focus_margin_width: float = 1.50
+    muon_focus_outlier_floor: float = 0.50
+
     def __post_init__(self) -> None:
         if self.precision not in ("bf16", "fp16", "fp32"):
             raise ValueError(f"Unsupported precision: {self.precision!r}")
@@ -486,6 +496,34 @@ class LLMTrainingConfig:
             )
         if self.epistemic_probation_capacity < 0:
             raise ValueError("epistemic_probation_capacity must be >= 0.")
+        if not isinstance(self.muon_focus_sampling, bool):
+            raise ValueError(
+                f"muon_focus_sampling must be a bool, got {self.muon_focus_sampling!r}"
+            )
+        if (
+            isinstance(self.muon_focus_warmup_steps, bool)
+            or not isinstance(self.muon_focus_warmup_steps, int)
+            or self.muon_focus_warmup_steps < 0
+        ):
+            raise ValueError(
+                f"muon_focus_warmup_steps must be an int >= 0, got {self.muon_focus_warmup_steps!r}"
+            )
+        for fname, fval in (
+            ("muon_focus_easy_floor", self.muon_focus_easy_floor),
+            ("muon_focus_boost", self.muon_focus_boost),
+            ("muon_focus_margin_width", self.muon_focus_margin_width),
+            ("muon_focus_outlier_floor", self.muon_focus_outlier_floor),
+        ):
+            if isinstance(fval, bool) or not isinstance(fval, (int, float)) or not (math.isfinite(float(fval)) and float(fval) > 0.0):
+                raise ValueError(f"{fname} must be > 0, got {fval!r}")
+        if (
+            isinstance(self.muon_focus_margin_center, bool)
+            or not isinstance(self.muon_focus_margin_center, (int, float))
+            or not math.isfinite(float(self.muon_focus_margin_center))
+        ):
+            raise ValueError(
+                f"muon_focus_margin_center must be a finite float, got {self.muon_focus_margin_center!r}"
+            )
         self.canary_prompts = resolve_llm_canaries(self.canary_prompts)
 
 

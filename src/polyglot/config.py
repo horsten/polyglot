@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
+import math
 from pathlib import Path
 from typing import Any, Literal
 
@@ -56,6 +57,10 @@ class ModelConfig:
     decoder_loops: int = 1  # Recursive passes over inner decoder core [D_1..D_{L-2}] (`1` = standard unlooped)
     d_ff: int = 1_792
     ffn_type: FFNType = "swiglu"
+    encoder_ffn_type: FFNType | None = None
+    decoder_ffn_type: FFNType | None = None
+    encoder_d_ff: int | None = None
+    decoder_d_ff: int | None = None
     norm_type: NormType = "rmsnorm"
     norm_eps: float = 1e-6
     pos_encoding: PosEncodingType = "rope"
@@ -82,6 +87,34 @@ class ModelConfig:
             raise ValueError(f"RoPE requires an even head_dim, got {self.head_dim}.")
         if self.ffn_type not in ("swiglu", "gelu", "relu", "relu_sq"):
             raise ValueError(f"Unsupported ffn_type: {self.ffn_type!r}")
+        if isinstance(self.d_ff, bool) or not isinstance(self.d_ff, int) or self.d_ff < 1:
+            raise ValueError(f"d_ff must be an int >= 1, got {self.d_ff!r}")
+        if self.encoder_ffn_type is not None and self.encoder_ffn_type not in (
+            "swiglu",
+            "gelu",
+            "relu",
+            "relu_sq",
+        ):
+            raise ValueError(f"Unsupported encoder_ffn_type: {self.encoder_ffn_type!r}")
+        if self.decoder_ffn_type is not None and self.decoder_ffn_type not in (
+            "swiglu",
+            "gelu",
+            "relu",
+            "relu_sq",
+        ):
+            raise ValueError(f"Unsupported decoder_ffn_type: {self.decoder_ffn_type!r}")
+        if self.encoder_d_ff is not None and (
+            isinstance(self.encoder_d_ff, bool)
+            or not isinstance(self.encoder_d_ff, int)
+            or self.encoder_d_ff < 1
+        ):
+            raise ValueError(f"encoder_d_ff must be an int >= 1, got {self.encoder_d_ff!r}")
+        if self.decoder_d_ff is not None and (
+            isinstance(self.decoder_d_ff, bool)
+            or not isinstance(self.decoder_d_ff, int)
+            or self.decoder_d_ff < 1
+        ):
+            raise ValueError(f"decoder_d_ff must be an int >= 1, got {self.decoder_d_ff!r}")
         if self.norm_type not in ("rmsnorm", "layernorm"):
             raise ValueError(f"Unsupported norm_type: {self.norm_type!r}")
         if self.pos_encoding not in ("rope", "sinusoidal", "learned"):
@@ -112,6 +145,22 @@ class ModelConfig:
     @property
     def effective_kv_heads(self) -> int:
         return self.n_heads if self.n_kv_heads is None else self.n_kv_heads
+
+    @property
+    def effective_encoder_ffn_type(self) -> FFNType:
+        return self.ffn_type if self.encoder_ffn_type is None else self.encoder_ffn_type
+
+    @property
+    def effective_decoder_ffn_type(self) -> FFNType:
+        return self.ffn_type if self.decoder_ffn_type is None else self.decoder_ffn_type
+
+    @property
+    def effective_encoder_d_ff(self) -> int:
+        return self.d_ff if self.encoder_d_ff is None else self.encoder_d_ff
+
+    @property
+    def effective_decoder_d_ff(self) -> int:
+        return self.d_ff if self.decoder_d_ff is None else self.decoder_d_ff
 
 
 @dataclass
@@ -690,6 +739,15 @@ class TrainingConfig:
     carnot_min_mult: float = 0.04  # Deep-condensation multiplier floor
     carnot_monitor_pairs: int = 0  # If > 0, carve N gradient-excluded train pairs for 0-VAL-feedback Carnot
 
+    # Optional Decoupled "Muon-Focus / AdamW-Calibrate" Split-Objective Knife-Edge Token Sampling (`Probe A`):
+    muon_focus_sampling: bool = False
+    muon_focus_warmup_steps: int = 3_000
+    muon_focus_easy_floor: float = 0.30
+    muon_focus_boost: float = 2.20
+    muon_focus_margin_center: float = 0.25
+    muon_focus_margin_width: float = 1.50
+    muon_focus_outlier_floor: float = 0.50
+
     def __post_init__(self) -> None:
         if self.precision not in ("bf16", "fp16", "fp32"):
             raise ValueError(f"Unsupported precision: {self.precision!r}")
@@ -781,6 +839,34 @@ class TrainingConfig:
         ):
             raise ValueError(
                 f"carnot_monitor_pairs must be an int >= 0, got {self.carnot_monitor_pairs!r}"
+            )
+        if not isinstance(self.muon_focus_sampling, bool):
+            raise ValueError(
+                f"muon_focus_sampling must be a bool, got {self.muon_focus_sampling!r}"
+            )
+        if (
+            isinstance(self.muon_focus_warmup_steps, bool)
+            or not isinstance(self.muon_focus_warmup_steps, int)
+            or self.muon_focus_warmup_steps < 0
+        ):
+            raise ValueError(
+                f"muon_focus_warmup_steps must be an int >= 0, got {self.muon_focus_warmup_steps!r}"
+            )
+        for fname, fval in (
+            ("muon_focus_easy_floor", self.muon_focus_easy_floor),
+            ("muon_focus_boost", self.muon_focus_boost),
+            ("muon_focus_margin_width", self.muon_focus_margin_width),
+            ("muon_focus_outlier_floor", self.muon_focus_outlier_floor),
+        ):
+            if isinstance(fval, bool) or not isinstance(fval, (int, float)) or not (math.isfinite(float(fval)) and float(fval) > 0.0):
+                raise ValueError(f"{fname} must be > 0, got {fval!r}")
+        if (
+            isinstance(self.muon_focus_margin_center, bool)
+            or not isinstance(self.muon_focus_margin_center, (int, float))
+            or not math.isfinite(float(self.muon_focus_margin_center))
+        ):
+            raise ValueError(
+                f"muon_focus_margin_center must be a finite float, got {self.muon_focus_margin_center!r}"
             )
         self.canary_prompts = resolve_canary_prompts(self.canary_prompts)
 

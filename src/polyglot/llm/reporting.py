@@ -598,6 +598,10 @@ def _describe_llm_optimizer(cfg: PolyglotLLMConfig | None) -> str:
         parts.append(
             f"Epistemic(H<{t.epistemic_entropy_max:g},w>={t.epistemic_min_weight:g})"
         )
+    if getattr(t, "muon_focus_sampling", False):
+        parts.append(
+            f"MuonFocus(b={t.muon_focus_boost:g},ef={t.muon_focus_easy_floor:g})"
+        )
     return ", ".join(parts)
 
 
@@ -751,6 +755,17 @@ def extract_llm_feature_tags(
             f"Epistemic w>={t.epistemic_min_weight:g}",
             "good",
             f"Temporal Epistemic Truthiness Scoreboard (2^{t.epistemic_table_bits} slots, H<{t.epistemic_entropy_max:g}, NLL>{t.epistemic_suspect_nll:g}, γ={t.epistemic_penalty_gamma:g}{prob_str})",
+        )
+    if getattr(t, "muon_focus_sampling", False):
+        _add(
+            "Muon-Focus",
+            "good",
+            (
+                f"Decoupled Muon-Focus / AdamW-Calibrate split-readout knife-edge token sampling "
+                f"(boost={t.muon_focus_boost:g}, easy_floor={t.muon_focus_easy_floor:g}, "
+                f"outlier_floor={t.muon_focus_outlier_floor:g}, m0={t.muon_focus_margin_center:g}, "
+                f"width={t.muon_focus_margin_width:g}, warmup={t.muon_focus_warmup_steps:,})"
+            ),
         )
 
     is_d2z = (

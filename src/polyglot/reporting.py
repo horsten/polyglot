@@ -1020,6 +1020,8 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         parts.append(f"kl={t.self_distill_kl_weight:g}")
     if t.zpd_surprise_curriculum:
         parts.append("zpd")
+    if getattr(t, "muon_focus_sampling", False):
+        parts.append(f"muon_focus(b={t.muon_focus_boost:g},ef={t.muon_focus_easy_floor:g})")
     if t.secant_extrapolation != 0.0 and t.secant_prev_checkpoint:
         parts.append(f"secant={t.secant_extrapolation:+g}")
     if t.ema_shadow_decay > 0.0:
@@ -1050,8 +1052,14 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         parts.append(f"enc_loops={m.encoder_loops}({m.effective_encoder_layers}E_eff)")
     if m.decoder_loops > 1:
         parts.append(f"dec_loops={m.decoder_loops}({m.effective_decoder_layers}D_eff)")
-    if m.ffn_type != "swiglu":
-        parts.append(f"ffn={m.ffn_type}")
+    enc_ffn_t = m.effective_encoder_ffn_type
+    dec_ffn_t = m.effective_decoder_ffn_type
+    enc_dff = m.effective_encoder_d_ff
+    dec_dff = m.effective_decoder_d_ff
+    if enc_ffn_t != dec_ffn_t or enc_dff != dec_dff:
+        parts.append(f"asym_ffn(E:{enc_ffn_t}-{enc_dff},D:{dec_ffn_t}-{dec_dff})")
+    elif enc_ffn_t != "swiglu":
+        parts.append(f"ffn={enc_ffn_t}")
     if not cfg.data.extra_datasets and cfg.data.dataset_name == "Helsinki-NLP/opus-100":
         parts.append("opus100")
     return ", ".join(parts)
@@ -1176,6 +1184,17 @@ def _extract_run_feature_tags(
             "ZPD Curriculum",
             "good",
             "Zone-of-Proximal-Development token surprise reweighting [0.35, 3.8] nats",
+        )
+    if getattr(t, "muon_focus_sampling", False):
+        _add(
+            "Muon-Focus",
+            "good",
+            (
+                f"Decoupled Muon-Focus / AdamW-Calibrate split-readout knife-edge token sampling "
+                f"(boost={t.muon_focus_boost:g}, easy_floor={t.muon_focus_easy_floor:g}, "
+                f"outlier_floor={t.muon_focus_outlier_floor:g}, m0={t.muon_focus_margin_center:g}, "
+                f"width={t.muon_focus_margin_width:g}, warmup={t.muon_focus_warmup_steps:,})"
+            ),
         )
     if t.self_distill_kl_weight > 0.0:
         _add(
@@ -1311,8 +1330,21 @@ def _extract_run_feature_tags(
             "violet",
             f"Recursive inner-decoder core looped {m.decoder_loops}× with untied per-pass norms & per-pass KV caches ({m.effective_decoder_layers} effective decoder layers, +0% 2D params)",
         )
-    if m.ffn_type != "swiglu":
-        _add(f"FFN: {m.ffn_type}", "violet", f"Non-default FFN activation ({m.ffn_type})")
+    enc_ffn_t = m.effective_encoder_ffn_type
+    dec_ffn_t = m.effective_decoder_ffn_type
+    enc_dff = m.effective_encoder_d_ff
+    dec_dff = m.effective_decoder_d_ff
+    if enc_ffn_t != dec_ffn_t or enc_dff != dec_dff:
+        _add(
+            f"AsymFFN(E:{enc_ffn_t}-{enc_dff}, D:{dec_ffn_t}-{dec_dff})",
+            "violet",
+            (
+                f"Asymmetric Encoder/Decoder FFN: Encoder uses {enc_ffn_t} (d_ff={enc_dff}), "
+                f"Decoder uses {dec_ffn_t} (d_ff={dec_dff})"
+            ),
+        )
+    elif enc_ffn_t != "swiglu":
+        _add(f"FFN: {enc_ffn_t}", "violet", f"Non-default FFN activation ({enc_ffn_t})")
     eff_toks = t.max_tokens_per_batch * max(1, t.grad_accum_steps)
     if eff_toks != 32_768:
         _add(f"Batch {eff_toks // 1024}k tok", "muted", f"Non-default effective token budget ({eff_toks:,} tokens/step)")

@@ -131,10 +131,20 @@ def inspect_cmd(
     # 2. Architecture Breakdown Table
     breakdown = model.parameter_breakdown()
     total = max(1, breakdown["total"])
+    m = cfg.model
+    ffn_summary = (
+        f"E:{m.effective_encoder_ffn_type}({m.effective_encoder_d_ff})+"
+        f"D:{m.effective_decoder_ffn_type}({m.effective_decoder_d_ff})"
+        if (
+            m.effective_encoder_ffn_type != m.effective_decoder_ffn_type
+            or m.effective_encoder_d_ff != m.effective_decoder_d_ff
+        )
+        else f"d_ff={m.effective_encoder_d_ff}, {m.effective_encoder_ffn_type}"
+    )
     arch_table = Table(
         title=(
-            f"Transformer Architecture ({cfg.model.n_encoder_layers}+{cfg.model.n_decoder_layers} layers, "
-            f"d_model={cfg.model.d_model}, d_ff={cfg.model.d_ff}, {cfg.model.ffn_type}/{cfg.model.norm_type}/{cfg.model.pos_encoding})"
+            f"Transformer Architecture ({m.n_encoder_layers}+{m.n_decoder_layers} layers, "
+            f"d_model={m.d_model}, {ffn_summary}/{m.norm_type}/{m.pos_encoding})"
         ),
         border_style="blue",
     )

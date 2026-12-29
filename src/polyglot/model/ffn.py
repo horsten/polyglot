@@ -15,7 +15,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from polyglot.config import ModelConfig
+from polyglot.config import FFNType, ModelConfig
 
 
 class SwiGLUFFN(nn.Module):
@@ -73,21 +73,28 @@ class StandardFFN(nn.Module):
         return self.w_out(self.dropout(hidden))
 
 
-def build_ffn(cfg: ModelConfig) -> nn.Module:
+def build_ffn(
+    cfg: ModelConfig,
+    *,
+    ffn_type: FFNType | None = None,
+    d_ff: int | None = None,
+) -> nn.Module:
     """Factory for constructing the configured feed-forward block."""
-    if cfg.ffn_type == "swiglu":
+    eff_type = cfg.ffn_type if ffn_type is None else ffn_type
+    eff_d_ff = cfg.d_ff if d_ff is None else d_ff
+    if eff_type == "swiglu":
         return SwiGLUFFN(
             d_model=cfg.d_model,
-            d_ff=cfg.d_ff,
+            d_ff=eff_d_ff,
             dropout=cfg.dropout,
             bias=cfg.bias,
         )
-    if cfg.ffn_type in ("gelu", "relu", "relu_sq"):
+    if eff_type in ("gelu", "relu", "relu_sq"):
         return StandardFFN(
             d_model=cfg.d_model,
-            d_ff=cfg.d_ff,
-            activation=cfg.ffn_type,
+            d_ff=eff_d_ff,
+            activation=eff_type,
             dropout=cfg.dropout,
             bias=cfg.bias,
         )
-    raise ValueError(f"Unknown ffn_type: {cfg.ffn_type!r}")
+    raise ValueError(f"Unknown ffn_type: {eff_type!r}")

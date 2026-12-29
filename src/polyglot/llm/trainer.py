@@ -61,6 +61,10 @@ from polyglot.llm.tokenizer import LLMTokenizer
 from polyglot.model.causal import CausalTransformer
 from polyglot.optim import HybridMuonAdamW, LRSchedule
 from polyglot.optim.muon import _run_orthogonalizer
+from polyglot.training.focus_sampling import (
+    compute_focus_blend_rho,
+    forward_split_readout_loss,
+)
 
 # Hardware BF16 Tensor Core peak FLOP/s lookup for Model FLOPs Utilization (MFU %)
 _GPU_BF16_PEAK_FLOPS: tuple[tuple[str, float], ...] = (
@@ -165,6 +169,15 @@ class LLMTrainer:
         self.cfg = cfg
         self.console = console or Console()
         self.output_dir = Path(self.cfg.training.output_dir)
+
+        if self.cfg.training.muon_focus_sampling and (
+            self.cfg.training.epistemic_scoreboard
+            or getattr(self.cfg.training, "epistemic_enabled", False)
+        ):
+            raise ValueError(
+                "training.muon_focus_sampling=True cannot be combined with "
+                "training.epistemic_scoreboard=True."
+            )
 
         # 1. Accidental overwrite protection
         if resume_from is None:
@@ -703,6 +716,9 @@ class LLMTrainer:
         self._banner_printed = False
         self._last_tok_per_sec: float = 0.0
         self._last_mfu_pct: float = 0.0
+        self._focus_win_calls: int = 0
+        self._focus_win_knife_sum: float = 0.0
+        self._focus_win_w_max: float = 0.0
 
         self.archive_run_dir: Path | None = self._resolve_archive_run_dir()
         self._prev_latest_step: int | None = (
@@ -943,21 +959,35 @@ class LLMTrainer:
             w_lbl = torch.randint(0, vocab, (bsz, seq_len), device=self.device)
             self.model.train()
             with get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
-                if self.epistemic_board is not None:
+                if self.cfg.training.muon_focus_sampling:
+                    w_trunk = self.model(w_in, return_pre_norm_hidden=True)
+                    assert isinstance(w_trunk, torch.Tensor)
+                    w_gate = w_trunk.clone()
+                    w_logits = self.raw_model.lm_head(self.raw_model.final_norm(w_gate))
+                    w_loss = torch.nn.functional.cross_entropy(
+                        w_logits.float().reshape(-1, vocab),
+                        w_lbl.reshape(-1),
+                        ignore_index=-1,
+                    )
+                    w_loss.backward()
+                    del w_trunk, w_gate, w_logits, w_loss
+                elif self.epistemic_board is not None:
                     out = self.model(w_in, labels=w_lbl, loss_reduction="none")
                     assert out.loss is not None
                     out.loss.mean().backward()
+                    del out
                 else:
                     out = self.model(w_in, labels=w_lbl, return_logits=False)
                     assert out.loss is not None
                     out.loss.backward()
+                    del out
             self.raw_model.zero_grad(set_to_none=True)
 
             self.model.eval()
             with torch.no_grad(), get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
                 _ = self.model(w_in)
             self.model.train()
-            del w_in, w_lbl, out
+            del w_in, w_lbl
 
             if (
                 self.cfg.optim.muon_backend == "custom"
@@ -1914,6 +1944,33 @@ class LLMTrainer:
                             valid_f = (y_mb != -1).to(tok_w.dtype)
                             w_eff = tok_w * valid_f
                             mb_loss = (out.loss * w_eff).sum() / w_eff.sum().clamp_min(1.0)
+                        elif tcfg.muon_focus_sampling:
+                            x_trunk = self.model(x_mb, return_pre_norm_hidden=True)
+                            assert isinstance(x_trunk, torch.Tensor)
+                            blend_rho = compute_focus_blend_rho(
+                                step, tcfg.muon_focus_warmup_steps
+                            )
+                            mb_loss, _logits, _w_focus, focus_stats = (
+                                forward_split_readout_loss(
+                                    x_trunk,
+                                    y_mb,
+                                    norm_module=self.raw_model.final_norm,
+                                    lm_head=self.raw_model.lm_head,
+                                    ignore_index=-1,
+                                    label_smoothing=0.0,
+                                    cast_logits_fp32=True,
+                                    easy_floor=tcfg.muon_focus_easy_floor,
+                                    boost=tcfg.muon_focus_boost,
+                                    margin_center=tcfg.muon_focus_margin_center,
+                                    margin_width=tcfg.muon_focus_margin_width,
+                                    outlier_floor=tcfg.muon_focus_outlier_floor,
+                                    blend_rho=blend_rho,
+                                )
+                            )
+                            self._focus_win_calls += 1
+                            self._focus_win_knife_sum += focus_stats.knife_frac
+                            if focus_stats.w_max > self._focus_win_w_max:
+                                self._focus_win_w_max = focus_stats.w_max
                         else:
                             out = self.model(x_mb, labels=y_mb, return_logits=False)
                             assert out.loss is not None
@@ -2027,6 +2084,14 @@ class LLMTrainer:
                         train_rec["ema_beta_eff"] = round(self._last_ema_beta_eff, 6)
                     if self.epistemic_board is not None:
                         train_rec.update(self.epistemic_board.pop_window_stats())
+                    if tcfg.muon_focus_sampling:
+                        train_rec["focus_knife_frac"] = round(
+                            self._focus_win_knife_sum / max(1, self._focus_win_calls), 4
+                        )
+                        train_rec["focus_w_max"] = round(self._focus_win_w_max, 4)
+                        self._focus_win_calls = 0
+                        self._focus_win_knife_sum = 0.0
+                        self._focus_win_w_max = 0.0
 
                     self._in_critical_io = True
                     try:

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, overload
 
 import torch
 import torch.nn as nn
@@ -200,6 +200,7 @@ class CausalTransformer(nn.Module):
             elif isinstance(module, StandardFFN):
                 nn.init.normal_(module.w_out.weight, mean=0.0, std=resid_std)
 
+    @overload
     def forward(
         self,
         input_ids: torch.Tensor,
@@ -212,7 +213,39 @@ class CausalTransformer(nn.Module):
         loss_reduction: Literal["mean", "none"] = "mean",
         return_logits: bool = True,
         loss_chunk_tokens: int = 2048,
-    ) -> CausalLMOutput:
+        return_pre_norm_hidden: Literal[False] = False,
+    ) -> CausalLMOutput: ...
+
+    @overload
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        *,
+        labels: torch.Tensor | None = None,
+        ignore_index: int = -1,
+        key_padding_mask: torch.Tensor | None = None,
+        cache: CausalCache | None = None,
+        use_cache: bool = False,
+        loss_reduction: Literal["mean", "none"] = "mean",
+        return_logits: bool = True,
+        loss_chunk_tokens: int = 2048,
+        return_pre_norm_hidden: Literal[True],
+    ) -> torch.Tensor: ...
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        *,
+        labels: torch.Tensor | None = None,
+        ignore_index: int = -1,
+        key_padding_mask: torch.Tensor | None = None,
+        cache: CausalCache | None = None,
+        use_cache: bool = False,
+        loss_reduction: Literal["mean", "none"] = "mean",
+        return_logits: bool = True,
+        loss_chunk_tokens: int = 2048,
+        return_pre_norm_hidden: bool = False,
+    ) -> CausalLMOutput | torch.Tensor:
         """Run causal language model forward pass (with optional KV caching and FP32 CE loss)."""
         offset = cache.seq_len if cache is not None else 0
         x = self.token_embedding(input_ids) * self.embed_scale
@@ -331,6 +364,9 @@ class CausalTransformer(nn.Module):
 
         if next_cache is not None:
             next_cache.seq_len = offset + input_ids.size(1)
+
+        if return_pre_norm_hidden:
+            return x
 
         hidden = self.final_norm(x)
 

@@ -20,7 +20,11 @@ class EncoderLayer(nn.Module):
         self.self_attn_norm = build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps)
         self.self_attn = MultiHeadAttention(cfg, is_causal=False, is_cross_attention=False)
         self.ffn_norm = build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps)
-        self.ffn = build_ffn(cfg)
+        self.ffn = build_ffn(
+            cfg,
+            ffn_type=cfg.effective_encoder_ffn_type,
+            d_ff=cfg.effective_encoder_d_ff,
+        )
         self.resid_dropout = nn.Dropout(cfg.dropout)
 
     def forward(
@@ -57,7 +61,11 @@ class DecoderLayer(nn.Module):
         self.cross_attn = MultiHeadAttention(cfg, is_causal=False, is_cross_attention=True)
 
         self.ffn_norm = build_norm(cfg.d_model, cfg.norm_type, cfg.norm_eps)
-        self.ffn = build_ffn(cfg)
+        self.ffn = build_ffn(
+            cfg,
+            ffn_type=cfg.effective_decoder_ffn_type,
+            d_ff=cfg.effective_decoder_d_ff,
+        )
         self.resid_dropout = nn.Dropout(cfg.dropout)
         self.rope_in_cross_attention = cfg.rope_in_cross_attention
 

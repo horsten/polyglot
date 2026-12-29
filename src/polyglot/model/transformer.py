@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Literal, overload
 
 import torch
 import torch.nn as nn
@@ -245,8 +246,9 @@ class Seq2SeqTransformer(nn.Module):
         *,
         cache: DecoderCache | None = None,
         use_cache: bool = False,
+        return_pre_norm_hidden: bool = False,
     ) -> tuple[torch.Tensor, DecoderCache | None]:
-        """Run decoder stack over `tgt_ids` and return `(logits, next_cache)`."""
+        """Run decoder stack over `tgt_ids` and return `(logits_or_pre_norm_hidden, next_cache)`."""
         offset = cache.seq_len if cache is not None else 0
         x = self.decoder_embedding(tgt_ids) * self.embed_scale
         if self.decoder_pos is not None:
@@ -379,9 +381,36 @@ class Seq2SeqTransformer(nn.Module):
         if next_cache is not None:
             next_cache.seq_len = offset + tgt_ids.size(1)
 
+        if return_pre_norm_hidden:
+            return x, next_cache
+
         hidden = self.decoder_norm(x)
         logits = self.lm_head(hidden)
         return logits, next_cache
+
+    @overload
+    def forward(
+        self,
+        src_ids: torch.Tensor,
+        tgt_ids: torch.Tensor,
+        *,
+        src_mask: torch.Tensor | None = None,
+        labels: torch.Tensor | None = None,
+        label_smoothing: float = 0.0,
+        return_pre_norm_hidden: Literal[False] = False,
+    ) -> TransformerOutput: ...
+
+    @overload
+    def forward(
+        self,
+        src_ids: torch.Tensor,
+        tgt_ids: torch.Tensor,
+        *,
+        src_mask: torch.Tensor | None = None,
+        labels: torch.Tensor | None = None,
+        label_smoothing: float = 0.0,
+        return_pre_norm_hidden: Literal[True],
+    ) -> torch.Tensor: ...
 
     def forward(
         self,
@@ -391,12 +420,23 @@ class Seq2SeqTransformer(nn.Module):
         src_mask: torch.Tensor | None = None,
         labels: torch.Tensor | None = None,
         label_smoothing: float = 0.0,
-    ) -> TransformerOutput:
+        return_pre_norm_hidden: bool = False,
+    ) -> TransformerOutput | torch.Tensor:
         """Full teacher-forced training/evaluation forward pass."""
         if src_mask is None:
             src_mask = src_ids.ne(self.pad_id)
 
         encoder_out = self.encode(src_ids, src_mask=src_mask)
+        if return_pre_norm_hidden:
+            x_trunk, _ = self.decode(
+                tgt_ids,
+                encoder_out=encoder_out,
+                src_mask=src_mask,
+                use_cache=False,
+                return_pre_norm_hidden=True,
+            )
+            return x_trunk
+
         logits, _ = self.decode(tgt_ids, encoder_out=encoder_out, src_mask=src_mask, use_cache=False)
 
         loss: torch.Tensor | None = None

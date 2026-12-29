@@ -56,6 +56,10 @@ from polyglot.inference import Translator
 from polyglot.model import Seq2SeqTransformer
 from polyglot.optim import HybridMuonAdamW, LRSchedule
 from polyglot.optim.muon import _run_orthogonalizer
+from polyglot.training.focus_sampling import (
+    compute_focus_blend_rho,
+    forward_split_readout_loss,
+)
 from polyglot.training.metrics import compute_corpus_metrics, loss_to_perplexity
 
 
@@ -109,6 +113,15 @@ class Trainer:
         self.cfg = cfg
         self.console = console or Console()
         self.output_dir = Path(self.cfg.training.output_dir)
+
+        if self.cfg.training.muon_focus_sampling and (
+            self.cfg.training.self_distill_kl_weight > 0.0
+            or self.cfg.training.zpd_surprise_curriculum
+        ):
+            raise ValueError(
+                "training.muon_focus_sampling=True cannot be combined with "
+                "training.self_distill_kl_weight > 0 or training.zpd_surprise_curriculum=True."
+            )
 
         if resume_from is None:
             existing_files = [
@@ -396,6 +409,9 @@ class Trainer:
         self._last_emb_frob: float = 0.0
         self._last_adamw_frob: float = 0.0
         self._last_ema_beta_eff: float = 0.0
+        self._focus_win_calls: int = 0
+        self._focus_win_knife_sum: float = 0.0
+        self._focus_win_w_max: float = 0.0
         self._refresh_homeostatic_norms()
 
         self.scheduler = LRSchedule(self.cfg.optim, max_steps=self.cfg.training.max_steps)
@@ -565,15 +581,33 @@ class Trainer:
             w_tgt = torch.randint(1, vocab, (wb, wt), device=self.device)
             w_lbl = torch.randint(1, vocab, (wb, wt), device=self.device)
             with get_autocast_context(self.device, self.precision):
-                out = self.model(
-                    w_src,
-                    w_tgt,
-                    src_mask=w_mask,
-                    labels=w_lbl,
-                    label_smoothing=self.cfg.training.label_smoothing,
-                )
-                assert out.loss is not None
-            out.loss.backward()
+                if self.cfg.training.muon_focus_sampling:
+                    w_trunk = self.model(
+                        w_src,
+                        w_tgt,
+                        src_mask=w_mask,
+                        return_pre_norm_hidden=True,
+                    )
+                    assert isinstance(w_trunk, torch.Tensor)
+                    w_gate = w_trunk.clone()
+                    w_logits = self.raw_model.lm_head(self.raw_model.decoder_norm(w_gate))
+                    w_loss = F.cross_entropy(
+                        w_logits.reshape(-1, vocab),
+                        w_lbl.reshape(-1),
+                        ignore_index=self.tokenizer.pad_id,
+                        label_smoothing=self.cfg.training.label_smoothing,
+                    )
+                else:
+                    out = self.model(
+                        w_src,
+                        w_tgt,
+                        src_mask=w_mask,
+                        labels=w_lbl,
+                        label_smoothing=self.cfg.training.label_smoothing,
+                    )
+                    assert out.loss is not None
+                    w_loss = out.loss
+            w_loss.backward()
             self.raw_model.zero_grad(set_to_none=True)
 
             # Also pre-compile the no_grad eval forward graph so first eval step doesn't stall
@@ -595,7 +629,7 @@ class Trainer:
                         label_smoothing=self.cfg.training.label_smoothing,
                     )
             self.model.train()
-            del w_src, w_mask, w_tgt, w_lbl, out
+            del w_src, w_mask, w_tgt, w_lbl, w_loss
 
             # Warm up compiled 3D orthogonalizer for each unique matrix shape group without stepping weights
             if self.cfg.optim.muon_backend == "custom" and self.optimizer.routing.muon_params:
@@ -1060,7 +1094,48 @@ class Trainer:
         return lam * (ul_tok.sum() / valid_count)
 
     def _compute_microbatch_loss(self, mb: Seq2SeqBatch, step: int = 0) -> torch.Tensor:
-        """Compute training loss (standard CE, optional Epoch-1 anti-skip unlikelihood, or ZPD/KL)."""
+        """Compute training loss (standard CE, split-readout Muon-Focus, anti-skip, or ZPD/KL)."""
+        if self.cfg.training.muon_focus_sampling:
+            tcfg = self.cfg.training
+            if tcfg.self_distill_kl_weight > 0.0 or tcfg.zpd_surprise_curriculum:
+                raise ValueError(
+                    "training.muon_focus_sampling=True cannot be combined with "
+                    "training.self_distill_kl_weight > 0 or training.zpd_surprise_curriculum=True."
+                )
+            x_trunk = self.model(
+                mb.src_ids,
+                mb.tgt_ids,
+                src_mask=mb.src_mask,
+                return_pre_norm_hidden=True,
+            )
+            assert isinstance(x_trunk, torch.Tensor)
+            blend_rho = compute_focus_blend_rho(step, tcfg.muon_focus_warmup_steps)
+            unif_loss, logits, _w_focus, focus_stats = forward_split_readout_loss(
+                x_trunk,
+                mb.labels,
+                norm_module=self.raw_model.decoder_norm,
+                lm_head=self.raw_model.lm_head,
+                ignore_index=self.tokenizer.pad_id,
+                label_smoothing=tcfg.label_smoothing,
+                cast_logits_fp32=False,
+                easy_floor=tcfg.muon_focus_easy_floor,
+                boost=tcfg.muon_focus_boost,
+                margin_center=tcfg.muon_focus_margin_center,
+                margin_width=tcfg.muon_focus_margin_width,
+                outlier_floor=tcfg.muon_focus_outlier_floor,
+                blend_rho=blend_rho,
+            )
+            self._focus_win_calls += 1
+            self._focus_win_knife_sum += focus_stats.knife_frac
+            if focus_stats.w_max > self._focus_win_w_max:
+                self._focus_win_w_max = focus_stats.w_max
+            lam_skip = self._antiskip_weight(step)
+            if lam_skip > 0.0:
+                return unif_loss + self._compute_antiskip_unlikelihood(
+                    logits, mb.labels, lam_skip
+                )
+            return unif_loss
+
         out = self.model(
             mb.src_ids,
             mb.tgt_ids,
@@ -1517,6 +1592,14 @@ class Trainer:
                             train_rec["ema_beta_eff"] = round(getattr(self, "_last_ema_beta_eff", 0.0), 6)
                         if self.cfg.training.antiskip_lambda > 0.0:
                             train_rec["antiskip_lam"] = round(self._antiskip_weight(step), 5)
+                        if self.cfg.training.muon_focus_sampling:
+                            train_rec["focus_knife_frac"] = round(
+                                self._focus_win_knife_sum / max(1, self._focus_win_calls), 4
+                            )
+                            train_rec["focus_w_max"] = round(self._focus_win_w_max, 4)
+                            self._focus_win_calls = 0
+                            self._focus_win_knife_sum = 0.0
+                            self._focus_win_w_max = 0.0
                         self._log_metrics(train_rec)
                     finally:
                         self._in_critical_io = False
