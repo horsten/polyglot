@@ -186,6 +186,68 @@ def default_sft_sample_prompts() -> list[dict[str, Any]]:
     ]
 
 
+def parse_token_count(
+    value: int | float | str | None,
+    *,
+    field_name: str = "token_count",
+    binary: bool = True,
+) -> int:
+    """Parse an integer or human-readable token count (`524288`, `'512k'`, `'1M'`, `'2B'`).
+
+    When `binary=True` (used for power-of-two batch sizes such as `total_batch_size` and
+    `batch_scale_ref_tokens`), `'k'`/`'m'`/`'g'` use `1024` multiples (`'512k' -> 524,288`,
+    `'32k' -> 32,768`, `'1M' -> 1,048,576`). When `binary=False` (used for `max_tokens`),
+    `'k'`/`'m'`/`'b'`/`'g'` default to decimal (`10^3`, `10^6`, `10^9`) while `'ki'`/`'mi'`/`'gi'`
+    explicitly request `1024` powers.
+    """
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} cannot be a bool, got {value!r}")
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        if not math.isfinite(value) or not float(value).is_integer():
+            raise ValueError(f"{field_name} must be an integer token count, got {value!r}")
+        return int(value)
+    raw = str(value).strip().replace("_", "").replace(",", "")
+    if not raw or raw.lower() in ("none", "null"):
+        return 0
+    sign = 1
+    if raw[0] in "+-":
+        if raw[0] == "-":
+            sign = -1
+        raw = raw[1:].strip()
+    lower = raw.lower()
+    mult = 1
+    num_str = lower
+    for suffix, bin_m, dec_m in (
+        ("ki", 1024, 1024),
+        ("mi", 1024**2, 1024**2),
+        ("gi", 1024**3, 1024**3),
+        ("bi", 1024**3, 1024**3),
+        ("kd", 1_000, 1_000),
+        ("md", 1_000_000, 1_000_000),
+        ("gd", 1_000_000_000, 1_000_000_000),
+        ("bd", 1_000_000_000, 1_000_000_000),
+        ("k", 1024, 1_000),
+        ("m", 1024**2, 1_000_000),
+        ("g", 1024**3, 1_000_000_000),
+        ("b", 1024**3, 1_000_000_000),
+    ):
+        if lower.endswith(suffix):
+            mult = bin_m if binary else dec_m
+            num_str = lower[: -len(suffix)].strip()
+            break
+    try:
+        val_f = float(num_str) * float(mult) * float(sign)
+    except ValueError as exc:
+        raise ValueError(f"Invalid {field_name} value: {value!r}") from exc
+    if not math.isfinite(val_f):
+        raise ValueError(f"{field_name} must be finite, got {value!r}")
+    return int(round(val_f))
+
+
 def resolve_sft_output_dir(
     base_checkpoint: str | Path,
     output_dir: str | None = None,
@@ -777,8 +839,13 @@ class LLMTrainingConfig:
     fused_post_step: bool
     loss_chunk_tokens: int
     max_steps: int
+    max_tokens: int
     device_batch_size: int
     grad_accum_steps: int
+    total_batch_size: int
+    batch_scale_ref_tokens: int
+    batch_lr_scale_power: float
+    batch_ema_scale_power: float
     max_grad_norm: float
     log_every: int
     eval_every: int
@@ -831,8 +898,13 @@ class LLMTrainingConfig:
         fused_post_step: bool = True,
         loss_chunk_tokens: int = 2048,
         max_steps: int = 10_000,
+        max_tokens: int | str | None = 0,
         device_batch_size: int = 32,
         grad_accum_steps: int = 1,
+        total_batch_size: int | str | None = 0,
+        batch_scale_ref_tokens: int | str | None = 0,
+        batch_lr_scale_power: float = 0.5,
+        batch_ema_scale_power: float = 0.5,
         max_grad_norm: float = 0.0,
         log_every: int = 25,
         eval_every: int = 250,
@@ -888,8 +960,21 @@ class LLMTrainingConfig:
         self.fused_post_step = fused_post_step
         self.loss_chunk_tokens = int(loss_chunk_tokens)
         self.max_steps = int(max_steps)
+        self.max_tokens = parse_token_count(
+            max_tokens, field_name="training.max_tokens", binary=False
+        )
         self.device_batch_size = int(device_batch_size)
         self.grad_accum_steps = int(grad_accum_steps)
+        self.total_batch_size = parse_token_count(
+            total_batch_size, field_name="training.total_batch_size", binary=True
+        )
+        self.batch_scale_ref_tokens = parse_token_count(
+            batch_scale_ref_tokens,
+            field_name="training.batch_scale_ref_tokens",
+            binary=True,
+        )
+        self.batch_lr_scale_power = float(batch_lr_scale_power)
+        self.batch_ema_scale_power = float(batch_ema_scale_power)
         self.max_grad_norm = float(max_grad_norm)
         self.log_every = int(log_every)
         self.eval_every = int(eval_every)
@@ -966,6 +1051,24 @@ class LLMTrainingConfig:
             raise ValueError(f"device_batch_size must be >= 1, got {self.device_batch_size}")
         if self.grad_accum_steps < 1:
             raise ValueError(f"grad_accum_steps must be >= 1, got {self.grad_accum_steps}")
+        if self.total_batch_size < -1:
+            raise ValueError(
+                f"total_batch_size must be >= 0 (or -1 to use grad_accum_steps), got {self.total_batch_size}"
+            )
+        if self.max_tokens < 0:
+            raise ValueError(f"max_tokens must be >= 0, got {self.max_tokens}")
+        if self.batch_scale_ref_tokens < 0:
+            raise ValueError(
+                f"batch_scale_ref_tokens must be >= 0, got {self.batch_scale_ref_tokens}"
+            )
+        if not math.isfinite(self.batch_lr_scale_power) or self.batch_lr_scale_power < 0.0:
+            raise ValueError(
+                f"batch_lr_scale_power must be finite and >= 0, got {self.batch_lr_scale_power}"
+            )
+        if not math.isfinite(self.batch_ema_scale_power) or self.batch_ema_scale_power < 0.0:
+            raise ValueError(
+                f"batch_ema_scale_power must be finite and >= 0, got {self.batch_ema_scale_power}"
+            )
         if not (0.0 <= self.ema_shadow_decay < 1.0):
             raise ValueError(f"ema_shadow_decay must be in [0, 1), got {self.ema_shadow_decay}")
         if (
@@ -1384,6 +1487,31 @@ class PolyglotLLMConfig:
                 f"data.seq_len ({self.data.seq_len}) cannot exceed "
                 f"model.max_seq_len ({self.model.max_seq_len})."
             )
+        if not getattr(self.data, "_inherit_base_seq_len", False):
+            self.sync_batch_geometry()
+
+    def sync_batch_geometry(self) -> None:
+        """Resolve `grad_accum_steps` from `total_batch_size` and `max_steps` from `max_tokens`."""
+        micro_tokens = int(self.training.device_batch_size) * int(self.data.seq_len)
+        if micro_tokens < 1:
+            raise ValueError(
+                f"device_batch_size * seq_len must be >= 1, got {micro_tokens}"
+            )
+        if self.training.total_batch_size > 0:
+            if self.training.total_batch_size % micro_tokens != 0:
+                raise ValueError(
+                    f"training.total_batch_size ({self.training.total_batch_size:,}) must be an exact "
+                    f"multiple of device_batch_size * data.seq_len "
+                    f"({self.training.device_batch_size} * {self.data.seq_len} = {micro_tokens:,} tokens)."
+                )
+            self.training.grad_accum_steps = (
+                self.training.total_batch_size // micro_tokens
+            )
+        if self.training.max_tokens > 0:
+            tok_step = micro_tokens * int(self.training.grad_accum_steps)
+            self.training.max_steps = max(
+                1, int(round(float(self.training.max_tokens) / float(tok_step)))
+            )
 
     def _sync_storage_derived_defaults(self) -> None:
         """Route un-overridden cold cache and archive directories through `self.storage`."""
@@ -1407,6 +1535,51 @@ class PolyglotLLMConfig:
             * int(self.data.seq_len)
             * int(self.training.grad_accum_steps)
         )
+
+    @property
+    def batch_ratio(self) -> float:
+        ref = int(self.training.batch_scale_ref_tokens)
+        if ref <= 0:
+            return 1.0
+        return float(self.tokens_per_step) / float(ref)
+
+    @property
+    def batch_lr_scale(self) -> float:
+        if int(self.training.batch_scale_ref_tokens) <= 0:
+            return 1.0
+        p = float(self.training.batch_lr_scale_power)
+        return float(self.batch_ratio**p) if p > 0.0 else 1.0
+
+    @property
+    def batch_ema_horizon_scale(self) -> float:
+        if int(self.training.batch_scale_ref_tokens) <= 0:
+            return 1.0
+        p = float(self.training.batch_ema_scale_power)
+        return float(self.batch_ratio**p) if p > 0.0 else 1.0
+
+    @property
+    def effective_muon_lr(self) -> float:
+        return float(self.optim.muon_lr) * self.batch_lr_scale
+
+    @property
+    def effective_adamw_lr(self) -> float:
+        return float(self.optim.adamw_lr) * self.batch_lr_scale
+
+    @property
+    def effective_ema_shadow_decay(self) -> float:
+        base = float(self.training.ema_shadow_decay)
+        if not (0.0 < base < 1.0):
+            return base
+        scale = self.batch_ema_horizon_scale
+        return float(base**scale) if scale != 1.0 else base
+
+    @property
+    def effective_muon_torch_beta(self) -> float:
+        base = float(self.optim.muon_torch_beta)
+        if not (0.0 < base < 1.0):
+            return base
+        scale = self.batch_ema_horizon_scale
+        return float(base**scale) if scale != 1.0 else base
 
     def to_dict(self) -> dict[str, Any]:
         raw = asdict(self)

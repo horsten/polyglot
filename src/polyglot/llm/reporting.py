@@ -1659,6 +1659,11 @@ def backfill_llm_core_for_runs(
                 arch_key = json.dumps(ckpt_cfg.to_dict().get("model", {}), sort_keys=True)
                 cached_model = reusable_models.get(arch_key)
                 if cached_model is None:
+                    if reusable_models:
+                        reusable_models.clear()
+                        gc.collect()
+                        if getattr(dev, "type", "") == "cuda":
+                            torch.cuda.empty_cache()
                     loaded_model.to(dev)
                     loaded_model.eval()
                     reusable_models[arch_key] = loaded_model

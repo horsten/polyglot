@@ -33,7 +33,7 @@ from polyglot.llm.chat import (
 )
 from polyglot.llm.chat_web import serve_chat_web
 from polyglot.llm.checkpoint import load_llm_checkpoint
-from polyglot.llm.config import default_llm_canaries, load_llm_config
+from polyglot.llm.config import default_llm_canaries, load_llm_config, parse_token_count
 from polyglot.llm.data import (
     build_fixed_eval_batches,
     discover_climbmix_shards,
@@ -92,6 +92,29 @@ def train_cmd(
         int | None,
         typer.Option("--max-steps", help="Explicit training step horizon override."),
     ] = None,
+    max_tokens: Annotated[
+        str | None,
+        typer.Option(
+            "--max-tokens",
+            help="Token-denominated horizon override (e.g. '200M', '2B', '196608000') -> auto-computes max_steps.",
+        ),
+    ] = None,
+    total_batch_size: Annotated[
+        str | None,
+        typer.Option(
+            "--total-batch-size",
+            "-B",
+            help="Superbatch tokens per optimizer step (e.g. '512k', '524288', '128k') -> auto-computes grad_accum_steps.",
+        ),
+    ] = None,
+    device_batch_size: Annotated[
+        int | None,
+        typer.Option("--device-batch-size", "-b", help="Per-GPU micro-batch size in sequences."),
+    ] = None,
+    grad_accum_steps: Annotated[
+        int | None,
+        typer.Option("--grad-accum-steps", help="Explicit gradient accumulation micro-steps."),
+    ] = None,
     set_overrides: Annotated[
         list[str] | None,
         typer.Option("--set", "-s", help="Repeatable 'section.key=value' config overrides."),
@@ -111,12 +134,29 @@ def train_cmd(
         cfg.training.output_dir = str(output_dir)
     if device is not None:
         cfg.training.device = device
+    if device_batch_size is not None:
+        cfg.training.device_batch_size = int(device_batch_size)
+    if grad_accum_steps is not None:
+        cfg.training.grad_accum_steps = int(grad_accum_steps)
+        if total_batch_size is None:
+            cfg.training.total_batch_size = 0
+    if total_batch_size is not None:
+        cfg.training.total_batch_size = parse_token_count(
+            total_batch_size, field_name="--total-batch-size", binary=True
+        )
+    if max_tokens is not None:
+        cfg.training.max_tokens = parse_token_count(
+            max_tokens, field_name="--max-tokens", binary=False
+        )
     if max_steps is not None:
         cfg.training.max_steps = int(max_steps)
+        if max_tokens is None:
+            cfg.training.max_tokens = 0
     if no_compile:
         cfg.training.compile = False
 
     try:
+        cfg.sync_batch_geometry()
         trainer = LLMTrainer(
             cfg,
             resume_from=resume,
@@ -139,6 +179,22 @@ def profile_cmd(
     device: Annotated[
         str | None,
         typer.Option("--device", "-d", help="Target device ('auto', '5090', '4090', 'cuda:0', 'cpu')."),
+    ] = None,
+    total_batch_size: Annotated[
+        str | None,
+        typer.Option(
+            "--total-batch-size",
+            "-B",
+            help="Superbatch tokens per optimizer step (e.g. '512k', '524288', '128k') -> auto-computes grad_accum_steps.",
+        ),
+    ] = None,
+    device_batch_size: Annotated[
+        int | None,
+        typer.Option("--device-batch-size", "-b", help="Per-GPU micro-batch size in sequences."),
+    ] = None,
+    grad_accum_steps: Annotated[
+        int | None,
+        typer.Option("--grad-accum-steps", help="Explicit gradient accumulation micro-steps."),
     ] = None,
     set_overrides: Annotated[
         list[str] | None,
@@ -225,10 +281,21 @@ def profile_cmd(
     cfg = load_llm_config(config, overrides=set_overrides)
     if device is not None:
         cfg.training.device = device
+    if device_batch_size is not None:
+        cfg.training.device_batch_size = int(device_batch_size)
+    if grad_accum_steps is not None:
+        cfg.training.grad_accum_steps = int(grad_accum_steps)
+        if total_batch_size is None:
+            cfg.training.total_batch_size = 0
+    if total_batch_size is not None:
+        cfg.training.total_batch_size = parse_token_count(
+            total_batch_size, field_name="--total-batch-size", binary=True
+        )
     if no_compile:
         cfg.training.compile = False
 
     try:
+        cfg.sync_batch_geometry()
         report = run_profile_suite(
             cfg,
             config_path=config,
@@ -812,6 +879,22 @@ def sft_cmd(
         int | None,
         typer.Option("--max-steps", help="Explicit SFT step budget (-1 = 1 full epoch over mixture)."),
     ] = None,
+    total_batch_size: Annotated[
+        str | None,
+        typer.Option(
+            "--total-batch-size",
+            "-B",
+            help="Superbatch packed tokens per optimizer step (e.g. '512k', '128k') -> auto-computes grad_accum_steps.",
+        ),
+    ] = None,
+    device_batch_size: Annotated[
+        int | None,
+        typer.Option("--device-batch-size", "-b", help="Per-GPU micro-batch size in sequences."),
+    ] = None,
+    grad_accum_steps: Annotated[
+        int | None,
+        typer.Option("--grad-accum-steps", help="Explicit gradient accumulation micro-steps."),
+    ] = None,
     lr_frac: Annotated[
         float | None,
         typer.Option("--lr-frac", help="Initial LR fraction multiplying base pretrained Muon/AdamW LRs."),
@@ -851,6 +934,16 @@ def sft_cmd(
         sft_cfg.training.output_dir = str(output_dir)
     if device is not None:
         sft_cfg.training.device = device
+    if device_batch_size is not None:
+        sft_cfg.training.device_batch_size = int(device_batch_size)
+    if grad_accum_steps is not None:
+        sft_cfg.training.grad_accum_steps = int(grad_accum_steps)
+        if total_batch_size is None:
+            sft_cfg.training.total_batch_size = 0
+    if total_batch_size is not None:
+        sft_cfg.training.total_batch_size = parse_token_count(
+            total_batch_size, field_name="--total-batch-size", binary=True
+        )
     if max_steps is not None:
         sft_cfg.training.max_steps = int(max_steps)
     if lr_frac is not None:

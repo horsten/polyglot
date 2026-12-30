@@ -724,16 +724,16 @@ def _apply_ema_belay_only(
                         trainer._ema_adamw_live, adamw_shad, min(1.0, lr_a * pull)
                     )
 
-            raw_beta = float(trainer.cfg.training.ema_shadow_decay)
+            raw_beta = float(trainer._eff_ema_shadow_decay)
             sync_pow = float(trainer.cfg.training.ema_action_sync_power)
             if (
                 sync_pow > 0.0
                 and step >= trainer.cfg.optim.warmup_steps
-                and trainer.cfg.optim.muon_lr > 0.0
+                and trainer._eff_muon_lr > 0.0
                 and lr_m > 0.0
             ):
                 m_ratio = min(
-                    1.0, max(1e-6, lr_m / float(trainer.cfg.optim.muon_lr))
+                    1.0, max(1e-6, lr_m / float(trainer._eff_muon_lr))
                 )
                 alpha_eff = (1.0 - raw_beta) * (m_ratio**sync_pow)
                 raw_beta = min(
@@ -797,8 +797,8 @@ def _run_uninstrumented_step(
             autocast_ctx=get_autocast_context(trainer.device, trainer.precision),  # type: ignore[arg-type]
         )
 
-    for _ in range(accum_steps):
-        x_mb, y_mb = trainer._next_microbatch(stream_iter)
+    x_mb, y_mb = trainer._next_microbatch(stream_iter)
+    for mb_idx in range(accum_steps):
         with get_autocast_context(trainer.device, trainer.precision):  # type: ignore[arg-type]
             if trainer.epistemic_board is not None:
                 out = trainer.model(x_mb, labels=y_mb, loss_reduction="none")
@@ -839,6 +839,8 @@ def _run_uninstrumented_step(
                 mb_loss = out.loss
             scaled_loss = mb_loss * inv_accum if accum_steps > 1 else mb_loss
         trainer.grad_scaler.scale(scaled_loss).backward()
+        if mb_idx + 1 < accum_steps:
+            x_mb, y_mb = trainer._next_microbatch(stream_iter)
         window_loss_gpu += scaled_loss.detach().float()
 
     if trainer.grad_scaler.is_enabled():

@@ -21,7 +21,7 @@ from polyglot.llm import chat as llm_chat
 from polyglot.llm.chat import CHATCORE_ALL_TASKS
 from polyglot.llm.config import (
     LLMDataConfig, LLMSFTDataPhaseConfig, LLMSFTTrainingPhaseConfig, LLMTrainingConfig,
-    PolyglotLLMConfig, default_sft_sample_prompts, resolve_sft_output_dir,
+    PolyglotLLMConfig, default_sft_sample_prompts, parse_token_count, resolve_sft_output_dir,
 )
 from polyglot.llm.sft import HubDataset, Task, carve_out_sft_carnot_monitor
 from polyglot.llm.tokenizer import LLMTokenizer
@@ -115,8 +115,13 @@ class LLMSFTTrainingConfig:
     fused_post_step: bool = True
     loss_chunk_tokens: int = 2048
     max_steps: int = -1
+    max_tokens: int = 0
     device_batch_size: int = 8
     grad_accum_steps: int = 4
+    total_batch_size: int = 0
+    batch_scale_ref_tokens: int = 0
+    batch_lr_scale_power: float = 0.5
+    batch_ema_scale_power: float = 0.5
     max_grad_norm: float = 0.0
     ema_shadow_decay: float | None = None
     ema_elastic_pull: float | None = None
@@ -141,6 +146,9 @@ class LLMSFTTrainingConfig:
             raise ValueError(f"training.seamless must be a bool, got {self.seamless!r}")
         if isinstance(self.carnot_monitor_convs, bool) or not isinstance(self.carnot_monitor_convs, int) or self.carnot_monitor_convs < 0:
             raise ValueError(f"training.carnot_monitor_convs must be an int >= 0, got {self.carnot_monitor_convs!r}")
+        self.total_batch_size = parse_token_count(self.total_batch_size, field_name="training.total_batch_size", binary=True)
+        self.max_tokens = parse_token_count(self.max_tokens, field_name="training.max_tokens", binary=False)
+        self.batch_scale_ref_tokens = parse_token_count(self.batch_scale_ref_tokens, field_name="training.batch_scale_ref_tokens", binary=True)
         if self.precision not in ("bf16", "fp16", "fp32"):
             raise ValueError(f"Unsupported precision: {self.precision!r}")
         if self.device_batch_size < 1 or self.grad_accum_steps < 1 or self.val_batches < 1:
@@ -156,15 +164,14 @@ class LLMSFTTrainingConfig:
 _DATA_FIELD_NAMES = frozenset(f.name for f in fields(LLMSFTDataConfig))
 _OPTIM_FIELD_NAMES = frozenset(f.name for f in fields(LLMSFTOptimConfig))
 _TRAINING_FIELD_NAMES = frozenset(f.name for f in fields(LLMSFTTrainingConfig))
-_WSD_OPTIM_FIELDS = frozenset(
-    {"warmstart_optimizer", "init_lr_frac", "warmup_ratio", "warmdown_ratio", "final_lr_frac"}
-)
+_WSD_OPTIM_FIELDS = frozenset({"warmstart_optimizer", "init_lr_frac", "warmup_ratio", "warmdown_ratio", "final_lr_frac"})
 _OPTIONAL_OPTIM_ATTRS = tuple(sorted(_OPTIM_FIELD_NAMES - _WSD_OPTIM_FIELDS - {"muon_weight_decay", "adamw_weight_decay"}))
 _SHARED_TRAIN_KWARGS = (
     "output_dir", "archive_dir", "seed", "device", "precision", "compile", "deterministic",
-    "fused_post_step", "loss_chunk_tokens", "max_steps", "device_batch_size", "grad_accum_steps",
-    "max_grad_norm", "log_every", "eval_every", "save_every", "core_every", "core_max_per_task",
-    "sample_max_new_tokens",
+    "fused_post_step", "loss_chunk_tokens", "max_steps", "max_tokens", "device_batch_size",
+    "grad_accum_steps", "total_batch_size", "batch_scale_ref_tokens", "batch_lr_scale_power",
+    "batch_ema_scale_power", "max_grad_norm", "log_every", "eval_every", "save_every",
+    "core_every", "core_max_per_task", "sample_max_new_tokens",
 )
 
 
@@ -235,11 +242,7 @@ class LLMSFTConfig:
             for k, v in raw["sft"].items():
                 cls._route_flat_field(k, v, data_dict, optim_dict, training_dict)
 
-        storage_cfg = (
-            StorageConfig.from_dict(raw["storage"])
-            if isinstance(raw.get("storage"), Mapping)
-            else StorageConfig()
-        )
+        storage_cfg = StorageConfig.from_dict(raw["storage"]) if isinstance(raw.get("storage"), Mapping) else StorageConfig()
         for key, val in raw.items():
             if key not in ("data", "optim", "training", "sft", "model", "storage"):
                 cls._route_flat_field(key, val, data_dict, optim_dict, training_dict)

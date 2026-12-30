@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace as dc_replace
 import datetime as dt
 import gc
 import json
@@ -354,6 +355,9 @@ class LLMTrainer:
                     self.restored_live_weights = True
             self._merge_base_config_for_sft(base_llm_cfg)
 
+        # Resolve superbatch `total_batch_size -> grad_accum_steps` & `max_tokens -> max_steps`
+        self.cfg.sync_batch_geometry()
+
         # 3. Tokenizer loading & vocab_size sync
         if tokenizer is not None:
             self.tokenizer = tokenizer
@@ -562,20 +566,30 @@ class LLMTrainer:
             self.base_step if (self.is_sft and self.seamless) else 0
         )
 
-        # 6. Optimizer & Scheduler
+        # 6. Optimizer & Scheduler (applying optional Power-Lines / Belay superbatch scaling idempotently)
         self.use_compile = bool(
             self.cfg.training.compile and self.device.type == "cuda"
         )
+        self._eff_muon_lr: float = self.cfg.effective_muon_lr
+        self._eff_adamw_lr: float = self.cfg.effective_adamw_lr
+        self._eff_torch_beta: float = self.cfg.effective_muon_torch_beta
+        self._eff_ema_shadow_decay: float = self.cfg.effective_ema_shadow_decay
+        self._eff_optim_cfg: OptimConfig = dc_replace(
+            self.cfg.optim,
+            muon_lr=self._eff_muon_lr,
+            adamw_lr=self._eff_adamw_lr,
+            muon_torch_beta=self._eff_torch_beta,
+        )
         self.optimizer = HybridMuonAdamW(
             self.raw_model,
-            self.cfg.optim,
+            self._eff_optim_cfg,
             compile_muon=self.use_compile,
         )
         if resume_opt_state is not None:
             self.optimizer.load_state_dict(resume_opt_state)
 
         self.scheduler = LRSchedule(
-            self.cfg.optim,
+            self._eff_optim_cfg,
             max_steps=max(1, int(self.cfg.training.max_steps)),
         )
         self.grad_scaler = torch.amp.GradScaler(
@@ -1613,21 +1627,21 @@ class LLMTrainer:
             cc_tag = ",1-c" if ocfg.muon_torch_carnot_coupled else ""
             if ocfg.muon_torch_trace_norm:
                 muon_tags.append(
-                    f"torch_trace(a={ocfg.muon_torch_alpha:g},b={ocfg.muon_torch_beta:g}{rms_tag}{cc_tag})"
+                    f"torch_trace(a={ocfg.muon_torch_alpha:g},b={self._eff_torch_beta:g}{rms_tag}{cc_tag})"
                 )
             else:
                 muon_tags.append(
-                    f"torch(s={ocfg.muon_torch_simmer:g},g={ocfg.muon_torch_gain:g},b={ocfg.muon_torch_beta:g}{rms_tag}{cc_tag})"
+                    f"torch(s={ocfg.muon_torch_simmer:g},g={ocfg.muon_torch_gain:g},b={self._eff_torch_beta:g}{rms_tag}{cc_tag})"
                 )
         if ocfg.muon_tikhonov_gate > 0.0:
             muon_tags.append(f"tikhonov={ocfg.muon_tikhonov_gate:g}")
         table.add_row(
             "Muon (2D Matrices)",
-            f"{routing.muon_numel:,} ({routing.muon_percentage:.1f}%) across {len(routing.muon_params)} matrices | lr={ocfg.muon_lr} ({', '.join(muon_tags)})",
+            f"{routing.muon_numel:,} ({routing.muon_percentage:.1f}%) across {len(routing.muon_params)} matrices | lr={self._eff_muon_lr:g} ({', '.join(muon_tags)})",
         )
         table.add_row(
             "AdamW (Embeds & Norms)",
-            f"{routing.adamw_numel:,} ({100.0 - routing.muon_percentage:.1f}%) | lr={ocfg.adamw_lr} (decay={routing.adamw_decay_numel:,}, nodecay={routing.adamw_nodecay_numel:,})",
+            f"{routing.adamw_numel:,} ({100.0 - routing.muon_percentage:.1f}%) | lr={self._eff_adamw_lr:g} (decay={routing.adamw_decay_numel:,}, nodecay={routing.adamw_nodecay_numel:,})",
         )
         if self.is_sft:
             train_n = len(self.train_dataset) if self.train_dataset is not None else 0
@@ -1664,6 +1678,14 @@ class LLMTrainer:
                 f"{tcfg.device_batch_size} x {self.cfg.data.seq_len} x {tcfg.grad_accum_steps} = {tok_per_step:,} tok/step | "
                 f"{self.start_step:,} -> {tcfg.max_steps:,} steps ({horizon_tokens / 1e6:,.1f}M tok, {tok_circuit_ratio:.1f} tok:circuit_param)",
             )
+        if tcfg.batch_scale_ref_tokens > 0:
+            table.add_row(
+                "Superbatch Scaling",
+                f"B/B_ref={self.cfg.batch_ratio:.2f}x ({tok_per_step:,}/{tcfg.batch_scale_ref_tokens:,} tok) | "
+                f"lr_scale={self.cfg.batch_lr_scale:.4f}x (p={tcfg.batch_lr_scale_power:g}) | "
+                f"EMA={tcfg.ema_shadow_decay:g}->{self._eff_ema_shadow_decay:.6f}, "
+                f"torch_b={ocfg.muon_torch_beta:g}->{self._eff_torch_beta:.6f} (p={tcfg.batch_ema_scale_power:g})",
+            )
 
         homeo_parts = []
         if self.homeo_muon_cap > 0.0:
@@ -1683,8 +1705,8 @@ class LLMTrainer:
         table.add_row("Law-12 Homeostatic Caps", homeo_desc)
 
         ema_desc = (
-            f"EMA decay={tcfg.ema_shadow_decay:g}, pull={tcfg.ema_elastic_pull:g}"
-            if tcfg.ema_shadow_decay > 0.0
+            f"EMA decay={self._eff_ema_shadow_decay:g}, pull={tcfg.ema_elastic_pull:g}"
+            if self._eff_ema_shadow_decay > 0.0
             else "EMA off"
         )
         if tcfg.carnot_control:
@@ -1785,14 +1807,14 @@ class LLMTrainer:
                 with torch.no_grad():
                     b_live = [p.detach().clone() for p in self._ema_live_params]
                     b_shad = [s.detach().clone() for s in self._ema_shadow_fp32]
-                    self._post_lr_m_t.fill_(float(self.cfg.optim.muon_lr))
-                    self._post_lr_a_t.fill_(float(self.cfg.optim.adamw_lr))
+                    self._post_lr_m_t.fill_(float(self._eff_muon_lr))
+                    self._post_lr_a_t.fill_(float(self._eff_adamw_lr))
                     self._post_pull_m_t.fill_(0.0004)
                     self._post_pull_a_t.fill_(0.00004)
-                    self._post_omb_t.fill_(1.0 - float(self.cfg.training.ema_shadow_decay))
+                    self._post_omb_t.fill_(1.0 - float(self._eff_ema_shadow_decay))
                     self._post_pull_m_f = 0.0004
                     self._post_pull_a_f = 0.00004
-                    self._post_omb_f = 1.0 - float(self.cfg.training.ema_shadow_decay)
+                    self._post_omb_f = 1.0 - float(self._eff_ema_shadow_decay)
                     self._fused_post_step_fn(
                         self._ema_muon_live,
                         self._ema_muon_shadow,
@@ -1953,38 +1975,49 @@ class LLMTrainer:
         thermal_gap: float,
     ) -> tuple[float, float]:
         """Update 1D piecewise Carnot lever `c` with `eval_every`-invariant continuous-time scaling."""
+        tcfg = self.cfg.training
+        tok_per_step = max(1, int(self.cfg.tokens_per_step))
+        if tok_per_step > 32_768 or tcfg.batch_scale_ref_tokens > 0:
+            ref_step_tok = (
+                float(tcfg.batch_scale_ref_tokens)
+                if tcfg.batch_scale_ref_tokens > 0
+                else 32_768.0
+            )
+            steps_per_1k = max(1.0, (1000.0 * ref_step_tok) / float(tok_per_step))
+        else:
+            steps_per_1k = 1000.0
+        lookback_steps = max(1, int(round(2.0 * steps_per_1k)))
+
         hist = self._carnot_val_history
         has_prev = bool(hist)
         last_step = hist[-1][0] if has_prev else 0
         if self.is_sft:
             dt_k = (
-                min(2.0, max(0.05, (done_step - last_step) / 1000.0))
+                min(2.0, max(0.05, (done_step - last_step) / steps_per_1k))
                 if (has_prev and done_step > last_step)
                 else 1.0
             )
         else:
             dt_k = (
-                min(2.0, max(0.05, (done_step - last_step) / 1000.0))
+                min(2.0, max(0.05, (done_step - last_step) / steps_per_1k))
                 if last_step > 0
                 else 1.0
             )
 
         if has_prev:
-            # Anchor finite-difference progress over a ~2k-3k step physical window regardless of eval_every
+            # Anchor finite-difference progress over a ~2k-ref-step (~65.5M-token) physical window
             look_idx = 0
             for idx in range(len(hist) - 1, -1, -1):
-                if done_step - hist[idx][0] >= 2000:
+                if done_step - hist[idx][0] >= lookback_steps:
                     look_idx = idx
                     break
             prev_step, prev_nll = hist[look_idx]
             span_floor = 0.05 if self.is_sft else 0.25
-            span_k = max(span_floor, (done_step - prev_step) / 1000.0)
+            span_k = max(span_floor, (done_step - prev_step) / steps_per_1k)
             prog_1k = max(0.0, (prev_nll - shad_nll) / span_k)
         else:
             prog_1k = 1.0
         hist.append((done_step, shad_nll))
-
-        tcfg = self.cfg.training
         target_gap = min(
             float(tcfg.carnot_gap_max),
             max(
@@ -2187,16 +2220,16 @@ class LLMTrainer:
                 pull_m = min(1.0, lr_m * pull) if (pull > 0.0 and lr_m > 0.0) else 0.0
                 pull_a = min(1.0, lr_a * pull) if (pull > 0.0 and lr_a > 0.0) else 0.0
 
-                raw_beta = float(self.cfg.training.ema_shadow_decay)
+                raw_beta = float(self._eff_ema_shadow_decay)
                 sync_pow = float(self.cfg.training.ema_action_sync_power)
                 if (
                     sync_pow > 0.0
                     and step >= self.cfg.optim.warmup_steps
-                    and self.cfg.optim.muon_lr > 0.0
+                    and self._eff_muon_lr > 0.0
                     and lr_m > 0.0
                 ):
                     m_ratio = min(
-                        1.0, max(1e-6, lr_m / float(self.cfg.optim.muon_lr))
+                        1.0, max(1e-6, lr_m / float(self._eff_muon_lr))
                     )
                     alpha_eff = (1.0 - raw_beta) * (m_ratio**sync_pow)
                     raw_beta = min(
@@ -2317,16 +2350,16 @@ class LLMTrainer:
                             self._ema_adamw_live, adamw_shad, min(1.0, lr_a * pull)
                         )
 
-                raw_beta = float(self.cfg.training.ema_shadow_decay)
+                raw_beta = float(self._eff_ema_shadow_decay)
                 sync_pow = float(self.cfg.training.ema_action_sync_power)
                 if (
                     sync_pow > 0.0
                     and step >= self.cfg.optim.warmup_steps
-                    and self.cfg.optim.muon_lr > 0.0
+                    and self._eff_muon_lr > 0.0
                     and lr_m > 0.0
                 ):
                     m_ratio = min(
-                        1.0, max(1e-6, lr_m / float(self.cfg.optim.muon_lr))
+                        1.0, max(1e-6, lr_m / float(self._eff_muon_lr))
                     )
                     alpha_eff = (1.0 - raw_beta) * (m_ratio**sync_pow)
                     raw_beta = min(
@@ -3298,8 +3331,8 @@ class LLMTrainer:
                             autocast_ctx=get_autocast_context(self.device, self.precision),  # type: ignore[arg-type]
                         )
 
-                    for _ in range(accum_steps):
-                        x_mb, y_mb = self._next_microbatch(stream_iter)
+                    x_mb, y_mb = self._next_microbatch(stream_iter)
+                    for mb_idx in range(accum_steps):
                         with get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
                             if self.epistemic_board is not None:
                                 out = self.model(x_mb, labels=y_mb, loss_reduction="none")
@@ -3349,6 +3382,9 @@ class LLMTrainer:
                                 mb_loss * inv_accum if accum_steps > 1 else mb_loss
                             )
                         self.grad_scaler.scale(scaled_loss).backward()
+                        if mb_idx + 1 < accum_steps:
+                            # Prefetch & H2D-stage next micro-batch while GPU executes backward GEMMs
+                            x_mb, y_mb = self._next_microbatch(stream_iter)
                         window_loss_gpu += scaled_loss.detach().float()
                         window_tokens += micro_tokens
                 else:
@@ -3798,12 +3834,12 @@ class LLMTrainer:
                                         next_s = min(done_step, max(0, max_steps - 1))
                                         if next_s >= self.cfg.optim.warmup_steps:
                                             eval_rec["lr_muon"] = (
-                                                float(self.cfg.optim.muon_lr)
+                                                float(self._eff_muon_lr)
                                                 * self.scheduler.multiplier(next_s)
                                                 * self._carnot_muon_mult
                                             )
                                             eval_rec["lr_adamw"] = (
-                                                float(self.cfg.optim.adamw_lr)
+                                                float(self._eff_adamw_lr)
                                                 * self.scheduler.adamw_multiplier(next_s)
                                                 * self._carnot_adamw_mult
                                             )
@@ -3865,6 +3901,8 @@ class LLMTrainer:
                         finally:
                             self._in_critical_io = False
                         self.model.train()
+                        if self.device.type == "cuda":
+                            torch.cuda.reset_peak_memory_stats(self.device)
                         window_t0 = time.perf_counter()
 
                 # Execute deterministic post-Carnot Wake-Consolidate condensation BEFORE saving

@@ -2891,3 +2891,19 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
 - **Explicit Falsification Criteria**:
   1. `PR-76` closes `PR-113`'s `1.05M` `VAL` NLL advantage below `5.0` mnats at `step = 180,000` (`val_loss(PR-113 @ 180k) > 2.70014`), falsifying multi-billion-token persistence of `(EquiMuon + (1 - c) Subspace-Torch + Carnot Carveout)`; OR
   2. `PR-113`'s `120k..180k` mean `COREnc` fails to exceed `PR-76`'s `120k..180k` mean (`0.1765`), falsifying long-horizon relational circuit protection under `(1 - c)` Trace-Normalized Subspace-Torch.
+
+
+---
+
+### `[PRE-REG] PR-114` — Short `110.15M d12 K* = 3` (`32L_eff`) `512k` (`524,288` Tok/Step = `16×`) Superbatch Power-Lines & Action-Belay Similitude Probe vs. Token-Matched `32k` Control `PR-97` (`196.61M` Unique `ClimbMix-400B` Tokens on RTX 4090 `tmux %3`)
+- **Date**: `2026-12-30`
+- **Config, Driver & Token-Matched Control**:
+  - **Config**: `configs/llm_110m_d12_k3_equimuon_superbatch_512k_197m.yaml` (launched via `scripts/run_pr114_d12_superbatch_512k_4090.sh` in `tmux %3` on `--device 4090`).
+  - **Token-Matched On-4090 Control**: **`PR-97 @ step 6,000`** (`configs/llm_110m_d12_k3_equimuon_carnot_24k.yaml`, identical `110.15M d12 K* = 3 ReLU²` architecture, `EquiMuon` + `Law-12` Homeostatic Sphere-Caps `-2.05 / -1.60` + `Carnot` `[0.015, 0.145]` at `device_batch_size = 8, grad_accum_steps = 4 = 32,768` tok/step: `58,115 tok/s`, `63.74%` MFU; `1.11596 bpb / 3.66417 @ 65.54M` tok [`s = 2,000`], `1.04055 bpb / 3.41652 @ 131.07M` tok [`s = 4,000`], and **`1.00355 bpb / 3.29500 nats, COREnc = 0.08670 @ 196.61M` tok [`s = 6,000`]**).
+  - **Isolated Superbatch Variables (`r_B = 16.0`)**: `device_batch_size: 8 → 16`, `total_batch_size: "512k"` (`524,288` tok/step $\Rightarrow$ auto `grad_accum_steps = 32` with post-backward H2D prefetch), `max_tokens: 196608000` (`max_steps = 375`), `warmup_steps: 32` (`16.78M` tok vs. `PR-97`'s `16.38M` tok), `batch_scale_ref_tokens: "32k"` with Power-Lines `batch_lr_scale_power: 0.5` (`muon_lr: 0.0100 → 0.0400`, `adamw_lr: 0.0010 → 0.0040`), Action-Belay `batch_ema_scale_power: 0.5` (`ema_shadow_decay: 0.996 → 0.984096`), and token-normalized Carnot (`32.768M` tok per `1k`-ref block).
+- **Pre-Registered Quantitative Predictions**:
+  1. **Wall-Clock Throughput, MFU & Laminar Carnot Stability (`steps 5..375`)**: Steady-state RTX 4090 throughput reaches **`≥ 62,500 tok/s` (`MFU ≥ 68.5%`, `≥ +7.5%` faster than `PR-97`'s `58,115 tok/s` / `63.74%` MFU)** with zero NaN/divergence and well-regulated token-normalized Carnot thermal gap (`carnot_thermal_gap ∈ [0.030, 0.280]` across `steps 125..375`).
+  2. **Matched-Token (`196.61M` Tok, `step = 375` vs. `PR-97 @ step = 6,000`) Sample Efficiency Under $\sqrt{B}$ Power-Lines Scaling**: Online `1.05M val_bpb(375) ≤ 1.01500` (`val_loss ≤ 3.33260`, within `≤ +37.6` mnats of `PR-97 @ 6,000`'s `1.00355 / 3.29500` despite `16×` fewer spectral-sphere `EquiMuon` steps [`375` vs. `6,000`]) AND `COREnc(375) ≥ 0.0750`.
+- **Explicit Falsification Criteria**:
+  1. Steady-state RTX 4090 throughput falls below `60,500 tok/s` (`MFU < 66.3%`), falsifying the predicted superbatch `Muon` amortization + `[16, 1024]` GEMM tile speedup; OR
+  2. `val_bpb(375) > 1.01500` (`val_loss > 3.33260`), proving that `524,288` tok/step exceeds `EquiMuon`'s `197M`-token critical batch size $B_{\text{crit}}$ under $\eta \propto \sqrt{B}$ (`p_lr = 0.5`) because `375` unit-spectral-sphere steps compress total geodesic arc length `4×` ($\sum \eta_t = 15.0$ vs. $60.0$), directly motivating either intermediate `128k–256k` superbatches or steeper geodesic scaling $p_{\text{lr}} \in [0.65, 0.75]$.
