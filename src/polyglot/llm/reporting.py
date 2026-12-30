@@ -582,11 +582,14 @@ def _describe_llm_optimizer(cfg: PolyglotLLMConfig | None) -> str:
     pe_tag = f", l0={pe_l0}" if (o.muon_ortho == "polar_express" and pe_l0 != "1e-3") else ""
     ortho = f"{o.muon_ortho}({o.muon_ns_steps}{pe_tag})" if o.muon_backend == "custom" else "torch.Muon"
     equi_tag = ", equipartition" if getattr(o, "muon_equipartition", False) else ""
-    torch_tag = (
-        f", torch(s={o.muon_torch_simmer:g},g={o.muon_torch_gain:g})"
-        if getattr(o, "muon_subspace_torch", False)
-        else ""
-    )
+    if getattr(o, "muon_subspace_torch", False):
+        cc_s = ",1-c" if getattr(o, "muon_torch_carnot_coupled", False) else ""
+        if getattr(o, "muon_torch_trace_norm", False):
+            torch_tag = f", torch(trace,a={o.muon_torch_alpha:g}{cc_s})"
+        else:
+            torch_tag = f", torch(s={o.muon_torch_simmer:g},g={o.muon_torch_gain:g}{cc_s})"
+    else:
+        torch_tag = ""
     parts = [
         f"Muon lr={o.muon_lr:g} ({ortho}{', normuon' if o.muon_normuon else ''}{equi_tag}{torch_tag})",
         f"AdamW lr={o.adamw_lr:g}",
@@ -676,15 +679,19 @@ def extract_llm_feature_tags(
         )
     if getattr(o, "muon_subspace_torch", False):
         rms_lbl = ", RMS-norm" if getattr(o, "muon_torch_normalize_rms", False) else ""
-        _add(
-            "Subspace-Torch",
-            "good",
-            (
+        cc_lbl = ", Carnot (1-c) gated" if getattr(o, "muon_torch_carnot_coupled", False) else ""
+        if getattr(o, "muon_torch_trace_norm", False):
+            torch_tip = (
+                f"Trace-Normalized Convex Subspace-Torch Muon (α={o.muon_torch_alpha:g}, "
+                f"β={o.muon_torch_beta:g}{rms_lbl}{cc_lbl})"
+            )
+        else:
+            torch_tip = (
                 f"SVD-free Subspace Drift-Conductivity Muon: simmers settled Stiefel modes at "
                 f"{o.muon_torch_simmer:g}× while amplifying coherent drifting subspaces by +{o.muon_torch_gain:g}× "
-                f"(β={o.muon_torch_beta:g}{rms_lbl})"
-            ),
-        )
+                f"(β={o.muon_torch_beta:g}{rms_lbl}{cc_lbl})"
+            )
+        _add("Subspace-Torch", "good", torch_tip)
     if o.muon_ortho == "polar_express" and getattr(o, "muon_pe_l0", "1e-3") != "1e-3":
         _add(
             f"PE-{o.muon_ns_steps} (l0={o.muon_pe_l0})",

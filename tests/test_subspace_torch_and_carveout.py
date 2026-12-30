@@ -34,6 +34,7 @@ from polyglot.hardware import seed_everything
 from polyglot.llm.config import (
     LLMDataConfig,
     LLMModelConfig,
+    LLMOptimConfig,
     LLMTrainingConfig,
     PolyglotLLMConfig,
 )
@@ -653,3 +654,350 @@ def test_carnot_monitor_carveout_multi_epoch_disjointness_and_legacy_parity(
         s_part1.close()
         if s_part2 is not None:
             s_part2.close()
+
+
+# ---------------------------------------------------------------------------
+# 5. Carnot-Coupled `(1 - c)` Gating & Trace-Normalized Convex Subspace-Torch
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("trace_norm", [False, True])
+@pytest.mark.parametrize("normalize_rms", [False, True])
+def test_carnot_coupled_gating_identity_at_c1_and_smooth_interpolation(
+    trace_norm: bool,
+    normalize_rms: bool,
+) -> None:
+    """Verify `carnot_coupled=True` is exact identity at `c >= 1.0` and smoothly ramps to `c = 0.0`."""
+    assert LLMOptimConfig is OptimConfig
+    with pytest.raises(ValueError, match="muon_torch_alpha"):
+        OptimConfig(muon_subspace_torch=True, muon_torch_trace_norm=True, muon_torch_alpha=1.0)
+    with pytest.raises(ValueError, match="muon_torch_alpha"):
+        OptimConfig(muon_subspace_torch=True, muon_torch_trace_norm=True, muon_torch_alpha=-0.05)
+    # When `muon_torch_trace_norm=True`, raw-Gram `simmer - gain*(1-beta)/(1+beta) > 0` is skipped
+    cfg_tn = OptimConfig(
+        muon_subspace_torch=True,
+        muon_torch_trace_norm=True,
+        muon_torch_beta=0.5,
+        muon_torch_simmer=0.10,
+        muon_torch_gain=1.50,
+        muon_torch_alpha=0.65,
+        muon_torch_carnot_coupled=True,
+    )
+    assert cfg_tn.muon_torch_trace_norm is True
+
+    gen = torch.Generator().manual_seed(9100 + int(trace_norm) * 10 + int(normalize_rms))
+    r_dim, c_dim = 16, 32
+    u_full = _haar_stiefel(r_dim, r_dim, gen)
+    v_full = _haar_stiefel(c_dim, c_dim, gen)
+    u1, u_perp = u_full[:, :1], u_full[:, 1:]
+    v1, v_perp = v_full[:, :1], v_full[:, 1:]
+    rank1 = u1 @ v1.mT
+
+    # Pre-charge `o_bar` with a non-trivial anisotropic drift history (`m = 40`)
+    o_bar_base = (0.85 * rank1 + 0.05 * (u_perp @ _haar_stiefel(r_dim - 1, c_dim - 1, gen) @ v_perp.mT)).unsqueeze(0)
+    q_cur = _haar_stiefel(r_dim - 1, c_dim - 1, gen)
+    o_unscaled = (rank1 + (u_perp @ q_cur @ v_perp.mT)).unsqueeze(0)
+
+    # 1. At carnot_c = 1.0 (and carnot_c = 1.75 > 1.0), output MUST be exact identity `o_unscaled`
+    for c_hi in (1.0, 1.75):
+        o_bar_copy = o_bar_base.clone()
+        out_hi = apply_subspace_torch_batched(
+            o_unscaled,
+            o_bar_copy,
+            steps=40,
+            beta=0.99,
+            simmer=0.55,
+            gain=2.50,
+            normalize_rms=normalize_rms,
+            trace_norm=trace_norm,
+            alpha=0.65,
+            carnot_coupled=True,
+            carnot_c=c_hi,
+        )
+        assert torch.allclose(out_hi, o_unscaled, atol=1e-12, rtol=1e-12)
+        assert torch.equal(out_hi, o_unscaled)
+        # Observer `o_bar` still updates cleanly during Phase-1 Bake-First cruise!
+        assert not torch.equal(o_bar_copy, o_bar_base)
+
+    # 2. At carnot_c = 0.0, `carnot_coupled=True` matches `carnot_coupled=False` full-strength Torch
+    o_bar_c0 = o_bar_base.clone()
+    o_bar_ref = o_bar_base.clone()
+    out_c0 = apply_subspace_torch_batched(
+        o_unscaled,
+        o_bar_c0,
+        steps=40,
+        beta=0.99,
+        simmer=0.55,
+        gain=2.50,
+        normalize_rms=normalize_rms,
+        trace_norm=trace_norm,
+        alpha=0.65,
+        carnot_coupled=True,
+        carnot_c=0.0,
+    )
+    out_ref = apply_subspace_torch_batched(
+        o_unscaled,
+        o_bar_ref,
+        steps=40,
+        beta=0.99,
+        simmer=0.55,
+        gain=2.50,
+        normalize_rms=normalize_rms,
+        trace_norm=trace_norm,
+        alpha=0.65,
+        carnot_coupled=False,
+    )
+    assert torch.allclose(out_c0, out_ref, atol=1e-12, rtol=1e-12)
+    assert torch.equal(o_bar_c0, o_bar_ref)
+
+    # 3. Monotonic ramp of coherent rank-1 projection across c = [1.0, 0.75, 0.50, 0.25, 0.0]
+    coh_by_c: list[float] = []
+    for c_val in (1.0, 0.75, 0.50, 0.25, 0.0):
+        out_c = apply_subspace_torch_batched(
+            o_unscaled,
+            o_bar_base.clone(),
+            steps=40,
+            beta=0.99,
+            simmer=0.55,
+            gain=2.50,
+            normalize_rms=normalize_rms,
+            trace_norm=trace_norm,
+            alpha=0.65,
+            carnot_coupled=True,
+            carnot_c=c_val,
+        )
+        coh_by_c.append(float((u1.mT @ out_c[0] @ v1).squeeze().item()))
+    for earlier, later in zip(coh_by_c, coh_by_c[1:], strict=False):
+        assert later > earlier
+
+
+@pytest.mark.parametrize("shape", [(32, 32), (16, 64), (64, 16)])
+def test_trace_normalized_convex_torch_iso_energy_and_hot_vs_valley_contrast(
+    shape: tuple[int, int],
+) -> None:
+    """Verify `trace_norm=True` (`beta=0.997, alpha=0.65, normalize_rms=True`) on square & 1:4 shapes."""
+    r_dim, c_dim = shape
+    d_min = min(r_dim, c_dim)
+    gen = torch.Generator().manual_seed(55_000 + r_dim * 100 + c_dim)
+
+    u_full = _haar_stiefel(r_dim, r_dim, gen)
+    v_full = _haar_stiefel(c_dim, c_dim, gen)
+    u1, u_perp = u_full[:, :1], u_full[:, 1:]
+    v1, v_perp = v_full[:, :1], v_full[:, 1:]
+    rank1_hot = u1 @ v1.mT
+    q_valley_fixed = _haar_stiefel(r_dim - 1, c_dim - 1, gen)
+    valley_plane = u_perp @ q_valley_fixed @ v_perp.mT
+
+    o_bar = torch.zeros((1, r_dim, c_dim), dtype=torch.float64)
+    beta = 0.997
+    alpha = 0.65
+    t_steps = 250
+
+    hot_gains: list[float] = []
+    valley_rms_gains: list[float] = []
+    last_o: torch.Tensor | None = None
+
+    for m in range(t_steps):
+        # 1 coherent hot-drifting rank-1 mode + (d_min - 1) valley-oscillating canyon-wall modes!
+        sign_valley = 1.0 if (m % 2 == 0) else -1.0
+        o_step = (rank1_hot + sign_valley * valley_plane).unsqueeze(0)
+        last_o = o_step
+
+        o_torch = apply_subspace_torch_batched(
+            o_step,
+            o_bar,
+            steps=m,
+            beta=beta,
+            alpha=alpha,
+            trace_norm=True,
+            normalize_rms=True,
+            norm_eps=1e-16,
+        )
+
+        # Exact identity at m = 0
+        if m == 0:
+            assert torch.equal(o_torch, o_step)
+
+        # Exact Frobenius norm conservation ||o_torch||_F == ||o_unscaled||_F == sqrt(d_min)
+        pre_norm = float(torch.linalg.matrix_norm(o_step[0], ord="fro").item())
+        post_norm = float(torch.linalg.matrix_norm(o_torch[0], ord="fro").item())
+        assert post_norm == pytest.approx(pre_norm, rel=1e-12)
+        assert post_norm == pytest.approx(math.sqrt(d_min), rel=1e-12)
+
+        # Unconditional positive-definiteness <O_t, O_t_torch>_F > 0
+        assert float((o_step * o_torch).sum().item()) > 0.0
+
+        if m >= t_steps - 20:
+            hot_proj = float(abs((u1.mT @ o_torch[0] @ v1).squeeze().item()))
+            rem_perp = o_torch[0] - float((u1.mT @ o_torch[0] @ v1).squeeze().item()) * rank1_hot
+            val_rms = float(torch.linalg.matrix_norm(rem_perp, ord="fro").item()) / math.sqrt(
+                d_min - 1
+            )
+            hot_gains.append(hot_proj)
+            valley_rms_gains.append(val_rms)
+
+    mean_hot = sum(hot_gains) / len(hot_gains)
+    mean_valley = sum(valley_rms_gains) / len(valley_rms_gains)
+    contrast_ratio = mean_hot / max(1e-12, mean_valley)
+    assert contrast_ratio > 4.0, (
+        f"Expected > 4.0x hot-drift vs valley-oscillating contrast on {shape}, got {contrast_ratio:.2f}x"
+    )
+
+    # Abrupt 180-degree sign reversal on step T + 1 remains strictly positive-definite
+    assert last_o is not None
+    o_rev = -last_o
+    o_rev_torch = apply_subspace_torch_batched(
+        o_rev,
+        o_bar,
+        steps=t_steps,
+        beta=beta,
+        alpha=alpha,
+        trace_norm=True,
+        normalize_rms=True,
+        norm_eps=1e-16,
+    )
+    assert float((o_rev * o_rev_torch).sum().item()) > 0.0
+    assert float(torch.linalg.matrix_norm(o_rev_torch[0], ord="fro").item()) == pytest.approx(
+        math.sqrt(d_min), rel=1e-12
+    )
+
+
+def test_llm_trainer_0ulp_stop_resume_with_carnot_coupled_trace_norm_torch(
+    tmp_path: Path,
+) -> None:
+    """Verify 0-ULP `torch.equal` 0->4 vs (0->2 + resume 2->4) parity with Carnot-coupled Trace-Norm Torch."""
+    shard_dir = tmp_path / "shards_tn_cc"
+    shard_dir.mkdir(parents=True, exist_ok=True)
+    rg_docs = [
+        f"RG {rg_i} Doc {j}: Trace-normalized convex subspace conductivity and Carnot phase-2 "
+        f"thermal-gap control preserve 0-ULP deterministic resumption across checkpoints."
+        for rg_i in range(4)
+        for j in range(6)
+    ]
+    for name in ("shard_00000.parquet", "shard_06542.parquet"):
+        pq.write_table(pa.table({"text": rg_docs}), shard_dir / name, row_group_size=6)
+
+    tok = LLMTokenizer.from_tiktoken("gpt2")
+
+    def _make_cfg(out_dir: Path, max_steps: int) -> PolyglotLLMConfig:
+        return PolyglotLLMConfig(
+            model=LLMModelConfig(
+                vocab_size=tok.vocab_size,
+                d_model=64,
+                n_heads=4,
+                n_layers=3,
+                n_loops=2,
+                d_ff=128,
+                ffn_type="relu_sq",
+                max_seq_len=32,
+                dropout=0.0,
+            ),
+            data=LLMDataConfig(
+                data_dir=str(shard_dir),
+                extra_data_dirs=[],
+                seq_len=32,
+                buffer_size=4,
+                tokenizer_threads=1,
+                tokenizer_batch_size=3,
+            ),
+            optim=OptimConfig(
+                muon_ortho="polar_express",
+                muon_ns_steps=5,
+                muon_normuon=True,
+                muon_equipartition=True,
+                muon_subspace_torch=True,
+                muon_torch_carnot_coupled=True,
+                muon_torch_trace_norm=True,
+                muon_torch_beta=0.997,
+                muon_torch_alpha=0.65,
+                muon_torch_normalize_rms=True,
+                muon_lr=0.01,
+                adamw_lr=0.001,
+                warmup_steps=1,
+                scheduler="constant",
+            ),
+            training=LLMTrainingConfig(
+                output_dir=str(out_dir),
+                archive_dir=None,
+                seed=2718,
+                device="cpu",
+                precision="fp32",
+                compile=False,
+                deterministic=True,
+                max_steps=max_steps,
+                device_batch_size=2,
+                grad_accum_steps=1,
+                log_every=2,
+                eval_every=2,
+                save_every=2,
+                eval_tokens=64,
+                core_every=0,
+                sample_every=0,
+                canary_prompts=[],
+                ema_shadow_decay=0.95,
+                carnot_control=True,
+                carnot_muon_knee_mult=1.0,  # Starts at c0 = 1.0, steps into Phase 2 (c < 1) at step 2 eval!
+                carnot_gap_min=0.001,
+                carnot_gap_max=0.002,
+                carnot_progress_scale=0.0,
+                carnot_monitor_sequences=2,
+                carnot_monitor_carveout=True,
+            ),
+        )
+
+    tr_full = LLMTrainer(
+        _make_cfg(tmp_path / "tn_full_4", max_steps=4),
+        tokenizer=tok,
+        train_shards=[shard_dir / "shard_00000.parquet"],
+        val_shard=shard_dir / "shard_06542.parquet",
+        console=Console(quiet=True),
+    )
+    tr_full.train()
+
+    split_dir = tmp_path / "tn_split_2_4"
+    tr_p1 = LLMTrainer(
+        _make_cfg(split_dir, max_steps=2),
+        tokenizer=tok,
+        train_shards=[shard_dir / "shard_00000.parquet"],
+        val_shard=shard_dir / "shard_06542.parquet",
+        console=Console(quiet=True),
+    )
+    tr_p1.train()
+
+    tr_p2 = LLMTrainer(
+        _make_cfg(split_dir, max_steps=4),
+        resume_from=split_dir / "latest.pt",
+        tokenizer=tok,
+        train_shards=[shard_dir / "shard_00000.parquet"],
+        val_shard=shard_dir / "shard_06542.parquet",
+        console=Console(quiet=True),
+    )
+    tr_p2.train()
+
+    assert tr_full.optimizer.muon is not None and tr_p2.optimizer.muon is not None
+    assert (
+        tr_full.optimizer.muon.param_groups[0]["torch_carnot_c"]
+        == tr_p2.optimizer.muon.param_groups[0]["torch_carnot_c"]
+    )
+
+    for (k1, v1), (k2, v2) in zip(
+        tr_full.raw_model.state_dict().items(),
+        tr_p2.raw_model.state_dict().items(),
+        strict=True,
+    ):
+        assert k1 == k2
+        assert torch.equal(v1, v2), f"Live weight mismatch on {k1}"
+
+    for s1, s2 in zip(tr_full._ema_shadow_fp32, tr_p2._ema_shadow_fp32, strict=True):
+        assert torch.equal(s1, s2), "EMA shadow mismatch"
+
+    for p1, p2 in zip(
+        tr_full.optimizer.routing.muon_params,
+        tr_p2.optimizer.routing.muon_params,
+        strict=True,
+    ):
+        st1 = tr_full.optimizer.muon.state[p1]
+        st2 = tr_p2.optimizer.muon.state[p2]
+        assert torch.equal(st1["momentum_buffer"], st2["momentum_buffer"])
+        assert torch.equal(st1["torch_drift_buf"], st2["torch_drift_buf"])
+        assert st1["torch_steps"] == st2["torch_steps"] == 4

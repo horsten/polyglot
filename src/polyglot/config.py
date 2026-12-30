@@ -217,6 +217,9 @@ class OptimConfig:
     muon_torch_simmer: float = 0.55
     muon_torch_gain: float = 2.50
     muon_torch_normalize_rms: bool = False
+    muon_torch_carnot_coupled: bool = False
+    muon_torch_trace_norm: bool = False
+    muon_torch_alpha: float = 0.65
     muon_fp64: bool = False
     muon_fp64_stages: int | None = None
     muon_fp64_square_only: bool = True
@@ -326,6 +329,23 @@ class OptimConfig:
             raise ValueError(
                 f"muon_torch_normalize_rms must be a bool, got {self.muon_torch_normalize_rms!r}"
             )
+        if not isinstance(self.muon_torch_carnot_coupled, bool):
+            raise ValueError(
+                f"muon_torch_carnot_coupled must be a bool, got {self.muon_torch_carnot_coupled!r}"
+            )
+        if not isinstance(self.muon_torch_trace_norm, bool):
+            raise ValueError(
+                f"muon_torch_trace_norm must be a bool, got {self.muon_torch_trace_norm!r}"
+            )
+        if (
+            isinstance(self.muon_torch_alpha, bool)
+            or not isinstance(self.muon_torch_alpha, (int, float))
+            or not math.isfinite(float(self.muon_torch_alpha))
+            or not (0.0 <= float(self.muon_torch_alpha) < 1.0)
+        ):
+            raise ValueError(
+                f"muon_torch_alpha must lie in [0, 1), got {self.muon_torch_alpha!r}"
+            )
         if self.muon_subspace_torch and self.muon_backend == "torch":
             raise ValueError(
                 "optim.muon_subspace_torch=True requires optim.muon_backend='custom'."
@@ -359,7 +379,7 @@ class OptimConfig:
             raise ValueError(
                 f"muon_torch_gain must be >= 0, got {self.muon_torch_gain!r}"
             )
-        if self.muon_subspace_torch:
+        if self.muon_subspace_torch and not self.muon_torch_trace_norm:
             beta_v = float(self.muon_torch_beta)
             min_conductivity = float(self.muon_torch_simmer) - float(self.muon_torch_gain) * (
                 (1.0 - beta_v) / (1.0 + beta_v)

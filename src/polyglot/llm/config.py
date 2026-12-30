@@ -26,6 +26,9 @@ from polyglot.config import (
     _parse_override_value,
 )
 
+# Shared optimizer config across Seq2Seq and Causal LLM lanes
+LLMOptimConfig = OptimConfig
+
 _DEFAULT_LLM_CANARIES_FILE = (
     Path(__file__).resolve().parents[3] / "configs" / "llm_canaries.yaml"
 )

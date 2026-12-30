@@ -697,17 +697,16 @@ def apply_subspace_torch_batched(
     gain: float = 2.50,
     normalize_rms: bool = False,
     norm_eps: float = 1e-8,
+    trace_norm: bool = False,
+    alpha: float = 0.65,
+    carnot_coupled: bool = False,
+    carnot_c: float = 0.0,
 ) -> torch.Tensor:
     """Apply SVD-free Subspace Drift-Conductivity operator and update `o_bar` in-place.
 
-    Given unit-orthogonalized updates `o_unscaled` (`[B, R, C]`), slow-drift observer
-    `o_bar` (`[B, R, C]` holding `\\bar{O}_{t-1}`), and pre-step counts `m = t - 1 >= 0`:
-      1. Computes the smaller-dimension Gram projection (`[B, R, R]` if `R <= C`, else `[B, C, C]`):
-         `gram_proj = (o_bar @ o_bar^T) @ o_unscaled` (`R <= C`) or `o_unscaled @ (o_bar^T @ o_bar)` (`C < R`).
-      2. Subtracts the exact finite-step Stiefel random-walk null `nu_m = (1 - beta^(2m)) * (1 - beta)/(1 + beta)`:
-         `o_torch = (simmer - gain * nu_m) * o_unscaled + gain * gram_proj`.
-      3. Optionally rescales each matrix in `o_torch` back to `||o_unscaled[b]||_F` (`normalize_rms=True`).
-      4. Advances `o_bar <- beta * o_bar + (1 - beta) * o_unscaled` using **unscaled** `o_unscaled`.
+    Supports both Raw-Gram mode (`trace_norm=False`) and Trace-Normalized Convex Torch
+    (`trace_norm=True`, normalizing `gram_small` by its mean eigenvalue in `O(B * d_min)`),
+    with optional Carnot Phase-2 `(1 - c)` gating (`carnot_coupled=True`).
     """
     if o_unscaled.ndim != 3 or o_bar.shape != o_unscaled.shape:
         raise ValueError(
@@ -727,27 +726,81 @@ def apply_subspace_torch_batched(
         gram_proj = torch.bmm(o_work, gram_small)
 
     beta_f = float(beta)
-    simmer_f = float(simmer)
-    gain_f = float(gain)
-    inv_nv = (1.0 - beta_f) / (1.0 + beta_f)
+    g_carnot = max(0.0, min(1.0, 1.0 - float(carnot_c))) if carnot_coupled else 1.0
 
-    if isinstance(steps, int):
-        nu = inv_nv * (1.0 - (beta_f ** (2 * steps)))
-        base_coeff: float | torch.Tensor = simmer_f - gain_f * nu
-    elif len(set(steps)) == 1:
-        m0 = int(steps[0])
-        nu = inv_nv * (1.0 - (beta_f ** (2 * m0)))
-        base_coeff = simmer_f - gain_f * nu
+    is_exact_identity = False
+    if not trace_norm:
+        simmer_f = float(simmer)
+        gain_f = float(gain)
+        inv_nv = (1.0 - beta_f) / (1.0 + beta_f)
+        if carnot_coupled:
+            if g_carnot <= 0.0:
+                o_torch = o_work.clone()
+                is_exact_identity = True
+            else:
+                eff_simmer = (1.0 - g_carnot) + g_carnot * simmer_f
+                eff_gain = g_carnot * gain_f
+        else:
+            eff_simmer = simmer_f
+            eff_gain = gain_f
+
+        if not is_exact_identity:
+            if isinstance(steps, int):
+                nu = inv_nv * (1.0 - (beta_f ** (2 * steps)))
+                base_coeff: float | torch.Tensor = eff_simmer - eff_gain * nu
+            elif len(set(steps)) == 1:
+                m0 = int(steps[0])
+                nu = inv_nv * (1.0 - (beta_f ** (2 * m0)))
+                base_coeff = eff_simmer - eff_gain * nu
+            else:
+                nu_vals = [inv_nv * (1.0 - (beta_f ** (2 * int(m_i)))) for m_i in steps]
+                base_coeff = (
+                    eff_simmer
+                    - eff_gain * torch.tensor(nu_vals, device=o_work.device, dtype=work_dtype)
+                ).view(-1, 1, 1)
+
+            o_torch = o_work * base_coeff + gram_proj * eff_gain
     else:
-        nu_vals = [inv_nv * (1.0 - (beta_f ** (2 * int(m_i)))) for m_i in steps]
-        base_coeff = (
-            simmer_f
-            - gain_f * torch.tensor(nu_vals, device=o_work.device, dtype=work_dtype)
-        ).view(-1, 1, 1)
+        alpha_f = float(alpha)
+        mean_eig = (
+            gram_small.diagonal(dim1=-2, dim2=-1)
+            .mean(dim=-1)
+            .view(-1, 1, 1)
+            .clamp_min(norm_eps)
+        )
+        p_hat_proj = gram_proj / mean_eig
 
-    o_torch = o_work * base_coeff + gram_proj * gain_f
+        if isinstance(steps, int):
+            spinup = 1.0 - (beta_f ** int(steps))
+            alpha_eff_f = g_carnot * alpha_f * spinup
+            if alpha_eff_f <= 0.0:
+                o_torch = o_work.clone()
+                is_exact_identity = True
+            else:
+                o_torch = o_work * (1.0 - alpha_eff_f) + p_hat_proj * alpha_eff_f
+        elif len(set(steps)) == 1:
+            m0 = int(steps[0])
+            spinup = 1.0 - (beta_f ** m0)
+            alpha_eff_f = g_carnot * alpha_f * spinup
+            if alpha_eff_f <= 0.0:
+                o_torch = o_work.clone()
+                is_exact_identity = True
+            else:
+                o_torch = o_work * (1.0 - alpha_eff_f) + p_hat_proj * alpha_eff_f
+        else:
+            alpha_vals = [
+                g_carnot * alpha_f * (1.0 - (beta_f ** int(m_i))) for m_i in steps
+            ]
+            if all(a <= 0.0 for a in alpha_vals):
+                o_torch = o_work.clone()
+                is_exact_identity = True
+            else:
+                alpha_eff_t = torch.tensor(
+                    alpha_vals, device=o_work.device, dtype=work_dtype
+                ).view(-1, 1, 1)
+                o_torch = o_work * (1.0 - alpha_eff_t) + p_hat_proj * alpha_eff_t
 
-    if normalize_rms:
+    if normalize_rms and not is_exact_identity:
         pre_frob = torch.linalg.matrix_norm(o_work, ord="fro", keepdim=True)
         post_frob = torch.linalg.matrix_norm(o_torch, ord="fro", keepdim=True)
         o_torch = o_torch * (pre_frob / post_frob.clamp_min(norm_eps))
@@ -786,6 +839,10 @@ class Muon(torch.optim.Optimizer):
         torch_simmer: float = 0.55,
         torch_gain: float = 2.50,
         torch_normalize_rms: bool = False,
+        torch_trace_norm: bool = False,
+        torch_alpha: float = 0.65,
+        torch_carnot_coupled: bool = False,
+        torch_carnot_c: float = 0.0,
         compile_ns: bool = True,
     ) -> None:
         if lr < 0.0:
@@ -800,6 +857,14 @@ class Muon(torch.optim.Optimizer):
             raise ValueError(
                 f"torch_normalize_rms must be a bool, got {torch_normalize_rms!r}"
             )
+        if not isinstance(torch_trace_norm, bool):
+            raise ValueError(f"torch_trace_norm must be a bool, got {torch_trace_norm!r}")
+        if not isinstance(torch_carnot_coupled, bool):
+            raise ValueError(
+                f"torch_carnot_coupled must be a bool, got {torch_carnot_coupled!r}"
+            )
+        if not (0.0 <= float(torch_alpha) < 1.0):
+            raise ValueError(f"torch_alpha must lie in [0, 1), got {torch_alpha!r}")
         if not (0.0 <= float(torch_beta) < 1.0) or (
             subspace_torch and float(torch_beta) <= 0.0
         ):
@@ -808,7 +873,7 @@ class Muon(torch.optim.Optimizer):
             raise ValueError(f"torch_simmer must be > 0, got {torch_simmer!r}")
         if float(torch_gain) < 0.0:
             raise ValueError(f"torch_gain must be >= 0, got {torch_gain!r}")
-        if subspace_torch:
+        if subspace_torch and not torch_trace_norm:
             min_cond = float(torch_simmer) - float(torch_gain) * (
                 (1.0 - float(torch_beta)) / (1.0 + float(torch_beta))
             )
@@ -841,6 +906,10 @@ class Muon(torch.optim.Optimizer):
             torch_simmer=torch_simmer,
             torch_gain=torch_gain,
             torch_normalize_rms=torch_normalize_rms,
+            torch_trace_norm=torch_trace_norm,
+            torch_alpha=torch_alpha,
+            torch_carnot_coupled=torch_carnot_coupled,
+            torch_carnot_c=torch_carnot_c,
             compile_ns=compile_ns,
         )
         super().__init__(params, defaults)
@@ -890,6 +959,10 @@ class Muon(torch.optim.Optimizer):
                 torch_simmer: float = float(group.get("torch_simmer", 0.55))
                 torch_gain: float = float(group.get("torch_gain", 2.50))
                 torch_normalize_rms: bool = bool(group.get("torch_normalize_rms", False))
+                torch_trace_norm: bool = bool(group.get("torch_trace_norm", False))
+                torch_alpha: float = float(group.get("torch_alpha", 0.65))
+                torch_carnot_coupled: bool = bool(group.get("torch_carnot_coupled", False))
+                torch_carnot_c: float = float(group.get("torch_carnot_c", 0.0))
                 compile_ns: bool = group.get("compile_ns", True)
                 ortho_dtype = torch.float64 if use_fp64 else torch.bfloat16
                 sec_dtype = torch.float64 if use_fp64 else torch.float32
@@ -1082,6 +1155,10 @@ class Muon(torch.optim.Optimizer):
                             gain=torch_gain,
                             normalize_rms=torch_normalize_rms,
                             norm_eps=1e-16 if use_fp64 else 1e-8,
+                            trace_norm=torch_trace_norm,
+                            alpha=torch_alpha,
+                            carnot_coupled=torch_carnot_coupled,
+                            carnot_c=torch_carnot_c,
                         )
                         _foreach_copy_(t_bufs, list(o_bar_stack.unbind(dim=0)))
 
@@ -1350,6 +1427,9 @@ class HybridMuonAdamW:
                     torch_simmer=cfg.muon_torch_simmer,
                     torch_gain=cfg.muon_torch_gain,
                     torch_normalize_rms=cfg.muon_torch_normalize_rms,
+                    torch_trace_norm=cfg.muon_torch_trace_norm,
+                    torch_alpha=cfg.muon_torch_alpha,
+                    torch_carnot_coupled=cfg.muon_torch_carnot_coupled,
                     compile_ns=compile_muon,
                 )
             for group in self.muon_opt.param_groups:
@@ -1394,6 +1474,14 @@ class HybridMuonAdamW:
                 fused=all_cuda,
             )
             self.optimizers.append(self.adamw_opt)
+
+    @property
+    def muon(self) -> torch.optim.Optimizer | None:
+        return self.muon_opt
+
+    @property
+    def adamw(self) -> torch.optim.AdamW | None:
+        return self.adamw_opt
 
     @property
     def param_groups(self) -> list[dict[str, Any]]:
@@ -1471,6 +1559,10 @@ class HybridMuonAdamW:
                 group["torch_simmer"] = self.cfg.muon_torch_simmer
                 group["torch_gain"] = self.cfg.muon_torch_gain
                 group["torch_normalize_rms"] = self.cfg.muon_torch_normalize_rms
+                group["torch_trace_norm"] = self.cfg.muon_torch_trace_norm
+                group["torch_alpha"] = self.cfg.muon_torch_alpha
+                group["torch_carnot_coupled"] = self.cfg.muon_torch_carnot_coupled
+                group.setdefault("torch_carnot_c", 0.0)
             target_sec_dtype = torch.float64 if self.cfg.muon_fp64 else torch.float32
             for param, p_state in self.muon_opt.state.items():
                 target_buf_dtype = torch.float64 if self.cfg.muon_fp64 else param.dtype

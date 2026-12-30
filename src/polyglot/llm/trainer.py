@@ -905,9 +905,15 @@ class LLMTrainer:
             muon_tags.append("equipartition")
         if ocfg.muon_subspace_torch:
             rms_tag = ",rms" if ocfg.muon_torch_normalize_rms else ""
-            muon_tags.append(
-                f"torch(s={ocfg.muon_torch_simmer:g},g={ocfg.muon_torch_gain:g},b={ocfg.muon_torch_beta:g}{rms_tag})"
-            )
+            cc_tag = ",1-c" if ocfg.muon_torch_carnot_coupled else ""
+            if ocfg.muon_torch_trace_norm:
+                muon_tags.append(
+                    f"torch_trace(a={ocfg.muon_torch_alpha:g},b={ocfg.muon_torch_beta:g}{rms_tag}{cc_tag})"
+                )
+            else:
+                muon_tags.append(
+                    f"torch(s={ocfg.muon_torch_simmer:g},g={ocfg.muon_torch_gain:g},b={ocfg.muon_torch_beta:g}{rms_tag}{cc_tag})"
+                )
         if ocfg.muon_tikhonov_gate > 0.0:
             muon_tags.append(f"tikhonov={ocfg.muon_tikhonov_gate:g}")
         table.add_row(
@@ -1744,6 +1750,10 @@ class LLMTrainer:
                 base_m * self._carnot_muon_mult,
                 adamw_multiplier=base_a * self._carnot_adamw_mult,
             )
+        if self.optimizer.muon is not None:
+            live_c = float(self._carnot_state_c) if tcfg.carnot_control else 0.0
+            for mg in self.optimizer.muon.param_groups:
+                mg["torch_carnot_c"] = live_c
 
         mon_batches = (
             self.carnot_mon_batches
@@ -1943,6 +1953,10 @@ class LLMTrainer:
                         base_m * self._carnot_muon_mult,
                         adamw_multiplier=base_a * self._carnot_adamw_mult,
                     )
+                if self.optimizer.muon is not None:
+                    live_c = float(self._carnot_state_c) if tcfg.carnot_control else 0.0
+                    for mg in self.optimizer.muon.param_groups:
+                        mg["torch_carnot_c"] = live_c
                 self.optimizer.zero_grad(set_to_none=True)
 
                 inv_accum = 1.0 / float(accum_steps)

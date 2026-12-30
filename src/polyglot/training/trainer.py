@@ -1010,9 +1010,15 @@ class Trainer:
             muon_tags.append("equipartition")
         if self.cfg.optim.muon_subspace_torch:
             rms_tag = ",rms" if self.cfg.optim.muon_torch_normalize_rms else ""
-            muon_tags.append(
-                f"torch(s={self.cfg.optim.muon_torch_simmer:g},g={self.cfg.optim.muon_torch_gain:g},b={self.cfg.optim.muon_torch_beta:g}{rms_tag})"
-            )
+            cc_tag = ",1-c" if self.cfg.optim.muon_torch_carnot_coupled else ""
+            if self.cfg.optim.muon_torch_trace_norm:
+                muon_tags.append(
+                    f"torch_trace(a={self.cfg.optim.muon_torch_alpha:g},b={self.cfg.optim.muon_torch_beta:g}{rms_tag}{cc_tag})"
+                )
+            else:
+                muon_tags.append(
+                    f"torch(s={self.cfg.optim.muon_torch_simmer:g},g={self.cfg.optim.muon_torch_gain:g},b={self.cfg.optim.muon_torch_beta:g}{rms_tag}{cc_tag})"
+                )
         table.add_row(
             "Muon (2D Matrices)",
             f"{routing.muon_numel:,} ({routing.muon_percentage:.1f}%) across {len(routing.muon_params)} tensors | lr={self.cfg.optim.muon_lr} ({', '.join(muon_tags)})",
@@ -1367,6 +1373,10 @@ class Trainer:
                 base_m * self._carnot_muon_mult,
                 adamw_multiplier=base_a * self._carnot_adamw_mult,
             )
+        if self.optimizer.muon is not None:
+            live_c = float(self._carnot_state_c) if self.cfg.training.carnot_control else 0.0
+            for mg in self.optimizer.muon.param_groups:
+                mg["torch_carnot_c"] = live_c
 
         val_live_nll: float | None = None
         mon_live_nll: float | None = None
@@ -1511,6 +1521,14 @@ class Trainer:
                         base_m * self._carnot_muon_mult,
                         adamw_multiplier=base_a * self._carnot_adamw_mult,
                     )
+                if self.optimizer.muon is not None:
+                    live_c = (
+                        float(self._carnot_state_c)
+                        if self.cfg.training.carnot_control
+                        else 0.0
+                    )
+                    for mg in self.optimizer.muon.param_groups:
+                        mg["torch_carnot_c"] = live_c
                 self.optimizer.zero_grad(set_to_none=True)
 
                 if accum_steps == 1:

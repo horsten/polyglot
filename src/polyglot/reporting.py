@@ -967,9 +967,15 @@ def _describe_optimizer(cfg: PolyglotConfig | None) -> str:
         parts.append("equipartition")
     if getattr(o, "muon_subspace_torch", False):
         rms_sfx = ",rms" if getattr(o, "muon_torch_normalize_rms", False) else ""
-        parts.append(
-            f"subspace_torch(s={o.muon_torch_simmer:g},g={o.muon_torch_gain:g},b={o.muon_torch_beta:g}{rms_sfx})"
-        )
+        cc_sfx = ",1-c" if getattr(o, "muon_torch_carnot_coupled", False) else ""
+        if getattr(o, "muon_torch_trace_norm", False):
+            parts.append(
+                f"subspace_torch(trace,a={o.muon_torch_alpha:g},b={o.muon_torch_beta:g}{rms_sfx}{cc_sfx})"
+            )
+        else:
+            parts.append(
+                f"subspace_torch(s={o.muon_torch_simmer:g},g={o.muon_torch_gain:g},b={o.muon_torch_beta:g}{rms_sfx}{cc_sfx})"
+            )
     if abs(o.adamw_lr - 0.0006) > 1e-9 or abs(o.adamw_weight_decay - 0.01) > 1e-9:
         aw_tag = f"adamw={o.adamw_lr:g}"
         if abs(o.adamw_weight_decay - 0.01) > 1e-9:
@@ -1253,15 +1259,19 @@ def _extract_run_feature_tags(
         )
     if getattr(o, "muon_subspace_torch", False):
         rms_lbl = ", RMS-norm" if getattr(o, "muon_torch_normalize_rms", False) else ""
-        _add(
-            "Subspace-Torch",
-            "good",
-            (
+        cc_lbl = ", Carnot (1-c) gated" if getattr(o, "muon_torch_carnot_coupled", False) else ""
+        if getattr(o, "muon_torch_trace_norm", False):
+            torch_tip = (
+                f"Trace-Normalized Convex Subspace-Torch Muon (α={o.muon_torch_alpha:g}, "
+                f"β={o.muon_torch_beta:g}{rms_lbl}{cc_lbl})"
+            )
+        else:
+            torch_tip = (
                 f"SVD-free Subspace Drift-Conductivity Muon: simmers settled Stiefel modes at "
                 f"{o.muon_torch_simmer:g}× while amplifying coherent drifting subspaces by +{o.muon_torch_gain:g}× "
-                f"(β={o.muon_torch_beta:g}{rms_lbl})"
-            ),
-        )
+                f"(β={o.muon_torch_beta:g}{rms_lbl}{cc_lbl})"
+            )
+        _add("Subspace-Torch", "good", torch_tip)
     if o.muon_tikhonov_gate > 0.0:
         _add(
             f"Tikhonov {o.muon_tikhonov_gate:g}",
