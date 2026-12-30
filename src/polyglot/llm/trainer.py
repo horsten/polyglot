@@ -11,7 +11,7 @@ checkpoint archiving.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import datetime as dt
@@ -34,17 +34,19 @@ import torch
 import torch.nn as nn
 
 from polyglot.checkpoint import clean_state_dict, get_git_provenance
+from polyglot.config import OptimConfig
 from polyglot.hardware import (
     configure_cuda_performance,
     get_autocast_context,
     resolve_device,
     seed_everything,
 )
+import polyglot.llm.chat as llm_chat
 from polyglot.llm.checkpoint import (
     load_llm_checkpoint,
     save_llm_checkpoint,
 )
-from polyglot.llm.config import PolyglotLLMConfig
+from polyglot.llm.config import PolyglotLLMConfig, resolve_sft_output_dir
 from polyglot.llm.data import (
     BOSBestFitStream,
     build_fixed_eval_batches,
@@ -59,10 +61,20 @@ from polyglot.llm.eval import (
     prepare_core_benchmark,
 )
 from polyglot.llm.reporting import score_canary_completion
+from polyglot.llm.sft import (
+    BOSBestFitPadSFTStream,
+    HubDataset,
+    Task,
+    TaskMixture,
+    build_default_sft_mixture,
+    build_sft_mixture_from_specs,
+    carve_out_sft_carnot_monitor,
+)
 from polyglot.llm.tokenizer import LLMTokenizer
 from polyglot.model.causal import CausalTransformer
 from polyglot.optim import HybridMuonAdamW, LRSchedule
 from polyglot.optim.muon import _run_orthogonalizer
+from polyglot.storage import default_sft_cache_dir
 from polyglot.training.focus_sampling import (
     compute_focus_blend_rho,
     forward_split_readout_loss,
@@ -155,7 +167,7 @@ def resolve_llm_tokenizer(
 
 
 class LLMTrainer:
-    """Single-GPU / CPU Causal LLM Trainer with full `polyglot` optimizer physics."""
+    """Unified Single-GPU / CPU Causal LLM Pretraining & SFT Trainer with full `polyglot` physics."""
 
     def __init__(
         self,
@@ -166,13 +178,85 @@ class LLMTrainer:
         tokenizer: LLMTokenizer | None = None,
         train_shards: list[Path] | None = None,
         val_shard: Path | None = None,
+        train_dataset: Task | None = None,
+        val_dataset: Task | None = None,
+        dataset_overrides: Mapping[str, HubDataset] | None = None,
+        words_override: Sequence[str] | None = None,
+        chatcore_task_overrides: Mapping[str, Task] | None = None,
+        sft_config_for_export: Any | None = None,
         console: Console | None = None,
     ) -> None:
         self.cfg = cfg
         self.console = console or Console()
-        self.output_dir = Path(self.cfg.training.output_dir)
+        self.is_sft: bool = self.cfg.training.phase == "sft"
+        self.seamless: bool = bool(self.cfg.training.sft.seamless) if self.is_sft else False
+        self._sft_config_for_export: Any | None = sft_config_for_export
+        self.chatcore_task_overrides = chatcore_task_overrides
+        self._cached_chatcore_tasks: dict[str, Task] = (
+            dict(chatcore_task_overrides) if chatcore_task_overrides is not None else {}
+        )
 
-        if self.cfg.training.muon_focus_sampling and (
+        self.base_checkpoint_path: Path | None = None
+        self.base_llm_cfg: PolyglotLLMConfig | None = None
+        self.base_step: int = 0
+        self.restored_live_weights: bool = False
+        self.warmstarted_optimizer: bool = False
+        self.raw_train_dataset_size: int = 0
+        self.train_dataset: Task | None = None
+        self.val_dataset: Task | None = None
+        self.carnot_mon_dataset: Task | None = None
+        self.carnot_mon_fingerprints: frozenset[str] = frozenset()
+        self.supervised_tokens_seen: int = 0
+        self.packed_tokens_seen: int = 0
+        self.best_chatcore: float = float("-inf")
+        self._sft_smooth_loss: float = 0.0
+        self._sft_progress: float = 0.0
+
+        if self.is_sft:
+            raw_base = self.cfg.training.sft.base_checkpoint
+            if resume_from is None:
+                if not raw_base:
+                    raise ValueError(
+                        "SFT requires a pretrained base checkpoint: pass `--base / -b <path/to/best.pt>` "
+                        "or set `training.sft.base_checkpoint` in YAML."
+                    )
+                self.base_checkpoint_path = Path(raw_base)
+                if not self.base_checkpoint_path.is_file():
+                    raise FileNotFoundError(
+                        f"Base pretrained checkpoint not found: {self.base_checkpoint_path}"
+                    )
+                self.output_dir = resolve_sft_output_dir(
+                    self.base_checkpoint_path,
+                    self.cfg.training.output_dir,
+                    preset_path=getattr(self.cfg, "_preset_path", None),
+                )
+            else:
+                if raw_base:
+                    self.base_checkpoint_path = Path(raw_base)
+                if self.cfg.training.output_dir and str(self.cfg.training.output_dir).strip():
+                    if self.base_checkpoint_path is not None:
+                        self.output_dir = resolve_sft_output_dir(
+                            self.base_checkpoint_path,
+                            self.cfg.training.output_dir,
+                            preset_path=getattr(self.cfg, "_preset_path", None),
+                        )
+                    else:
+                        self.output_dir = Path(str(self.cfg.training.output_dir).strip())
+                elif self.base_checkpoint_path is not None:
+                    self.output_dir = resolve_sft_output_dir(
+                        self.base_checkpoint_path,
+                        None,
+                        preset_path=getattr(self.cfg, "_preset_path", None),
+                    )
+                else:
+                    self.output_dir = Path(resume_from).resolve().parent
+            self.cfg.training.output_dir = str(self.output_dir)
+        else:
+            self.output_dir = Path(
+                self.cfg.training.output_dir or "checkpoints_llm/default_llm"
+            )
+
+        if not self.is_sft and self.cfg.training.muon_focus_sampling and (
             self.cfg.training.epistemic_scoreboard
             or getattr(self.cfg.training, "epistemic_enabled", False)
         ):
@@ -198,11 +282,12 @@ class LLMTrainer:
                     if (self.output_dir / "latest.pt").exists()
                     else (self.output_dir / "best.pt")
                 )
+                label = "SFT output" if self.is_sft else "LLM run"
                 raise FileExistsError(
-                    f"LLM run directory '{self.output_dir}' already exists "
+                    f"{label} directory '{self.output_dir}' already exists "
                     f"({', '.join(existing_files)}). "
                     f"Pass `--resume {ckpt_hint}` to continue training, "
-                    f"`--set training.output_dir=checkpoints_llm/<new_name>` for a new run, "
+                    f"`--output-dir` / `--set training.output_dir=...` for a new run, "
                     f"or `--overwrite` to wipe and restart from step 0."
                 )
             if existing_files and overwrite:
@@ -212,6 +297,7 @@ class LLMTrainer:
                     "best_core.pt",
                     "metrics.jsonl",
                     "config.yaml",
+                    "sft_config.yaml",
                 ):
                     (self.output_dir / stale_name).unlink(missing_ok=True)
 
@@ -226,52 +312,94 @@ class LLMTrainer:
         )
         self.peak_device_flops = lookup_device_bf16_peak_flops(self.device)
 
-        # 2. Load checkpoint first when resuming so architecture/vocab & homeostatic caps align
+        # 2. Load checkpoint first when resuming (or SFT `--base` checkpoint on fresh SFT start)
         loaded_model: CausalTransformer | None = None
         ckpt_cfg: PolyglotLLMConfig | None = None
         ckpt_meta: dict[str, Any] = {}
+        base_loaded_model: CausalTransformer | None = None
+        base_meta: dict[str, Any] = {}
+        ema_from_smooth_model: list[torch.Tensor] = []
+
         if resume_from is not None:
             loaded_model, ckpt_cfg, ckpt_meta = load_llm_checkpoint(
                 resume_from,
                 device=self.device,
                 include_optimizer=True,
             )
-            if self.cfg.model.vocab_size != ckpt_cfg.model.vocab_size:
+            if self.is_sft:
+                self._adopt_resumed_sft_config(ckpt_cfg, ckpt_meta)
+            elif self.cfg.model.vocab_size != ckpt_cfg.model.vocab_size:
                 self.cfg.model.vocab_size = ckpt_cfg.model.vocab_size
+        elif self.is_sft:
+            assert self.base_checkpoint_path is not None
+            want_opt = bool(self.seamless or self.cfg.training.sft.warmstart_optimizer)
+            base_loaded_model, base_llm_cfg, base_meta = load_llm_checkpoint(
+                self.base_checkpoint_path,
+                device=self.device,
+                include_optimizer=want_opt,
+            )
+            self.base_llm_cfg = base_llm_cfg
+            self.base_step = int(base_meta.get("step", 0))
+            if self.seamless:
+                ema_from_smooth_model = [
+                    p.detach().to(device=self.device, dtype=torch.float32).clone()
+                    for p in base_loaded_model.parameters()
+                    if p.requires_grad
+                ]
+                raw_live_sd = base_meta.get("live_model_state_dict")
+                if isinstance(raw_live_sd, dict) and raw_live_sd:
+                    base_loaded_model.load_state_dict(
+                        clean_state_dict(raw_live_sd), strict=True
+                    )
+                    self.restored_live_weights = True
+            self._merge_base_config_for_sft(base_llm_cfg)
 
-        # 3. Tokenizer loading & vocab_size sync (when not resuming)
+        # 3. Tokenizer loading & vocab_size sync
         if tokenizer is not None:
             self.tokenizer = tokenizer
+        elif self.is_sft and resume_from is None and self.base_llm_cfg is not None:
+            self.tokenizer = resolve_llm_tokenizer(self.base_llm_cfg, base_meta)
         else:
             self.tokenizer = self._load_default_tokenizer(ckpt_meta)
 
-        if resume_from is None and self.cfg.model.vocab_size != self.tokenizer.vocab_size:
+        if (
+            not self.is_sft
+            and resume_from is None
+            and self.cfg.model.vocab_size != self.tokenizer.vocab_size
+        ):
             self.cfg.model.vocab_size = self.tokenizer.vocab_size
 
         self.token_bytes = self.tokenizer.compute_token_bytes(self.device)
 
-        # 4. ClimbMix training & validation shard discovery
-        if train_shards is not None and val_shard is not None:
-            self.train_shards = [Path(p) for p in train_shards]
-            self.val_shard = Path(val_shard)
-        else:
-            disc_train, disc_val = discover_climbmix_shards(
-                self.cfg.data.data_dir,
-                self.cfg.data.extra_data_dirs,
-            )
-            self.train_shards = (
-                [Path(p) for p in train_shards]
-                if train_shards is not None
-                else [Path(p) for p in disc_train]
-            )
-            self.val_shard = (
-                Path(val_shard) if val_shard is not None else Path(disc_val)
-            )
-        if not self.train_shards:
-            raise ValueError("No training parquet shards provided or discovered.")
+        # 4. Pretraining ClimbMix shard discovery (skipped in SFT phase)
+        self.train_shards: list[Path] = []
+        self.val_shard: Path | None = None
+        if not self.is_sft:
+            if train_shards is not None and val_shard is not None:
+                self.train_shards = [Path(p) for p in train_shards]
+                self.val_shard = Path(val_shard)
+            else:
+                disc_train, disc_val = discover_climbmix_shards(
+                    self.cfg.data.data_dir,
+                    self.cfg.data.extra_data_dirs,
+                )
+                self.train_shards = (
+                    [Path(p) for p in train_shards]
+                    if train_shards is not None
+                    else [Path(p) for p in disc_train]
+                )
+                self.val_shard = (
+                    Path(val_shard) if val_shard is not None else Path(disc_val)
+                )
+            if not self.train_shards:
+                raise ValueError("No training parquet shards provided or discovered.")
 
         # 5. Build CausalTransformer & restore resumed weights / counters
-        self.raw_model = CausalTransformer(self.cfg.model).to(self.device)
+        if base_loaded_model is not None:
+            self.raw_model = base_loaded_model
+            self.raw_model.train()
+        else:
+            self.raw_model = CausalTransformer(self.cfg.model).to(self.device)
         self.start_step = 0
         self.epoch = 0
         self.tokens_seen = 0
@@ -281,7 +409,7 @@ class LLMTrainer:
         self._dataloader_state: dict[str, Any] | None = None
 
         knee_init = max(1e-6, float(self.cfg.training.carnot_muon_knee_mult))
-        self._carnot_state_c: float = 1.0 / knee_init
+        self._carnot_state_c: float = 1.0 / knee_init if not self.is_sft else 0.0
         self._carnot_muon_mult: float = 1.0
         self._carnot_adamw_mult: float = 1.0
         self._carnot_val_history: list[tuple[int, float]] = []
@@ -294,6 +422,8 @@ class LLMTrainer:
             raw_live_sd = ckpt_meta.get("live_model_state_dict")
             if isinstance(raw_live_sd, dict) and raw_live_sd:
                 self.raw_model.load_state_dict(clean_state_dict(raw_live_sd), strict=True)
+                if self.is_sft:
+                    self.restored_live_weights = True
             else:
                 self.raw_model.load_state_dict(loaded_model.state_dict(), strict=True)
             self.start_step = int(ckpt_meta.get("step", 0))
@@ -305,6 +435,11 @@ class LLMTrainer:
             if isinstance(raw_dl_state, dict):
                 self._dataloader_state = dict(raw_dl_state)
             if (self.output_dir / "best.pt").exists():
+                if ckpt_meta.get("best_val_loss") is not None:
+                    self.best_val_loss = float(ckpt_meta["best_val_loss"])
+                if ckpt_meta.get("best_val_bpb") is not None:
+                    self.best_val_bpb = float(ckpt_meta["best_val_bpb"])
+            elif self.is_sft:
                 if ckpt_meta.get("best_val_loss") is not None:
                     self.best_val_loss = float(ckpt_meta["best_val_loss"])
                 if ckpt_meta.get("best_val_bpb") is not None:
@@ -348,6 +483,25 @@ class LLMTrainer:
                     ]
                 if isinstance(raw_ts.get("rng_state"), dict):
                     self._resume_rng_state = raw_ts["rng_state"]
+                if self.is_sft:
+                    self.base_step = int(raw_ts.get("base_step", self.base_step))
+                    if raw_ts.get("base_checkpoint") and self.base_checkpoint_path is None:
+                        self.base_checkpoint_path = Path(str(raw_ts["base_checkpoint"]))
+                    self.supervised_tokens_seen = int(
+                        raw_ts.get("supervised_tokens_seen", self.tokens_seen)
+                    )
+                    self.packed_tokens_seen = int(
+                        raw_ts.get(
+                            "packed_tokens_seen",
+                            self.start_step * self.cfg.tokens_per_step,
+                        )
+                    )
+                    if raw_ts.get("best_chatcore") is not None:
+                        self.best_chatcore = float(raw_ts["best_chatcore"])
+                    if raw_ts.get("sft_smooth_loss") is not None:
+                        self._sft_smooth_loss = float(raw_ts["sft_smooth_loss"])
+                    if raw_ts.get("sft_progress") is not None:
+                        self._sft_progress = float(raw_ts["sft_progress"])
 
             # Fallback to metrics.jsonl ONLY for legacy checkpoints lacking trainer_state
             if not self._carnot_val_history:
@@ -389,12 +543,24 @@ class LLMTrainer:
                         pass
 
             resume_opt_state = ckpt_meta.get("optimizer_state_dict")
+            if self.is_sft and isinstance(resume_opt_state, dict):
+                self.warmstarted_optimizer = True
             del loaded_model
+        elif self.is_sft:
+            want_opt = bool(self.seamless or self.cfg.training.sft.warmstart_optimizer)
+            if want_opt and isinstance(base_meta.get("optimizer_state_dict"), dict):
+                resume_opt_state = base_meta["optimizer_state_dict"]
+                self.warmstarted_optimizer = True
+            if self.seamless and isinstance(base_meta.get("ema_shadow_fp32"), list):
+                resume_ema_shadow = base_meta["ema_shadow_fp32"]
 
         self.flops_per_token = float(
             self.raw_model.estimate_flops_per_token(self.cfg.data.seq_len)
         )
         self.flops_so_far = float(self.tokens_seen) * self.flops_per_token
+        self._ema_step_offset: int = (
+            self.base_step if (self.is_sft and self.seamless) else 0
+        )
 
         # 6. Optimizer & Scheduler
         self.use_compile = bool(
@@ -410,7 +576,7 @@ class LLMTrainer:
 
         self.scheduler = LRSchedule(
             self.cfg.optim,
-            max_steps=self.cfg.training.max_steps,
+            max_steps=max(1, int(self.cfg.training.max_steps)),
         )
         self.grad_scaler = torch.amp.GradScaler(
             "cuda",
@@ -432,33 +598,88 @@ class LLMTrainer:
             self.optimizer.routing.adamw_decay_params
         )
 
-        if self.cfg.training.homeostatic_muon_norm < 0.0:
-            if (
-                ckpt_cfg is not None
-                and ckpt_cfg.training.homeostatic_muon_norm > 0.0
-            ):
-                resolved_w = float(ckpt_cfg.training.homeostatic_muon_norm)
-            else:
-                resolved_w = round(
-                    abs(float(self.cfg.training.homeostatic_muon_norm))
-                    * self.init_muon_frob,
-                    6,
-                )
-            self.cfg.training.homeostatic_muon_norm = resolved_w
+        base_ts: dict[str, Any] = (
+            dict(base_meta["trainer_state"])
+            if (self.is_sft and resume_from is None and isinstance(base_meta.get("trainer_state"), dict))
+            else {}
+        )
+        base_metrics: dict[str, Any] = (
+            dict(base_meta["metrics"])
+            if (self.is_sft and resume_from is None and isinstance(base_meta.get("metrics"), dict))
+            else {}
+        )
 
-        if self.cfg.training.homeostatic_adamw_norm < 0.0:
-            if (
-                ckpt_cfg is not None
-                and ckpt_cfg.training.homeostatic_adamw_norm > 0.0
-            ):
-                resolved_e = float(ckpt_cfg.training.homeostatic_adamw_norm)
+        if self.is_sft and resume_from is None:
+            if self.seamless and self.base_llm_cfg is not None:
+                # Restore exact pretraining Law-12 caps without double-inflating against ||W_60k||_F!
+                if base_ts.get("homeo_muon_cap") is not None:
+                    self.cfg.training.homeostatic_muon_norm = max(
+                        0.0, float(base_ts["homeo_muon_cap"])
+                    )
+                elif float(self.base_llm_cfg.training.homeostatic_muon_norm) > 0.0:
+                    self.cfg.training.homeostatic_muon_norm = float(
+                        self.base_llm_cfg.training.homeostatic_muon_norm
+                    )
+                elif float(self.base_llm_cfg.training.homeostatic_muon_norm) < 0.0:
+                    ref_m = base_ts.get("init_muon_frob", base_ts.get("init_muon_norm"))
+                    base_m_frob = float(ref_m) if ref_m is not None else self.init_muon_frob
+                    self.cfg.training.homeostatic_muon_norm = round(
+                        abs(float(self.base_llm_cfg.training.homeostatic_muon_norm))
+                        * base_m_frob,
+                        6,
+                    )
+                else:
+                    self.cfg.training.homeostatic_muon_norm = 0.0
+
+                if base_ts.get("homeo_adamw_cap") is not None:
+                    self.cfg.training.homeostatic_adamw_norm = max(
+                        0.0, float(base_ts["homeo_adamw_cap"])
+                    )
+                elif float(self.base_llm_cfg.training.homeostatic_adamw_norm) > 0.0:
+                    self.cfg.training.homeostatic_adamw_norm = float(
+                        self.base_llm_cfg.training.homeostatic_adamw_norm
+                    )
+                elif float(self.base_llm_cfg.training.homeostatic_adamw_norm) < 0.0:
+                    ref_a = base_ts.get("init_adamw_frob", base_ts.get("init_adamw_norm"))
+                    base_a_frob = float(ref_a) if ref_a is not None else self.init_adamw_frob
+                    self.cfg.training.homeostatic_adamw_norm = round(
+                        abs(float(self.base_llm_cfg.training.homeostatic_adamw_norm))
+                        * base_a_frob,
+                        6,
+                    )
+                else:
+                    self.cfg.training.homeostatic_adamw_norm = 0.0
             else:
-                resolved_e = round(
-                    abs(float(self.cfg.training.homeostatic_adamw_norm))
-                    * self.init_adamw_frob,
-                    6,
-                )
-            self.cfg.training.homeostatic_adamw_norm = resolved_e
+                self.cfg.training.homeostatic_muon_norm = 0.0
+                self.cfg.training.homeostatic_adamw_norm = 0.0
+        else:
+            if self.cfg.training.homeostatic_muon_norm < 0.0:
+                if (
+                    ckpt_cfg is not None
+                    and ckpt_cfg.training.homeostatic_muon_norm > 0.0
+                ):
+                    resolved_w = float(ckpt_cfg.training.homeostatic_muon_norm)
+                else:
+                    resolved_w = round(
+                        abs(float(self.cfg.training.homeostatic_muon_norm))
+                        * self.init_muon_frob,
+                        6,
+                    )
+                self.cfg.training.homeostatic_muon_norm = resolved_w
+
+            if self.cfg.training.homeostatic_adamw_norm < 0.0:
+                if (
+                    ckpt_cfg is not None
+                    and ckpt_cfg.training.homeostatic_adamw_norm > 0.0
+                ):
+                    resolved_e = float(ckpt_cfg.training.homeostatic_adamw_norm)
+                else:
+                    resolved_e = round(
+                        abs(float(self.cfg.training.homeostatic_adamw_norm))
+                        * self.init_adamw_frob,
+                        6,
+                    )
+                self.cfg.training.homeostatic_adamw_norm = resolved_e
 
         self.homeo_muon_cap: float = max(
             0.0, float(self.cfg.training.homeostatic_muon_norm)
@@ -484,7 +705,7 @@ class LLMTrainer:
             saved_caps = (
                 resume_trainer_state.get("homeo_muon_param_caps")
                 if resume_trainer_state is not None
-                else None
+                else base_ts.get("homeo_muon_param_caps")
             )
             if (
                 isinstance(saved_caps, list)
@@ -528,6 +749,7 @@ class LLMTrainer:
         )
         self._homeo_scalars_dirty: bool = False
         self._refresh_homeostatic_norms(sync=True)
+
         if resume_trainer_state is not None:
             if resume_trainer_state.get("homeo_muon_wd_eff") is not None:
                 self._homeo_muon_wd_eff = float(resume_trainer_state["homeo_muon_wd_eff"])
@@ -538,6 +760,52 @@ class LLMTrainer:
             if resume_trainer_state.get("last_adamw_frob") is not None:
                 self._last_adamw_frob = float(resume_trainer_state["last_adamw_frob"])
             self._set_homeostatic_tensors_from_scalars()
+        elif self.is_sft and self.seamless:
+            saved_m_wd = base_ts.get(
+                "homeo_muon_wd_eff",
+                base_ts.get("homeo_muon_wd", base_metrics.get("homeo_muon_wd")),
+            )
+            saved_a_wd = base_ts.get(
+                "homeo_adamw_wd_eff",
+                base_ts.get("homeo_adamw_wd", base_metrics.get("homeo_adamw_wd")),
+            )
+            if saved_m_wd is not None:
+                self._homeo_muon_wd_eff = float(saved_m_wd)
+            if saved_a_wd is not None:
+                self._homeo_adamw_wd_eff = float(saved_a_wd)
+            if base_ts.get("last_muon_frob") is not None:
+                self._last_muon_frob = float(base_ts["last_muon_frob"])
+            if base_ts.get("last_adamw_frob") is not None:
+                self._last_adamw_frob = float(base_ts["last_adamw_frob"])
+            self._set_homeostatic_tensors_from_scalars()
+
+            knee = max(1e-6, float(self.cfg.training.carnot_muon_knee_mult))
+            c_max = 1.0 / knee
+            raw_c = (
+                base_ts.get("carnot_c")
+                if base_ts.get("carnot_c") is not None
+                else (
+                    base_ts.get("carnot_state_c")
+                    if base_ts.get("carnot_state_c") is not None
+                    else (
+                        base_metrics.get("carnot_c")
+                        if base_metrics.get("carnot_c") is not None
+                        else base_metrics.get("carnot_state_c")
+                    )
+                )
+            )
+            init_c = float(raw_c) if raw_c is not None else 0.02
+            self._carnot_state_c = min(c_max, max(1e-4, init_c))
+            self._carnot_muon_mult, self._carnot_adamw_mult = self._carnot_multipliers(
+                self._carnot_state_c
+            )
+
+        if self.is_sft and self.seamless:
+            self.optimizer.set_lr_multipliers(
+                muon_mult=self._carnot_muon_mult,
+                adamw_mult=self._carnot_adamw_mult,
+            )
+            self.optimizer.set_torch_carnot_c(self._carnot_state_c)
 
         # 8. Neocortex FP32 EMA Moving-Belay Shadow Buffers
         self._ema_live_params: list[torch.Tensor] = []
@@ -553,16 +821,22 @@ class LLMTrainer:
         self._ema_norm_live: list[torch.Tensor] = []
         self._ema_norm_shadow: list[torch.Tensor] = []
         self._shadow_live_backup: list[torch.Tensor] | None = None
-        self._last_ema_beta_eff: float = (
-            float(resume_trainer_state["last_ema_beta_eff"])
-            if (
-                resume_trainer_state is not None
-                and resume_trainer_state.get("last_ema_beta_eff") is not None
-            )
-            else 0.0
-        )
+        if (
+            resume_trainer_state is not None
+            and resume_trainer_state.get("last_ema_beta_eff") is not None
+        ):
+            self._last_ema_beta_eff: float = float(resume_trainer_state["last_ema_beta_eff"])
+        elif (
+            self.is_sft
+            and self.seamless
+            and base_ts.get("last_ema_beta_eff") is not None
+        ):
+            self._last_ema_beta_eff = float(base_ts["last_ema_beta_eff"])
+        else:
+            self._last_ema_beta_eff = 0.0
+
         self.epistemic_board: EpistemicScoreboard | None = None
-        if self.cfg.training.epistemic_scoreboard:
+        if not self.is_sft and self.cfg.training.epistemic_scoreboard:
             t_ep = self.cfg.training
             self.epistemic_board = EpistemicScoreboard(
                 bos_token_id=self.tokenizer.bos_token_id,
@@ -604,6 +878,8 @@ class LLMTrainer:
                         .to(device=self.device, dtype=torch.float32)
                         .clone()
                     )
+                elif self.is_sft and self.seamless and ema_idx < len(ema_from_smooth_model):
+                    shad_t = ema_from_smooth_model[ema_idx]
                 else:
                     shad_t = p.detach().float().clone()
                 self._ema_shadow_fp32.append(shad_t)
@@ -622,6 +898,7 @@ class LLMTrainer:
                         self._ema_norm_live.append(p)
                         self._ema_norm_shadow.append(shad_t)
                 ema_idx += 1
+        del ema_from_smooth_model
         self._ema_all_live_fp32: bool = all(
             p.dtype == torch.float32 for p in self._ema_live_params
         )
@@ -649,65 +926,136 @@ class LLMTrainer:
         self._post_omb_f: float = 0.0
         self._fused_post_step_fn = self._build_fused_post_step_fn()
 
-        # 9. Pre-build deterministic fixed evaluation & 0-VAL Carnot monitor batches
-        val_num_seqs = max(
-            1, int(self.cfg.training.eval_tokens) // int(self.cfg.data.seq_len)
-        )
-        self.val_batches = build_fixed_eval_batches(
-            [self.val_shard],
-            self.tokenizer,
-            num_sequences=val_num_seqs,
-            seq_len=self.cfg.data.seq_len,
-            batch_size=self.cfg.training.device_batch_size,
-            seed=0,
-        )
-        # Anchor 0-VAL Carnot monitor sequences to shard #0 so appending future training shards
-        # (`extra_data_dirs`) on a continuation run never shifts `carnot_mon_batches`.
-        carnot_carveout_rgs: set[tuple[Path, int]] | None = (
-            set()
-            if (
-                self.cfg.training.carnot_monitor_carveout
-                and self.cfg.training.carnot_monitor_sequences > 0
+        # 9 & 10. Evaluation batches, Carnot monitor carveout & Best-Fit training stream
+        self.carnot_excluded_row_groups: set[tuple[Path, int]] = set()
+        if self.is_sft:
+            raw_train_ds, val_ds = self._build_sft_datasets(
+                train_dataset=train_dataset,
+                val_dataset=val_dataset,
+                dataset_overrides=dataset_overrides,
+                words_override=words_override,
             )
-            else None
-        )
-        self.carnot_excluded_row_groups: set[tuple[Path, int]] = (
-            carnot_carveout_rgs if carnot_carveout_rgs is not None else set()
-        )
-        self.carnot_mon_batches = (
-            build_fixed_eval_batches(
-                self.train_shards[:1],
+            self.val_dataset = val_ds
+            self.raw_train_dataset_size = len(raw_train_ds)
+            self.carnot_mon_batches: list[tuple[torch.Tensor, torch.Tensor]] = []
+            if self.seamless and self.cfg.training.sft.carnot_monitor_convs > 0:
+                (
+                    self.carnot_mon_dataset,
+                    self.train_dataset,
+                    self.carnot_mon_fingerprints,
+                ) = carve_out_sft_carnot_monitor(
+                    raw_train_ds,
+                    self.cfg.training.sft.carnot_monitor_convs,
+                    seed=self.cfg.data.sft.seed,
+                )
+                if self.carnot_mon_dataset is not None and len(self.carnot_mon_dataset) > 0:
+                    mon_count = len(self.carnot_mon_dataset)
+                    max_mon_batches = max(
+                        1,
+                        math.ceil(
+                            mon_count / max(1, self.cfg.training.device_batch_size)
+                        ),
+                    )
+                    mon_packer = BOSBestFitPadSFTStream(
+                        self.carnot_mon_dataset,
+                        self.tokenizer,
+                        batch_size=self.cfg.training.device_batch_size,
+                        seq_len=self.cfg.data.seq_len,
+                        device="cpu",
+                        buffer_size=min(self.cfg.data.buffer_size, mon_count),
+                    )
+                    while (
+                        mon_packer.consumed < mon_count
+                        and len(self.carnot_mon_batches) < max_mon_batches
+                    ):
+                        mx, my, _ = next(mon_packer)
+                        if int((my != -1).sum().item()) > 0:
+                            self.carnot_mon_batches.append((mx, my))
+            else:
+                self.train_dataset = raw_train_ds
+
+            val_packer = BOSBestFitPadSFTStream(
+                self.val_dataset,
                 self.tokenizer,
-                num_sequences=self.cfg.training.carnot_monitor_sequences,
+                batch_size=self.cfg.training.device_batch_size,
+                seq_len=self.cfg.data.seq_len,
+                device="cpu",
+                buffer_size=self.cfg.data.buffer_size,
+            )
+            self.val_batches = []
+            for _ in range(self.cfg.training.sft.val_batches):
+                vx, vy, _ = next(val_packer)
+                self.val_batches.append((vx, vy))
+
+            assert self.train_dataset is not None
+            self.train_stream: Any = BOSBestFitPadSFTStream(
+                self.train_dataset,
+                self.tokenizer,
+                batch_size=self.cfg.training.device_batch_size,
+                seq_len=self.cfg.data.seq_len,
+                device=self.device,
+                buffer_size=self.cfg.data.buffer_size,
+                resume_state=self._dataloader_state,
+            )
+        else:
+            assert self.val_shard is not None
+            val_num_seqs = max(
+                1, int(self.cfg.training.eval_tokens) // int(self.cfg.data.seq_len)
+            )
+            self.val_batches = build_fixed_eval_batches(
+                [self.val_shard],
+                self.tokenizer,
+                num_sequences=val_num_seqs,
                 seq_len=self.cfg.data.seq_len,
                 batch_size=self.cfg.training.device_batch_size,
-                seed=self.cfg.training.seed + 7919,
-                **(
-                    {
-                        "buffer_size": self.cfg.data.buffer_size,
-                        "consumed_row_groups": carnot_carveout_rgs,
-                    }
-                    if carnot_carveout_rgs is not None
-                    else {}
-                ),
+                seed=0,
             )
-            if self.cfg.training.carnot_monitor_sequences > 0
-            else []
-        )
+            # Anchor 0-VAL Carnot monitor sequences to shard #0 so appending future training shards
+            # (`extra_data_dirs`) on a continuation run never shifts `carnot_mon_batches`.
+            carnot_carveout_rgs: set[tuple[Path, int]] | None = (
+                set()
+                if (
+                    self.cfg.training.carnot_monitor_carveout
+                    and self.cfg.training.carnot_monitor_sequences > 0
+                )
+                else None
+            )
+            self.carnot_excluded_row_groups = (
+                carnot_carveout_rgs if carnot_carveout_rgs is not None else set()
+            )
+            self.carnot_mon_batches = (
+                build_fixed_eval_batches(
+                    self.train_shards[:1],
+                    self.tokenizer,
+                    num_sequences=self.cfg.training.carnot_monitor_sequences,
+                    seq_len=self.cfg.data.seq_len,
+                    batch_size=self.cfg.training.device_batch_size,
+                    seed=self.cfg.training.seed + 7919,
+                    **(
+                        {
+                            "buffer_size": self.cfg.data.buffer_size,
+                            "consumed_row_groups": carnot_carveout_rgs,
+                        }
+                        if carnot_carveout_rgs is not None
+                        else {}
+                    ),
+                )
+                if self.cfg.training.carnot_monitor_sequences > 0
+                else []
+            )
 
-        # 10. Streaming BOS-aligned Best-Fit training dataloader
-        self.train_stream = BOSBestFitStream(
-            self.train_shards,
-            self.tokenizer,
-            batch_size=self.cfg.training.device_batch_size,
-            seq_len=self.cfg.data.seq_len,
-            device=self.device,
-            buffer_size=self.cfg.data.buffer_size,
-            tokenizer_threads=self.cfg.data.tokenizer_threads,
-            tokenizer_batch_size=self.cfg.data.tokenizer_batch_size,
-            resume_state=self._dataloader_state,
-            excluded_row_groups=carnot_carveout_rgs,
-        )
+            self.train_stream = BOSBestFitStream(
+                self.train_shards,
+                self.tokenizer,
+                batch_size=self.cfg.training.device_batch_size,
+                seq_len=self.cfg.data.seq_len,
+                device=self.device,
+                buffer_size=self.cfg.data.buffer_size,
+                tokenizer_threads=self.cfg.data.tokenizer_threads,
+                tokenizer_batch_size=self.cfg.data.tokenizer_batch_size,
+                resume_state=self._dataloader_state,
+                excluded_row_groups=carnot_carveout_rgs,
+            )
 
         # 11. Fixed-shape `[B, T]` static compilation (`dynamic=False`) on CUDA
         self.model: nn.Module = self.raw_model
@@ -722,11 +1070,25 @@ class LLMTrainer:
         for stale_tmp in self.output_dir.glob("*.tmp.pt"):
             stale_tmp.unlink(missing_ok=True)
         self.cfg.save_yaml(self.output_dir / "config.yaml")
+        if self._sft_config_for_export is not None:
+            if hasattr(self._sft_config_for_export, "training"):
+                self._sft_config_for_export.training.output_dir = str(self.output_dir)
+                self._sft_config_for_export.training.ema_shadow_decay = (
+                    self.cfg.training.ema_shadow_decay
+                )
+                self._sft_config_for_export.training.ema_elastic_pull = (
+                    self.cfg.training.ema_elastic_pull
+                )
+            if hasattr(self._sft_config_for_export, "save_yaml"):
+                self._sft_config_for_export.save_yaml(
+                    self.output_dir / "sft_config.yaml"
+                )
         self.metrics_log_path = self.output_dir / "metrics.jsonl"
         self._git_prov = get_git_provenance()
         now_init = round(time.time(), 3)
         prov_rec = {
             "event": "resume" if resume_from is not None else "init",
+            "phase": self.cfg.training.phase,
             "start_step": self.start_step,
             "max_steps": self.cfg.training.max_steps,
             "resume_from": str(resume_from) if resume_from is not None else None,
@@ -768,6 +1130,316 @@ class LLMTrainer:
         )
 
         self._print_banner()
+
+    def _merge_base_config_for_sft(self, base_llm_cfg: PolyglotLLMConfig) -> None:
+        """Inherit architecture, seq_len, optimizer physics, and Carnot/EMA defaults from `--base`."""
+        tcfg = self.cfg.training
+        self.cfg.model = PolyglotLLMConfig.from_dict(base_llm_cfg.to_dict()).model
+
+        eff_seq_len = (
+            int(base_llm_cfg.data.seq_len)
+            if getattr(self.cfg.data, "_inherit_base_seq_len", False)
+            else int(self.cfg.data.seq_len)
+        )
+        if eff_seq_len > self.cfg.model.max_seq_len:
+            raise ValueError(
+                f"SFT seq_len ({eff_seq_len}) exceeds base model max_seq_len "
+                f"({self.cfg.model.max_seq_len})."
+            )
+        self.cfg.data.seq_len = eff_seq_len
+        self.cfg.data._inherit_base_seq_len = False
+
+        if not getattr(self.cfg.data, "_explicit_tokenizer_dir", False):
+            self.cfg.data.tokenizer_dir = base_llm_cfg.data.tokenizer_dir
+
+        if not getattr(self.cfg.data, "_explicit_sft_cache_dir", False):
+            self.cfg.data.sft_cache_dir = (
+                base_llm_cfg.data.sft_cache_dir
+                or default_sft_cache_dir(self.cfg.storage)
+            )
+
+        base_opt_dict = PolyglotLLMConfig.from_dict(base_llm_cfg.to_dict()).to_dict()["optim"]
+        if isinstance(base_opt_dict.get("adamw_betas"), list):
+            base_opt_dict["adamw_betas"] = tuple(base_opt_dict["adamw_betas"])
+        merged_opt = OptimConfig(**base_opt_dict)
+
+        explicit_opt = set(getattr(self.cfg, "_explicit_optim_fields", set()))
+        null_opt = set(getattr(self.cfg, "_null_optim_fields", set()))
+        for opt_key in explicit_opt:
+            if hasattr(self.cfg.optim, opt_key):
+                setattr(merged_opt, opt_key, getattr(self.cfg.optim, opt_key))
+
+        if "muon_lr" not in explicit_opt:
+            merged_opt.muon_lr = (
+                float(base_llm_cfg.optim.muon_lr)
+                if self.seamless
+                else float(base_llm_cfg.optim.muon_lr) * float(tcfg.sft.init_lr_frac)
+            )
+        if "adamw_lr" not in explicit_opt:
+            merged_opt.adamw_lr = (
+                float(base_llm_cfg.optim.adamw_lr)
+                if self.seamless
+                else float(base_llm_cfg.optim.adamw_lr) * float(tcfg.sft.init_lr_frac)
+            )
+        if "muon_weight_decay" not in explicit_opt:
+            merged_opt.muon_weight_decay = 0.0
+        if "adamw_weight_decay" not in explicit_opt:
+            merged_opt.adamw_weight_decay = 0.0
+        if "muon_subspace_torch" not in explicit_opt and not self.seamless:
+            merged_opt.muon_subspace_torch = False
+        elif "muon_subspace_torch" in null_opt and self.seamless:
+            merged_opt.muon_subspace_torch = bool(base_llm_cfg.optim.muon_subspace_torch)
+
+        if self.seamless:
+            merged_opt.scheduler = "constant"
+            merged_opt.warmup_steps = 0
+            merged_opt.decay_ratio = 0.0
+            merged_opt.min_lr_ratio = 1.0
+        self.cfg.optim = merged_opt
+
+        if self.seamless:
+            if getattr(tcfg, "_inherit_base_ema_shadow_decay", False):
+                b_ema = float(base_llm_cfg.training.ema_shadow_decay)
+                tcfg.ema_shadow_decay = b_ema if b_ema > 0.0 else 0.995
+                tcfg._inherit_base_ema_shadow_decay = False
+            if getattr(tcfg, "_inherit_base_ema_elastic_pull", False):
+                tcfg.ema_elastic_pull = float(base_llm_cfg.training.ema_elastic_pull)
+                tcfg._inherit_base_ema_elastic_pull = False
+            if tcfg.ema_shadow_decay <= 0.0:
+                raise ValueError(
+                    "training.sft.seamless=True requires training.ema_shadow_decay > 0."
+                )
+            b_t = base_llm_cfg.training
+            tcfg.homeostatic_wd_gain = float(b_t.homeostatic_wd_gain)
+            tcfg.homeostatic_per_matrix = bool(b_t.homeostatic_per_matrix)
+            tcfg.carnot_gap_min = float(b_t.carnot_gap_min)
+            tcfg.carnot_gap_max = float(b_t.carnot_gap_max)
+            tcfg.carnot_progress_scale = float(b_t.carnot_progress_scale)
+            tcfg.carnot_damping = float(b_t.carnot_damping)
+            tcfg.carnot_min_slew_per_1k = float(b_t.carnot_min_slew_per_1k)
+            tcfg.carnot_muon_knee_mult = float(b_t.carnot_muon_knee_mult)
+            tcfg.carnot_muon_phase2_power = float(b_t.carnot_muon_phase2_power)
+            tcfg.carnot_adamw_phase2_power = float(b_t.carnot_adamw_phase2_power)
+            tcfg.carnot_min_mult = float(b_t.carnot_min_mult)
+            tcfg.carnot_control = True
+        else:
+            if getattr(tcfg, "_inherit_base_ema_shadow_decay", False):
+                tcfg.ema_shadow_decay = 0.995
+                tcfg._inherit_base_ema_shadow_decay = False
+            if getattr(tcfg, "_inherit_base_ema_elastic_pull", False):
+                tcfg.ema_elastic_pull = 0.0
+                tcfg._inherit_base_ema_elastic_pull = False
+            tcfg.carnot_control = False
+            tcfg.homeostatic_muon_norm = 0.0
+            tcfg.homeostatic_adamw_norm = 0.0
+
+    def _adopt_resumed_sft_config(
+        self,
+        ckpt_cfg: PolyglotLLMConfig,
+        ckpt_meta: Mapping[str, Any],
+    ) -> None:
+        """Restore resolved architecture, optimizer, and substrate hyperparameters on SFT `--resume`."""
+        self.base_llm_cfg = ckpt_cfg
+        self.cfg.model = PolyglotLLMConfig.from_dict(ckpt_cfg.to_dict()).model
+        if getattr(self.cfg.data, "_inherit_base_seq_len", False):
+            self.cfg.data.seq_len = int(ckpt_cfg.data.seq_len)
+            self.cfg.data._inherit_base_seq_len = False
+
+        if not getattr(self.cfg.data, "_explicit_tokenizer_dir", False):
+            self.cfg.data.tokenizer_dir = ckpt_cfg.data.tokenizer_dir
+
+        if not getattr(self.cfg.data, "_explicit_sft_cache_dir", False):
+            self.cfg.data.sft_cache_dir = ckpt_cfg.data.sft_cache_dir
+
+        ckpt_opt_dict = PolyglotLLMConfig.from_dict(ckpt_cfg.to_dict()).to_dict()["optim"]
+        if isinstance(ckpt_opt_dict.get("adamw_betas"), list):
+            ckpt_opt_dict["adamw_betas"] = tuple(ckpt_opt_dict["adamw_betas"])
+        merged_opt = OptimConfig(**ckpt_opt_dict)
+        for opt_key in getattr(self.cfg, "_explicit_optim_fields", set()):
+            if hasattr(self.cfg.optim, opt_key):
+                setattr(merged_opt, opt_key, getattr(self.cfg.optim, opt_key))
+        self.cfg.optim = merged_opt
+
+        tcfg = self.cfg.training
+        ct = ckpt_cfg.training
+        raw_ts = ckpt_meta.get("trainer_state")
+        if isinstance(raw_ts, Mapping) and "seamless" in raw_ts:
+            self.seamless = bool(raw_ts["seamless"])
+            tcfg.sft.seamless = self.seamless
+        if getattr(tcfg, "_inherit_base_ema_shadow_decay", False) or tcfg.ema_shadow_decay == 0.0:
+            tcfg.ema_shadow_decay = float(ct.ema_shadow_decay)
+            tcfg._inherit_base_ema_shadow_decay = False
+        if getattr(tcfg, "_inherit_base_ema_elastic_pull", False):
+            tcfg.ema_elastic_pull = float(ct.ema_elastic_pull)
+            tcfg._inherit_base_ema_elastic_pull = False
+        tcfg.homeostatic_muon_norm = float(ct.homeostatic_muon_norm)
+        tcfg.homeostatic_adamw_norm = float(ct.homeostatic_adamw_norm)
+        tcfg.homeostatic_wd_gain = float(ct.homeostatic_wd_gain)
+        tcfg.homeostatic_per_matrix = bool(ct.homeostatic_per_matrix)
+        tcfg.carnot_control = bool(ct.carnot_control)
+        tcfg.carnot_gap_min = float(ct.carnot_gap_min)
+        tcfg.carnot_gap_max = float(ct.carnot_gap_max)
+        tcfg.carnot_progress_scale = float(ct.carnot_progress_scale)
+        tcfg.carnot_damping = float(ct.carnot_damping)
+        tcfg.carnot_min_slew_per_1k = float(ct.carnot_min_slew_per_1k)
+        tcfg.carnot_muon_knee_mult = float(ct.carnot_muon_knee_mult)
+        tcfg.carnot_muon_phase2_power = float(ct.carnot_muon_phase2_power)
+        tcfg.carnot_adamw_phase2_power = float(ct.carnot_adamw_phase2_power)
+        tcfg.carnot_min_mult = float(ct.carnot_min_mult)
+
+    def _build_sft_datasets(
+        self,
+        *,
+        train_dataset: Task | None,
+        val_dataset: Task | None,
+        dataset_overrides: Mapping[str, HubDataset] | None,
+        words_override: Sequence[str] | None,
+    ) -> tuple[Task, Task]:
+        if train_dataset is not None and val_dataset is not None:
+            return train_dataset, val_dataset
+
+        dcfg = self.cfg.data.sft
+        cache_dir = Path(self.cfg.data.sft_cache_dir)
+        has_decl_train = dcfg.train_tasks is not None
+        has_decl_val = dcfg.val_tasks is not None
+
+        default_pair: tuple[TaskMixture, TaskMixture] | None = None
+        if (train_dataset is None and not has_decl_train) or (
+            val_dataset is None and not has_decl_val
+        ):
+            default_pair = build_default_sft_mixture(
+                cache_dir=cache_dir,
+                identity_filepath=dcfg.identity_filepath,
+                identity_count=dcfg.identity_count,
+                identity_epochs=dcfg.identity_epochs,
+                mmlu_epochs=dcfg.mmlu_epochs,
+                gsm8k_epochs=dcfg.gsm8k_epochs,
+                simple_spelling_size=dcfg.simple_spelling_size,
+                spelling_bee_size=dcfg.spelling_bee_size,
+                mmlu_val_stop=dcfg.mmlu_val_stop,
+                gsm8k_val_stop=dcfg.gsm8k_val_stop,
+                seed=dcfg.seed,
+                dataset_overrides=dataset_overrides,
+                words_override=words_override,
+            )
+
+        resolved_train: Task
+        if train_dataset is not None:
+            resolved_train = train_dataset
+        elif dcfg.train_tasks is not None:
+            resolved_train = build_sft_mixture_from_specs(
+                dcfg.train_tasks,
+                cache_dir=cache_dir,
+                seed=dcfg.seed,
+                dataset_overrides=dataset_overrides,
+                words_override=words_override,
+            )
+        else:
+            assert default_pair is not None
+            resolved_train = default_pair[0]
+
+        resolved_val: Task
+        if val_dataset is not None:
+            resolved_val = val_dataset
+        elif dcfg.val_tasks is not None:
+            resolved_val = build_sft_mixture_from_specs(
+                dcfg.val_tasks,
+                cache_dir=cache_dir,
+                seed=dcfg.seed,
+                dataset_overrides=dataset_overrides,
+                words_override=words_override,
+            )
+        else:
+            assert default_pair is not None
+            resolved_val = default_pair[1]
+
+        return resolved_train, resolved_val
+
+    def _sft_wsd_lr_multiplier(self, progress: float) -> float:
+        p = min(1.0, max(0.0, float(progress)))
+        scfg = self.cfg.training.sft
+        w_up = float(scfg.warmup_ratio)
+        w_down = float(scfg.warmdown_ratio)
+        final_frac = float(scfg.final_lr_frac)
+        if w_up > 0.0 and p < w_up:
+            return max(1e-4, p / w_up)
+        if w_down > 0.0 and p > 1.0 - w_down:
+            decay = min(1.0, (p - (1.0 - w_down)) / w_down)
+            return (1.0 - decay) + decay * final_frac
+        return 1.0
+
+    def _run_sft_sample_probes(self) -> list[dict[str, Any]]:
+        prompts = self.cfg.training.sft.sample_prompts
+        if not prompts or self.cfg.training.sample_max_new_tokens <= 0:
+            return []
+        engine = llm_chat.LLMChatEngine(
+            self.raw_model,
+            self.tokenizer,
+            device=self.device,
+            precision=self.precision,  # type: ignore[arg-type]
+        )
+        valid_entries: list[tuple[str, str, list[int]]] = []
+        for idx, item in enumerate(prompts):
+            pid = str(item.get("id", f"sample_{idx:02d}"))
+            msgs = item.get("messages")
+            if not isinstance(msgs, list) or not msgs:
+                continue
+            conv = {"messages": [dict(m) for m in msgs]}
+            raw_prompt_ids = self.tokenizer.render_for_completion(conv)
+            valid_entries.append((pid, str(msgs[-1].get("content", "")), raw_prompt_ids))
+
+        if not valid_entries:
+            return []
+
+        all_seqs, _ = engine.generate_prompts(
+            [entry[2] for entry in valid_entries],
+            num_samples=1,
+            max_new_tokens=self.cfg.training.sample_max_new_tokens,
+            temperature=0.0,
+            top_k=1,
+            seed=42,
+            batch_size=len(valid_entries),
+        )
+        samples: list[dict[str, Any]] = []
+        for (pid, prompt_str, raw_prompt_ids), seq_group in zip(
+            valid_entries, all_seqs, strict=True
+        ):
+            gen_ids = seq_group[0][len(raw_prompt_ids) :]
+            response_text = engine.format_reply_tokens(gen_ids, calc_inline=True).strip()
+            samples.append(
+                {
+                    "id": pid,
+                    "prompt": prompt_str,
+                    "response": response_text,
+                }
+            )
+        return samples
+
+    def _parse_chatcore_tasks(self) -> list[str]:
+        raw = self.cfg.training.sft.chatcore_tasks
+        tasks = [t.strip() for t in raw.split(",") if t.strip()]
+        return tasks if tasks else list(llm_chat.CHATCORE_ALL_TASKS)
+
+    def _resolve_chatcore_tasks(self, task_names: Sequence[str]) -> dict[str, Task]:
+        cache_dir = Path(self.cfg.data.sft_cache_dir)
+        builder = (
+            getattr(self, "_chatcore_task_builder", None)
+            or llm_chat.build_default_chatcore_task
+        )
+        for task_name in task_names:
+            if (
+                self.chatcore_task_overrides is not None
+                and task_name in self.chatcore_task_overrides
+            ):
+                self._cached_chatcore_tasks[task_name] = self.chatcore_task_overrides[
+                    task_name
+                ]
+            elif task_name not in self._cached_chatcore_tasks:
+                self._cached_chatcore_tasks[task_name] = builder(
+                    task_name,
+                    sft_cache_dir=cache_dir,
+                )
+        return self._cached_chatcore_tasks
 
     def _load_default_tokenizer(self, ckpt_meta: dict[str, Any]) -> LLMTokenizer:
         return resolve_llm_tokenizer(self.cfg, ckpt_meta)
@@ -859,8 +1531,13 @@ class LLMTrainer:
         ocfg = self.cfg.optim
         tcfg = self.cfg.training
 
+        session_title = (
+            "Polyglot LLM SFT Session"
+            if self.is_sft
+            else "Polyglot LLM Training Session"
+        )
         table = Table(
-            title="Polyglot LLM Training Session",
+            title=session_title,
             show_header=False,
             border_style="cyan",
         )
@@ -878,6 +1555,19 @@ class LLMTrainer:
             "Device & Precision",
             f"{dev_label} | {self.precision} | compile={self.use_compile} (static [B, T])",
         )
+        if self.is_sft:
+            mode_label = (
+                "Seamless Continuous (W_live + W_EMA + Carnot)"
+                if self.seamless
+                else f"Fixed-Horizon WSD (init_lr_frac={tcfg.sft.init_lr_frac:g})"
+            )
+            base_label = (
+                f"{self.base_checkpoint_path} (base_step={self.base_step:,})"
+                if self.base_checkpoint_path is not None
+                else f"resumed @ step {self.start_step:,}"
+            )
+            table.add_row("SFT Mode & Base", f"{mode_label} | {base_label}")
+
         total_p = int(breakdown.get("total", routing.total_numel))
         circuit_p = int(breakdown.get("circuit_2d", routing.muon_numel))
         tie_str = "tied lm_head" if mcfg.tie_embeddings else "untied lm_head"
@@ -939,19 +1629,41 @@ class LLMTrainer:
             "AdamW (Embeds & Norms)",
             f"{routing.adamw_numel:,} ({100.0 - routing.muon_percentage:.1f}%) | lr={ocfg.adamw_lr} (decay={routing.adamw_decay_numel:,}, nodecay={routing.adamw_nodecay_numel:,})",
         )
-        table.add_row(
-            "ClimbMix Shards",
-            f"train={len(self.train_shards)} shard(s) | val={self.val_shard.name} ({len(self.val_batches)} fixed eval batches)",
-        )
+        if self.is_sft:
+            train_n = len(self.train_dataset) if self.train_dataset is not None else 0
+            val_n = len(self.val_dataset) if self.val_dataset is not None else 0
+            mon_str = (
+                f" | carnot_mon={len(self.carnot_mon_dataset):,} convs ({len(self.carnot_mon_batches)} batches)"
+                if self.carnot_mon_dataset is not None
+                else ""
+            )
+            table.add_row(
+                "SFT Mixture",
+                f"train={train_n:,} convs{mon_str} | val={val_n:,} convs ({len(self.val_batches)} fixed eval batches)",
+            )
+        else:
+            assert self.val_shard is not None
+            table.add_row(
+                "ClimbMix Shards",
+                f"train={len(self.train_shards)} shard(s) | val={self.val_shard.name} ({len(self.val_batches)} fixed eval batches)",
+            )
 
         tok_per_step = self.cfg.tokens_per_step
-        horizon_tokens = tcfg.max_steps * tok_per_step
-        tok_circuit_ratio = horizon_tokens / max(1, circuit_p)
-        table.add_row(
-            "Batching & Horizon",
-            f"{tcfg.device_batch_size} x {self.cfg.data.seq_len} x {tcfg.grad_accum_steps} = {tok_per_step:,} tok/step | "
-            f"{self.start_step:,} -> {tcfg.max_steps:,} steps ({horizon_tokens / 1e6:,.1f}M tok, {tok_circuit_ratio:.1f} tok:circuit_param)",
-        )
+        if self.is_sft and tcfg.max_steps <= 0:
+            train_n = len(self.train_dataset) if self.train_dataset is not None else 0
+            table.add_row(
+                "Batching & Horizon",
+                f"{tcfg.device_batch_size} x {self.cfg.data.seq_len} x {tcfg.grad_accum_steps} = {tok_per_step:,} packed tok/step | "
+                f"{self.start_step:,} -> 1 full epoch ({train_n:,} conversations)",
+            )
+        else:
+            horizon_tokens = tcfg.max_steps * tok_per_step
+            tok_circuit_ratio = horizon_tokens / max(1, circuit_p)
+            table.add_row(
+                "Batching & Horizon",
+                f"{tcfg.device_batch_size} x {self.cfg.data.seq_len} x {tcfg.grad_accum_steps} = {tok_per_step:,} tok/step | "
+                f"{self.start_step:,} -> {tcfg.max_steps:,} steps ({horizon_tokens / 1e6:,.1f}M tok, {tok_circuit_ratio:.1f} tok:circuit_param)",
+            )
 
         homeo_parts = []
         if self.homeo_muon_cap > 0.0:
@@ -976,19 +1688,31 @@ class LLMTrainer:
             else "EMA off"
         )
         if tcfg.carnot_control:
-            carve_sfx = (
-                f", carveout={len(self.carnot_excluded_row_groups)}rg"
-                if self.carnot_excluded_row_groups
-                else ""
-            )
-            mon_desc = (
-                f"0-VAL TrainMon ({tcfg.carnot_monitor_sequences} seqs{carve_sfx})"
-                if tcfg.carnot_monitor_sequences > 0
-                else "VAL gap"
-            )
+            if self.is_sft:
+                mon_n = (
+                    len(self.carnot_mon_dataset)
+                    if self.carnot_mon_dataset is not None
+                    else 0
+                )
+                mon_desc = (
+                    f"0-VAL SFTMon ({mon_n} convs)"
+                    if self.carnot_mon_batches
+                    else "VAL gap"
+                )
+            else:
+                carve_sfx = (
+                    f", carveout={len(self.carnot_excluded_row_groups)}rg"
+                    if self.carnot_excluded_row_groups
+                    else ""
+                )
+                mon_desc = (
+                    f"0-VAL TrainMon ({tcfg.carnot_monitor_sequences} seqs{carve_sfx})"
+                    if tcfg.carnot_monitor_sequences > 0
+                    else "VAL gap"
+                )
             carnot_desc = (
                 f"ENABLED ({mon_desc}, gap=[{tcfg.carnot_gap_min:g}..{tcfg.carnot_gap_max:g}], "
-                f"knee={tcfg.carnot_muon_knee_mult:g}, p={tcfg.carnot_muon_phase2_power:g}/{tcfg.carnot_adamw_phase2_power:g}, c0={self._carnot_state_c:.2f})"
+                f"knee={tcfg.carnot_muon_knee_mult:g}, p={tcfg.carnot_muon_phase2_power:g}/{tcfg.carnot_adamw_phase2_power:g}, c0={self._carnot_state_c:.4f})"
             )
         else:
             carnot_desc = "disabled"
@@ -1010,7 +1734,18 @@ class LLMTrainer:
             w_lbl = torch.randint(0, vocab, (bsz, seq_len), device=self.device)
             self.model.train()
             with get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
-                if self.cfg.training.muon_focus_sampling:
+                if self.is_sft:
+                    out = self.model(
+                        w_in,
+                        labels=w_lbl,
+                        ignore_index=-1,
+                        return_logits=False,
+                        loss_chunk_tokens=self.cfg.training.loss_chunk_tokens,
+                    )
+                    assert out.loss is not None
+                    out.loss.backward()
+                    del out
+                elif self.cfg.training.muon_focus_sampling:
                     w_trunk = self.model(w_in, return_pre_norm_hidden=True)
                     assert isinstance(w_trunk, torch.Tensor)
                     w_gate = w_trunk.clone()
@@ -1219,10 +1954,22 @@ class LLMTrainer:
     ) -> tuple[float, float]:
         """Update 1D piecewise Carnot lever `c` with `eval_every`-invariant continuous-time scaling."""
         hist = self._carnot_val_history
-        last_step = hist[-1][0] if hist else 0
-        dt_k = min(2.0, max(0.05, (done_step - last_step) / 1000.0)) if last_step > 0 else 1.0
+        has_prev = bool(hist)
+        last_step = hist[-1][0] if has_prev else 0
+        if self.is_sft:
+            dt_k = (
+                min(2.0, max(0.05, (done_step - last_step) / 1000.0))
+                if (has_prev and done_step > last_step)
+                else 1.0
+            )
+        else:
+            dt_k = (
+                min(2.0, max(0.05, (done_step - last_step) / 1000.0))
+                if last_step > 0
+                else 1.0
+            )
 
-        if hist:
+        if has_prev:
             # Anchor finite-difference progress over a ~2k-3k step physical window regardless of eval_every
             look_idx = 0
             for idx in range(len(hist) - 1, -1, -1):
@@ -1230,7 +1977,8 @@ class LLMTrainer:
                     look_idx = idx
                     break
             prev_step, prev_nll = hist[look_idx]
-            span_k = max(0.25, (done_step - prev_step) / 1000.0)
+            span_floor = 0.05 if self.is_sft else 0.25
+            span_k = max(span_floor, (done_step - prev_step) / 1000.0)
             prog_1k = max(0.0, (prev_nll - shad_nll) / span_k)
         else:
             prog_1k = 1.0
@@ -1255,7 +2003,11 @@ class LLMTrainer:
                 max(min_fac, (target_gap / eff_gap) ** damping_eff),
             )
             knee = max(1e-6, float(tcfg.carnot_muon_knee_mult))
-            c_min = float(tcfg.carnot_min_mult)
+            c_min = (
+                max(1e-4, min(float(tcfg.carnot_min_mult), self._carnot_state_c))
+                if self.is_sft
+                else float(tcfg.carnot_min_mult)
+            )
             c_max = 1.0 / knee
             self._carnot_state_c = min(
                 c_max, max(c_min, self._carnot_state_c * factor)
@@ -1418,8 +2170,10 @@ class LLMTrainer:
         lrs = self.optimizer.current_lrs()
         lr_m = lrs.get("muon", 0.0)
         lr_a = lrs.get("adamw", 0.0)
-        if lr_m <= 0.0 and lr_a <= 0.0:
+        if not self.is_sft and lr_m <= 0.0 and lr_a <= 0.0:
             return
+
+        eff_step = step + self._ema_step_offset
 
         if self._fused_post_step_fn is not None and self._can_use_fused_post_step():
             with torch.no_grad():
@@ -1449,7 +2203,7 @@ class LLMTrainer:
                         float(self.cfg.training.ema_max_decay),
                         max(raw_beta, 1.0 - alpha_eff),
                     )
-                beta = min(raw_beta, (1.0 + step) / (10.0 + step))
+                beta = min(raw_beta, (1.0 + eff_step) / (10.0 + eff_step))
                 self._last_ema_beta_eff = beta
 
                 self._post_lr_m_t.fill_(max(0.0, lr_m))
@@ -1579,7 +2333,7 @@ class LLMTrainer:
                         float(self.cfg.training.ema_max_decay),
                         max(raw_beta, 1.0 - alpha_eff),
                     )
-                beta = min(raw_beta, (1.0 + step) / (10.0 + step))
+                beta = min(raw_beta, (1.0 + eff_step) / (10.0 + eff_step))
                 self._last_ema_beta_eff = beta
                 live_fp32 = (
                     self._ema_live_params
@@ -1759,12 +2513,39 @@ class LLMTrainer:
             payload["homeo_muon_param_caps"] = list(self._homeo_muon_param_caps)
         if self.epistemic_board is not None:
             payload["epistemic_state"] = self.epistemic_board.state_dict()
+        if self.is_sft:
+            payload.update(
+                {
+                    "phase": "sft",
+                    "seamless": self.seamless,
+                    "carnot_c": float(self._carnot_state_c),
+                    "base_checkpoint": (
+                        str(self.base_checkpoint_path)
+                        if self.base_checkpoint_path is not None
+                        else None
+                    ),
+                    "base_step": int(self.base_step),
+                    "supervised_tokens_seen": int(self.supervised_tokens_seen),
+                    "packed_tokens_seen": int(self.packed_tokens_seen),
+                    "best_chatcore": (
+                        float(self.best_chatcore)
+                        if math.isfinite(self.best_chatcore)
+                        else None
+                    ),
+                    "sft_smooth_loss": float(self._sft_smooth_loss),
+                    "sft_progress": float(self._sft_progress),
+                }
+            )
+            if self._sft_config_for_export is not None and hasattr(
+                self._sft_config_for_export, "to_dict"
+            ):
+                payload["sft_config"] = self._sft_config_for_export.to_dict()
         return payload
 
     def _next_microbatch(
         self, stream_iter: Iterator[Any]
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Fetch `(input_ids, targets)` from `BOSBestFitStream` and capture resume state."""
+        """Fetch `(input_ids, targets)` from Best-Fit stream and capture resume state."""
         item = next(stream_iter)
         if isinstance(item, tuple):
             if len(item) == 3:
@@ -1777,13 +2558,13 @@ class LLMTrainer:
                 x, y = item
             else:
                 raise ValueError(
-                    f"Unexpected tuple length {len(item)} from BOSBestFitStream."
+                    f"Unexpected tuple length {len(item)} from BestFitStream."
                 )
         elif hasattr(item, "input_ids"):
             x = item.input_ids
             y = getattr(item, "labels", getattr(item, "targets"))
         else:
-            raise TypeError(f"Unsupported BOSBestFitStream batch type: {type(item)!r}")
+            raise TypeError(f"Unsupported BestFitStream batch type: {type(item)!r}")
 
         got_tuple_state = isinstance(item, tuple) and len(item) == 3
         if not got_tuple_state and hasattr(self.train_stream, "state_dict") and callable(
@@ -1953,6 +2734,70 @@ class LLMTrainer:
             )
         return cm, {str(k): round(float(v), 5) for k, v in centered.items()}
 
+    def _run_chatcore_benchmark(
+        self,
+        eval_rec: dict[str, Any],
+        *,
+        is_last: bool,
+    ) -> float:
+        """Execute cached batched `ChatCORE` benchmark and record metrics onto `eval_rec`."""
+        scfg = self.cfg.training.sft
+        max_cat = scfg.final_chatcore_max_cat if is_last else scfg.chatcore_max_cat
+        max_gen = scfg.final_chatcore_max_gen if is_last else scfg.chatcore_max_gen
+        cc_tasks = self._parse_chatcore_tasks()
+        resolved_cc_tasks = self._resolve_chatcore_tasks(cc_tasks)
+        cat_bsz = max(1, int(self.cfg.training.device_batch_size) * 2)
+        gen_bsz = max(32, cat_bsz)
+        cc_t0 = time.perf_counter()
+        last_task_t = cc_t0
+        done_tasks = 0
+        total_tasks = len(cc_tasks)
+
+        def _on_chatcore_task(
+            t_name: str, acc: float, n_pass: int, n_tot: int
+        ) -> None:
+            nonlocal last_task_t, done_tasks
+            now = time.perf_counter()
+            dt_task = now - last_task_t
+            dt_tot = now - cc_t0
+            last_task_t = now
+            done_tasks += 1
+            self.console.print(
+                f"  [dim]ChatCORE [{done_tasks}/{total_tasks}][/dim] "
+                f"{t_name:<14s} {100.0 * acc:6.2f}% ({n_pass}/{n_tot}) "
+                f"[dim]({dt_task:.1f}s | {dt_tot:.1f}s elapsed)[/dim]"
+            )
+
+        self.raw_model.eval()
+        cc_res = llm_chat.evaluate_chatcore(
+            self.raw_model,
+            self.tokenizer,
+            tasks=cc_tasks,
+            device=self.device,
+            precision=self.precision,  # type: ignore[arg-type]
+            batch_size=cat_bsz,
+            gen_batch_size=gen_bsz,
+            max_cat=max_cat,
+            max_gen=max_gen,
+            sft_cache_dir=Path(self.cfg.data.sft_cache_dir),
+            task_overrides=resolved_cc_tasks,
+            progress_callback=_on_chatcore_task,
+        )
+        self.best_chatcore = max(self.best_chatcore, float(cc_res.chatcore))
+        eval_rec["chatcore"] = round(float(cc_res.chatcore), 6)
+        eval_rec["chatcore_cat"] = (
+            round(float(cc_res.chatcore_cat), 6)
+            if cc_res.chatcore_cat is not None
+            else None
+        )
+        eval_rec["chatcore_raw"] = {
+            str(k): round(float(v), 6) for k, v in cc_res.results.items()
+        }
+        eval_rec["chatcore_centered"] = {
+            str(k): round(float(v), 6) for k, v in cc_res.centered_results.items()
+        }
+        return float(cc_res.chatcore)
+
     def _normalize_canary_eval(self, res: dict[str, Any]) -> dict[str, Any]:
         samples_raw = res.get(
             "samples", res.get("results", res.get("completions", []))
@@ -2045,32 +2890,171 @@ class LLMTrainer:
             return False
         return False
 
+    def _run_sft_step0_baseline_eval(self) -> dict[str, Any]:
+        """Run initial SFT `step = 0` baseline eval (seeds Carnot monitor history without saving `best.pt`)."""
+        t0 = time.perf_counter()
+        tcfg = self.cfg.training
+        self._sync_homeostatic_norms()
+        if self.seamless:
+            self.optimizer.set_lr_multipliers(
+                muon_mult=self._carnot_muon_mult,
+                adamw_mult=self._carnot_adamw_mult,
+            )
+            self.optimizer.set_torch_carnot_c(self._carnot_state_c)
+        else:
+            self.optimizer.set_lr_multiplier(self._sft_wsd_lr_multiplier(0.0))
+
+        live_mon_loss: float | None = None
+        if self.carnot_mon_batches and self._ema_live_params:
+            self.model.eval()
+            live_mon_res = evaluate_nll_and_bpb(
+                self.model,
+                self.carnot_mon_batches,
+                self.token_bytes,
+                device=self.device,
+                precision=self.precision,  # type: ignore[arg-type]
+            )
+            live_mon_loss, _, _ = self._extract_loss_bpb(live_mon_res)
+
+        with self._shadow_weights_context():
+            shad_m_frob, shad_a_frob = self._compute_current_frob_norms()
+            lrs = self.optimizer.current_lrs()
+            consumed = int(getattr(self.train_stream, "consumed", 0))
+            self.epoch = int(getattr(self.train_stream, "epoch", self.epoch))
+            eval_rec: dict[str, Any] = {
+                "type": "eval",
+                "phase": "sft",
+                "step": 0,
+                "baseline_eval": True,
+                "epoch": self.epoch,
+                "consumed_conversations": consumed,
+                "tokens_seen": self.supervised_tokens_seen,
+                "supervised_tokens_seen": self.supervised_tokens_seen,
+                "packed_tokens_seen": self.packed_tokens_seen,
+                "flops_so_far": round(self.flops_so_far, 1),
+                "lr_muon": lrs.get("muon", 0.0),
+                "lr_adamw": lrs.get("adamw", 0.0),
+                "muon_lr": round(lrs.get("muon", 0.0), 10),
+                "adamw_lr": round(lrs.get("adamw", 0.0), 10),
+                "muon_frob": round(shad_m_frob, 4),
+                "adamw_frob": round(shad_a_frob, 4),
+                "homeo_muon_wd": round(self._homeo_muon_wd_eff, 6),
+                "homeo_adamw_wd": round(self._homeo_adamw_wd_eff, 6),
+                "ema_beta_eff": round(self._last_ema_beta_eff, 6),
+                "loop_gains": [
+                    round(float(g), 5) for g in self.raw_model.loop_gain_profile()
+                ],
+                "tok_per_sec": round(self._last_tok_per_sec, 1),
+                "mfu_pct": round(self._last_mfu_pct, 2),
+            }
+
+            self.model.eval()
+            val_res = evaluate_nll_and_bpb(
+                self.model,
+                self.val_batches,
+                self.token_bytes,
+                device=self.device,
+                precision=self.precision,  # type: ignore[arg-type]
+            )
+            val_nll, val_bpb, val_ppl = self._extract_loss_bpb(val_res)
+            eval_rec["val_loss"] = round(val_nll, 6)
+            eval_rec["val_bpb"] = round(val_bpb, 6)
+            eval_rec["val_ppl"] = round(val_ppl, 4)
+            eval_rec["val_tokens"] = int(getattr(val_res, "total_tokens", 0))
+
+            if val_nll < self.best_val_loss:
+                self.best_val_loss = val_nll
+            if val_bpb < self.best_val_bpb:
+                self.best_val_bpb = val_bpb
+            eval_rec["best_val_loss"] = round(self.best_val_loss, 6)
+            eval_rec["best_val_bpb"] = round(self.best_val_bpb, 6)
+
+            if self.carnot_mon_batches:
+                mon_res = evaluate_nll_and_bpb(
+                    self.model,
+                    self.carnot_mon_batches,
+                    self.token_bytes,
+                    device=self.device,
+                    precision=self.precision,  # type: ignore[arg-type]
+                )
+                mon_nll, mon_bpb, _ = self._extract_loss_bpb(mon_res)
+                eff_live_nll = (
+                    live_mon_loss if live_mon_loss is not None else mon_nll
+                )
+                t_gap = eff_live_nll - mon_nll
+                eval_rec["carnot_mon_loss"] = round(mon_nll, 6)
+                eval_rec["carnot_mon_bpb"] = round(mon_bpb, 6)
+                eval_rec["carnot_live_mon_loss"] = round(eff_live_nll, 6)
+                eval_rec["carnot_thermal_gap"] = round(t_gap, 6)
+                if tcfg.carnot_control and (
+                    not self._carnot_val_history
+                    or self._carnot_val_history[-1][0] != 0
+                ):
+                    self._carnot_val_history.append((0, mon_nll))
+
+            if tcfg.carnot_control or self.seamless:
+                eval_rec["carnot_c"] = round(self._carnot_state_c, 6)
+                eval_rec["carnot_muon_mult"] = round(self._carnot_muon_mult, 6)
+                eval_rec["carnot_adamw_mult"] = round(self._carnot_adamw_mult, 6)
+
+            if tcfg.sft.sample_prompts:
+                self.raw_model.eval()
+                eval_rec["samples"] = self._run_sft_sample_probes()
+
+            eval_rec["eval_sec"] = round(time.perf_counter() - t0, 3)
+            self._print_eval_summary(0, eval_rec)
+            self._in_critical_io = True
+            try:
+                self._log_metrics(eval_rec)
+            finally:
+                self._in_critical_io = False
+            self.model.train()
+            return {k: v for k, v in eval_rec.items() if k != "type"}
+
     def _run_resume_baseline_eval(self) -> dict[str, Any]:
         """Evaluate the resumed checkpoint at `start_step` under the continuation config's eval suite."""
         tcfg = self.cfg.training
         run_bpb = tcfg.eval_every > 0
         run_core = tcfg.core_every > 0
-        run_sample = tcfg.sample_every > 0 and bool(tcfg.canary_prompts)
-        if not (run_bpb or run_core or run_sample):
+        run_chatcore = self.is_sft and tcfg.sft.chatcore_every > 0
+        run_sample = (
+            (run_bpb and bool(tcfg.sft.sample_prompts))
+            if self.is_sft
+            else (tcfg.sample_every > 0 and bool(tcfg.canary_prompts))
+        )
+        if not (run_bpb or run_core or run_chatcore or run_sample):
             return {}
 
-        self.scheduler.step_optimizer(self.optimizer, self.start_step)
-        if tcfg.carnot_control and self.start_step >= self.cfg.optim.warmup_steps:
-            base_m = self.scheduler.multiplier(self.start_step)
-            base_a = self.scheduler.adamw_multiplier(self.start_step)
-            self.optimizer.set_lr_multiplier(
-                base_m * self._carnot_muon_mult,
-                adamw_multiplier=base_a * self._carnot_adamw_mult,
-            )
-        if self.optimizer.muon is not None:
-            live_c = float(self._carnot_state_c) if tcfg.carnot_control else 0.0
-            for mg in self.optimizer.muon.param_groups:
-                mg["torch_carnot_c"] = live_c
+        self._sync_homeostatic_norms()
+        if self.is_sft:
+            if self.seamless:
+                self.optimizer.set_lr_multipliers(
+                    muon_mult=self._carnot_muon_mult,
+                    adamw_mult=self._carnot_adamw_mult,
+                )
+                self.optimizer.set_torch_carnot_c(self._carnot_state_c)
+            else:
+                self.optimizer.set_lr_multiplier(
+                    self._sft_wsd_lr_multiplier(self._sft_progress)
+                )
+        else:
+            self.scheduler.step_optimizer(self.optimizer, self.start_step)
+            if tcfg.carnot_control and self.start_step >= self.cfg.optim.warmup_steps:
+                base_m = self.scheduler.multiplier(self.start_step)
+                base_a = self.scheduler.adamw_multiplier(self.start_step)
+                self.optimizer.set_lr_multiplier(
+                    base_m * self._carnot_muon_mult,
+                    adamw_multiplier=base_a * self._carnot_adamw_mult,
+                )
+            if self.optimizer.muon is not None:
+                live_c = float(self._carnot_state_c) if tcfg.carnot_control else 0.0
+                for mg in self.optimizer.muon.param_groups:
+                    mg["torch_carnot_c"] = live_c
 
         mon_batches = (
             self.carnot_mon_batches
             if self.carnot_mon_batches
-            else (self.val_batches if tcfg.carnot_control else [])
+            else (self.val_batches if (tcfg.carnot_control and not self.is_sft) else [])
         )
         live_mon_loss: float | None = None
         if run_bpb and mon_batches and self._ema_live_params:
@@ -2098,12 +3082,25 @@ class LLMTrainer:
                 "lr_adamw": lrs.get("adamw", 0.0),
                 "muon_frob": round(shad_m_frob, 4),
                 "adamw_frob": round(shad_a_frob, 4),
+                "homeo_muon_wd": round(self._homeo_muon_wd_eff, 6),
+                "homeo_adamw_wd": round(self._homeo_adamw_wd_eff, 6),
                 "loop_gains": [
                     round(float(g), 5) for g in self.raw_model.loop_gain_profile()
                 ],
                 "tok_per_sec": round(self._last_tok_per_sec, 1),
                 "mfu_pct": round(self._last_mfu_pct, 2),
             }
+            if tcfg.ema_shadow_decay > 0.0:
+                eval_rec["ema_beta_eff"] = round(self._last_ema_beta_eff, 6)
+            if self.is_sft:
+                eval_rec["phase"] = "sft"
+                eval_rec["consumed_conversations"] = int(
+                    getattr(self.train_stream, "consumed", 0)
+                )
+                eval_rec["supervised_tokens_seen"] = self.supervised_tokens_seen
+                eval_rec["packed_tokens_seen"] = self.packed_tokens_seen
+                eval_rec["muon_lr"] = round(lrs.get("muon", 0.0), 10)
+                eval_rec["adamw_lr"] = round(lrs.get("adamw", 0.0), 10)
 
             if run_bpb:
                 self.model.eval()
@@ -2157,20 +3154,26 @@ class LLMTrainer:
                     core_res = self._run_core_benchmark(bundle_path)
                     self._record_core_eval_metrics(eval_rec, core_res)
 
+            if run_chatcore:
+                self._run_chatcore_benchmark(eval_rec, is_last=False)
+
             if run_sample:
                 self.raw_model.eval()
-                raw_can = evaluate_canary_completions(
-                    self.raw_model,
-                    self.tokenizer,
-                    tcfg.canary_prompts,
-                    max_new_tokens=tcfg.sample_max_new_tokens,
-                    device=self.device,
-                    precision=self.precision,  # type: ignore[arg-type]
-                )
-                norm_can = self._normalize_canary_eval(raw_can)
-                eval_rec["canary_mastery_pct"] = norm_can["canary_mastery_pct"]
-                eval_rec["canary_category_scores"] = norm_can["canary_category_scores"]
-                eval_rec["samples"] = norm_can["samples"]
+                if self.is_sft:
+                    eval_rec["samples"] = self._run_sft_sample_probes()
+                else:
+                    raw_can = evaluate_canary_completions(
+                        self.raw_model,
+                        self.tokenizer,
+                        tcfg.canary_prompts,
+                        max_new_tokens=tcfg.sample_max_new_tokens,
+                        device=self.device,
+                        precision=self.precision,  # type: ignore[arg-type]
+                    )
+                    norm_can = self._normalize_canary_eval(raw_can)
+                    eval_rec["canary_mastery_pct"] = norm_can["canary_mastery_pct"]
+                    eval_rec["canary_category_scores"] = norm_can["canary_category_scores"]
+                    eval_rec["samples"] = norm_can["samples"]
 
             self._print_eval_summary(self.start_step, eval_rec)
             self._in_critical_io = True
@@ -2182,7 +3185,7 @@ class LLMTrainer:
             return {k: v for k, v in eval_rec.items() if k != "type"}
 
     def train(self) -> dict[str, Any]:
-        """Run the Causal LLM training loop and return the latest evaluation metrics dict."""
+        """Run the unified Causal LLM Pretraining / SFT loop and return latest evaluation metrics."""
         self._print_banner()
         self._warmup_compiled_kernels()
         self.model.train()
@@ -2192,9 +3195,16 @@ class LLMTrainer:
         accum_steps = max(1, int(tcfg.grad_accum_steps))
         max_steps = int(tcfg.max_steps)
         micro_tokens = int(tcfg.device_batch_size) * int(self.cfg.data.seq_len)
-        homeo_refresh_interval = max(1, min(10, int(tcfg.log_every), int(tcfg.eval_every)))
+        packed_per_step = micro_tokens * accum_steps
+        intervals = [10]
+        if tcfg.log_every > 0:
+            intervals.append(int(tcfg.log_every))
+        if tcfg.eval_every > 0:
+            intervals.append(int(tcfg.eval_every))
+        homeo_refresh_interval = max(1, min(intervals))
 
         window_loss_gpu = torch.zeros((), device=self.device, dtype=torch.float32)
+        sft_step_loss_gpu = torch.zeros((), device=self.device, dtype=torch.float32)
         last_gnorm_gpu: torch.Tensor | None = None
         window_steps = 0
         window_tokens = 0
@@ -2235,8 +3245,16 @@ class LLMTrainer:
 
         try:
             if (
+                self.is_sft
+                and self.start_step == 0
+                and tcfg.eval_every > 0
+                and not self._has_logged_eval_at_step(0)
+            ):
+                last_eval_metrics = self._run_sft_step0_baseline_eval()
+                window_t0 = time.perf_counter()
+            elif (
                 self.start_step > 0
-                and self.start_step < max_steps
+                and (max_steps <= 0 or self.start_step < max_steps)
                 and not self._has_logged_eval_at_step(self.start_step)
             ):
                 last_eval_metrics = self._run_resume_baseline_eval()
@@ -2247,94 +3265,165 @@ class LLMTrainer:
                 self._resume_rng_state = None
             self.model.train()
 
-            for step in range(self.start_step, max_steps):
-                self.scheduler.step_optimizer(self.optimizer, step)
-                if tcfg.carnot_control and step >= self.cfg.optim.warmup_steps:
-                    base_m = self.scheduler.multiplier(step)
-                    base_a = self.scheduler.adamw_multiplier(step)
-                    self.optimizer.set_lr_multiplier(
-                        base_m * self._carnot_muon_mult,
-                        adamw_multiplier=base_a * self._carnot_adamw_mult,
-                    )
-                if self.optimizer.muon is not None:
-                    live_c = float(self._carnot_state_c) if tcfg.carnot_control else 0.0
-                    for mg in self.optimizer.muon.param_groups:
-                        mg["torch_carnot_c"] = live_c
-                self.optimizer.zero_grad(set_to_none=True)
-
-                inv_accum = 1.0 / float(accum_steps)
+            step = self.start_step
+            while max_steps <= 0 or step < max_steps:
                 done_step = step + 1
-                if (
-                    self.epistemic_board is not None
-                    and self.epistemic_board.probation_capacity > 0
-                ):
-                    self.epistemic_board.run_due_probation_classifications(
-                        self.raw_model,
-                        step=done_step,
-                        max_sequences=min(8, int(tcfg.device_batch_size)),
-                        autocast_ctx=get_autocast_context(self.device, self.precision),  # type: ignore[arg-type]
-                    )
+                sft_step_valid = 0
+                sft_lrm = 1.0
 
-                for _ in range(accum_steps):
-                    x_mb, y_mb = self._next_microbatch(stream_iter)
-                    with get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
-                        if self.epistemic_board is not None:
-                            out = self.model(x_mb, labels=y_mb, loss_reduction="none")
-                            assert out.loss is not None
-                            tok_w = self.epistemic_board.compute_weights(
-                                x_mb,
-                                y_mb,
-                                out.logits,
-                                out.loss,
-                                step=done_step,
-                            )
-                            valid_f = (y_mb != -1).to(tok_w.dtype)
-                            w_eff = tok_w * valid_f
-                            mb_loss = (out.loss * w_eff).sum() / w_eff.sum().clamp_min(1.0)
-                        elif tcfg.muon_focus_sampling:
-                            x_trunk = self.model(x_mb, return_pre_norm_hidden=True)
-                            assert isinstance(x_trunk, torch.Tensor)
-                            blend_rho = compute_focus_blend_rho(
-                                step, tcfg.muon_focus_warmup_steps
-                            )
-                            mb_loss, _logits, _w_focus, focus_stats = (
-                                forward_split_readout_loss(
-                                    x_trunk,
-                                    y_mb,
-                                    norm_module=self.raw_model.final_norm,
-                                    lm_head=self.raw_model.lm_head,
-                                    ignore_index=-1,
-                                    label_smoothing=0.0,
-                                    cast_logits_fp32=True,
-                                    easy_floor=tcfg.muon_focus_easy_floor,
-                                    boost=tcfg.muon_focus_boost,
-                                    margin_center=tcfg.muon_focus_margin_center,
-                                    margin_width=tcfg.muon_focus_margin_width,
-                                    outlier_floor=tcfg.muon_focus_outlier_floor,
-                                    blend_rho=blend_rho,
-                                )
-                            )
-                            self._focus_win_calls += 1
-                            self._focus_win_knife_sum += focus_stats.knife_frac
-                            if focus_stats.w_max > self._focus_win_w_max:
-                                self._focus_win_w_max = focus_stats.w_max
-                        else:
-                            out = self.model(x_mb, labels=y_mb, return_logits=False)
-                            assert out.loss is not None
-                            mb_loss = out.loss
-                        scaled_loss = (
-                            mb_loss * inv_accum if accum_steps > 1 else mb_loss
+                if not self.is_sft:
+                    self.scheduler.step_optimizer(self.optimizer, step)
+                    if tcfg.carnot_control and step >= self.cfg.optim.warmup_steps:
+                        base_m = self.scheduler.multiplier(step)
+                        base_a = self.scheduler.adamw_multiplier(step)
+                        self.optimizer.set_lr_multiplier(
+                            base_m * self._carnot_muon_mult,
+                            adamw_multiplier=base_a * self._carnot_adamw_mult,
                         )
-                    self.grad_scaler.scale(scaled_loss).backward()
-                    window_loss_gpu += scaled_loss.detach().float()
-                    window_tokens += micro_tokens
+                    if self.optimizer.muon is not None:
+                        live_c = float(self._carnot_state_c) if tcfg.carnot_control else 0.0
+                        for mg in self.optimizer.muon.param_groups:
+                            mg["torch_carnot_c"] = live_c
+                    self.optimizer.zero_grad(set_to_none=True)
+
+                    inv_accum = 1.0 / float(accum_steps)
+                    if (
+                        self.epistemic_board is not None
+                        and self.epistemic_board.probation_capacity > 0
+                    ):
+                        self.epistemic_board.run_due_probation_classifications(
+                            self.raw_model,
+                            step=done_step,
+                            max_sequences=min(8, int(tcfg.device_batch_size)),
+                            autocast_ctx=get_autocast_context(self.device, self.precision),  # type: ignore[arg-type]
+                        )
+
+                    for _ in range(accum_steps):
+                        x_mb, y_mb = self._next_microbatch(stream_iter)
+                        with get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
+                            if self.epistemic_board is not None:
+                                out = self.model(x_mb, labels=y_mb, loss_reduction="none")
+                                assert out.loss is not None
+                                tok_w = self.epistemic_board.compute_weights(
+                                    x_mb,
+                                    y_mb,
+                                    out.logits,
+                                    out.loss,
+                                    step=done_step,
+                                )
+                                valid_f = (y_mb != -1).to(tok_w.dtype)
+                                w_eff = tok_w * valid_f
+                                mb_loss = (out.loss * w_eff).sum() / w_eff.sum().clamp_min(1.0)
+                            elif tcfg.muon_focus_sampling:
+                                x_trunk = self.model(x_mb, return_pre_norm_hidden=True)
+                                assert isinstance(x_trunk, torch.Tensor)
+                                blend_rho = compute_focus_blend_rho(
+                                    step, tcfg.muon_focus_warmup_steps
+                                )
+                                mb_loss, _logits, _w_focus, focus_stats = (
+                                    forward_split_readout_loss(
+                                        x_trunk,
+                                        y_mb,
+                                        norm_module=self.raw_model.final_norm,
+                                        lm_head=self.raw_model.lm_head,
+                                        ignore_index=-1,
+                                        label_smoothing=0.0,
+                                        cast_logits_fp32=True,
+                                        easy_floor=tcfg.muon_focus_easy_floor,
+                                        boost=tcfg.muon_focus_boost,
+                                        margin_center=tcfg.muon_focus_margin_center,
+                                        margin_width=tcfg.muon_focus_margin_width,
+                                        outlier_floor=tcfg.muon_focus_outlier_floor,
+                                        blend_rho=blend_rho,
+                                    )
+                                )
+                                self._focus_win_calls += 1
+                                self._focus_win_knife_sum += focus_stats.knife_frac
+                                if focus_stats.w_max > self._focus_win_w_max:
+                                    self._focus_win_w_max = focus_stats.w_max
+                            else:
+                                out = self.model(x_mb, labels=y_mb, return_logits=False)
+                                assert out.loss is not None
+                                mb_loss = out.loss
+                            scaled_loss = (
+                                mb_loss * inv_accum if accum_steps > 1 else mb_loss
+                            )
+                        self.grad_scaler.scale(scaled_loss).backward()
+                        window_loss_gpu += scaled_loss.detach().float()
+                        window_tokens += micro_tokens
+                else:
+                    # SFT Phase: Proper-scoring token-weighted chunked FP32 cross-entropy (`loss_chunk_tokens=2048`)
+                    self.optimizer.zero_grad(set_to_none=True)
+                    sft_step_loss_gpu.zero_()
+                    micro_batches = [
+                        self._next_microbatch(stream_iter) for _ in range(accum_steps)
+                    ]
+                    mb_valids = [
+                        int((y_mb != -1).sum().item()) for _, y_mb in micro_batches
+                    ]
+                    sft_step_valid = sum(mb_valids)
+                    denom = float(max(1, sft_step_valid))
+                    for (x_mb, y_mb), mb_valid in zip(
+                        micro_batches, mb_valids, strict=True
+                    ):
+                        window_tokens += micro_tokens
+                        if mb_valid == 0:
+                            continue
+                        with get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
+                            out = self.model(
+                                x_mb,
+                                labels=y_mb,
+                                ignore_index=-1,
+                                return_logits=False,
+                                loss_chunk_tokens=tcfg.loss_chunk_tokens,
+                            )
+                            assert out.loss is not None
+                            weight = float(mb_valid) / denom
+                            scaled_loss = out.loss * weight
+                        self.grad_scaler.scale(scaled_loss).backward()
+                        loss_det = scaled_loss.detach().float()
+                        window_loss_gpu += loss_det
+                        sft_step_loss_gpu += loss_det
+
+                    if max_steps > 0:
+                        self._sft_progress = min(
+                            1.0, float(done_step) / float(max_steps)
+                        )
+                    else:
+                        approx_p = float(
+                            getattr(self.train_stream, "approx_progress", 0.0)
+                        )
+                        self._sft_progress = max(
+                            self._sft_progress, min(1.0, approx_p)
+                        )
+
+                    if self.seamless:
+                        self.optimizer.set_lr_multipliers(
+                            muon_mult=self._carnot_muon_mult,
+                            adamw_mult=self._carnot_adamw_mult,
+                        )
+                        self.optimizer.set_torch_carnot_c(self._carnot_state_c)
+                        sft_lrm = self._carnot_muon_mult
+                    else:
+                        sft_lrm = self._sft_wsd_lr_multiplier(self._sft_progress)
+                        self.optimizer.set_lr_multiplier(sft_lrm)
 
                 if self.grad_scaler.is_enabled():
                     for sub_opt in self.optimizer.optimizers:
                         self.grad_scaler.unscale_(sub_opt)
 
-                is_last = done_step == max_steps
-                is_log_step = (
+                if max_steps > 0:
+                    is_last = done_step >= max_steps
+                else:
+                    train_len = (
+                        len(self.train_dataset)
+                        if self.train_dataset is not None
+                        else 1
+                    )
+                    is_last = (
+                        int(getattr(self.train_stream, "consumed", 0)) >= train_len
+                    )
+                is_log_step = tcfg.log_every > 0 and (
                     (done_step % tcfg.log_every == 0)
                     or (done_step == self.start_step + 1)
                     or is_last
@@ -2364,8 +3453,20 @@ class LLMTrainer:
 
                 self._apply_post_step_substrate_hooks(step)
 
-                self.tokens_seen += micro_tokens * accum_steps
-                self.flops_so_far = float(self.tokens_seen) * self.flops_per_token
+                if self.is_sft:
+                    self.supervised_tokens_seen += sft_step_valid
+                    self.packed_tokens_seen += packed_per_step
+                    self.tokens_seen = self.supervised_tokens_seen
+                    step_loss_f = float(sft_step_loss_gpu.item())
+                    self._sft_smooth_loss = (
+                        0.9 * self._sft_smooth_loss + 0.1 * step_loss_f
+                    )
+                else:
+                    step_loss_f = 0.0
+                    self.tokens_seen += packed_per_step
+                self.flops_so_far = float(
+                    self.packed_tokens_seen if self.is_sft else self.tokens_seen
+                ) * self.flops_per_token
                 last_done_step = done_step
                 window_steps += 1
 
@@ -2398,13 +3499,29 @@ class LLMTrainer:
                         gb = torch.cuda.max_memory_allocated(self.device) / (1024**3)
                         vram_str = f" | mfu={mfu_pct:.1f}% | vram={gb:.1f}G"
 
-                    self.console.print(
-                        f"[bold]step {done_step:>6d}/{max_steps}[/bold] | "
-                        f"tok={self.tokens_seen / 1e6:,.2f}M | loss={avg_loss:.4f} | "
-                        f"gnorm={grad_norm_val:.2f} | "
-                        f"lr_m={lrs.get('muon', 0.0):.4e} lr_a={lrs.get('adamw', 0.0):.2e} | "
-                        f"{tok_s:,.0f} tok/s{vram_str}"
-                    )
+                    if self.is_sft:
+                        debiased_sft = self._sft_smooth_loss / max(
+                            1e-9, 1.0 - (0.9**done_step)
+                        )
+                        lr_str = (
+                            f"lr_m={lrs.get('muon', 0.0):.2e} (c={self._carnot_state_c:.4f})"
+                            if self.seamless
+                            else f"lrm={sft_lrm:.3f} lr_m={lrs.get('muon', 0.0):.2e}"
+                        )
+                        self.console.print(
+                            f"[bold]step {done_step:>5d}[/bold] ({100.0 * self._sft_progress:5.1f}%) | "
+                            f"loss={step_loss_f:.4f} (ema={debiased_sft:.4f}) | "
+                            f"sup_tok={sft_step_valid:,}/{packed_per_step:,} | "
+                            f"{lr_str} | {tok_s:,.0f} tok/s{vram_str}"
+                        )
+                    else:
+                        self.console.print(
+                            f"[bold]step {done_step:>6d}/{max_steps}[/bold] | "
+                            f"tok={self.tokens_seen / 1e6:,.2f}M | loss={avg_loss:.4f} | "
+                            f"gnorm={grad_norm_val:.2f} | "
+                            f"lr_m={lrs.get('muon', 0.0):.4e} lr_a={lrs.get('adamw', 0.0):.2e} | "
+                            f"{tok_s:,.0f} tok/s{vram_str}"
+                        )
 
                     train_rec: dict[str, Any] = {
                         "type": "train",
@@ -2425,8 +3542,38 @@ class LLMTrainer:
                         "tok_per_sec": round(tok_s, 1),
                         "mfu_pct": round(mfu_pct, 2),
                     }
+                    if self.is_sft:
+                        debiased_sft = self._sft_smooth_loss / max(
+                            1e-9, 1.0 - (0.9**done_step)
+                        )
+                        train_rec.update(
+                            {
+                                "phase": "sft",
+                                "progress": round(self._sft_progress, 5),
+                                "consumed_conversations": int(
+                                    getattr(self.train_stream, "consumed", 0)
+                                ),
+                                "train_loss": round(step_loss_f, 6),
+                                "smooth_loss": round(debiased_sft, 6),
+                                "valid_tokens": int(sft_step_valid),
+                                "packed_tokens": int(packed_per_step),
+                                "supervised_tokens_seen": int(
+                                    self.supervised_tokens_seen
+                                ),
+                                "lr_mult": round(sft_lrm, 6),
+                                "muon_lr": round(lrs.get("muon", 0.0), 10),
+                                "adamw_lr": round(lrs.get("adamw", 0.0), 10),
+                            }
+                        )
                     if tcfg.carnot_control:
-                        train_rec["carnot_c"] = round(self._carnot_state_c, 5)
+                        train_rec["carnot_c"] = round(self._carnot_state_c, 6)
+                        if self.is_sft:
+                            train_rec["carnot_muon_mult"] = round(
+                                self._carnot_muon_mult, 6
+                            )
+                            train_rec["carnot_adamw_mult"] = round(
+                                self._carnot_adamw_mult, 6
+                            )
                     if tcfg.ema_shadow_decay > 0.0:
                         train_rec["ema_beta_eff"] = round(self._last_ema_beta_eff, 6)
                     if self.epistemic_board is not None:
@@ -2451,36 +3598,57 @@ class LLMTrainer:
                     window_tokens = 0
                     window_t0 = time.perf_counter()
 
-                is_bpb_step = (
-                    tcfg.eval_every > 0 and done_step % tcfg.eval_every == 0
-                ) or is_last
-                is_core_step = tcfg.core_every > 0 and (
-                    done_step % tcfg.core_every == 0 or is_last
-                )
-                is_sample_step = (
-                    tcfg.sample_every > 0
-                    and bool(tcfg.canary_prompts)
-                    and (done_step % tcfg.sample_every == 0 or is_last)
-                )
-                is_any_eval = is_bpb_step or is_core_step or is_sample_step
+                best_path = self.output_dir / "best.pt"
+                best_core_path = self.output_dir / "best_core.pt"
+                latest_path = self.output_dir / "latest.pt"
+
                 is_save_step = (
                     (tcfg.save_every > 0 and done_step % tcfg.save_every == 0)
                     or is_last
                     or self._stop_requested
                 )
+                is_bpb_step = (
+                    (tcfg.eval_every > 0 and done_step % tcfg.eval_every == 0)
+                    or is_last
+                    or (self.is_sft and is_save_step and not best_path.exists())
+                )
+                is_core_step = tcfg.core_every > 0 and (
+                    done_step % tcfg.core_every == 0 or is_last
+                )
+                is_chatcore_step = self.is_sft and (
+                    (is_last and tcfg.sft.final_chatcore)
+                    or (
+                        tcfg.sft.chatcore_every > 0
+                        and done_step % tcfg.sft.chatcore_every == 0
+                    )
+                )
+                is_sample_step = (
+                    (is_bpb_step and bool(tcfg.sft.sample_prompts))
+                    if self.is_sft
+                    else (
+                        tcfg.sample_every > 0
+                        and bool(tcfg.canary_prompts)
+                        and (done_step % tcfg.sample_every == 0 or is_last)
+                    )
+                )
+                is_any_eval = (
+                    is_bpb_step or is_core_step or is_chatcore_step or is_sample_step
+                )
 
                 is_new_best_bpb = False
                 is_new_best_core = False
-                best_path = self.output_dir / "best.pt"
-                best_core_path = self.output_dir / "best_core.pt"
-                latest_path = self.output_dir / "latest.pt"
 
                 if is_any_eval:
+                    eval_t0 = time.perf_counter()
                     self._sync_homeostatic_norms()
                     mon_batches = (
                         self.carnot_mon_batches
                         if self.carnot_mon_batches
-                        else (self.val_batches if tcfg.carnot_control else [])
+                        else (
+                            self.val_batches
+                            if (tcfg.carnot_control and not self.is_sft)
+                            else []
+                        )
                     )
                     live_mon_loss: float | None = None
                     if is_bpb_step and mon_batches and self._ema_live_params:
@@ -2507,6 +3675,8 @@ class LLMTrainer:
                             "lr_adamw": lrs.get("adamw", 0.0),
                             "muon_frob": round(shad_m_frob, 4),
                             "adamw_frob": round(shad_a_frob, 4),
+                            "homeo_muon_wd": round(self._homeo_muon_wd_eff, 6),
+                            "homeo_adamw_wd": round(self._homeo_adamw_wd_eff, 6),
                             "loop_gains": [
                                 round(float(g), 5)
                                 for g in self.raw_model.loop_gain_profile()
@@ -2514,6 +3684,21 @@ class LLMTrainer:
                             "tok_per_sec": round(self._last_tok_per_sec, 1),
                             "mfu_pct": round(self._last_mfu_pct, 2),
                         }
+                        if tcfg.ema_shadow_decay > 0.0:
+                            eval_rec["ema_beta_eff"] = round(
+                                self._last_ema_beta_eff, 6
+                            )
+                        if self.is_sft:
+                            eval_rec["phase"] = "sft"
+                            eval_rec["consumed_conversations"] = int(
+                                getattr(self.train_stream, "consumed", 0)
+                            )
+                            eval_rec["supervised_tokens_seen"] = (
+                                self.supervised_tokens_seen
+                            )
+                            eval_rec["packed_tokens_seen"] = self.packed_tokens_seen
+                            eval_rec["muon_lr"] = round(lrs.get("muon", 0.0), 10)
+                            eval_rec["adamw_lr"] = round(lrs.get("adamw", 0.0), 10)
 
                         if is_bpb_step:
                             self.model.eval()
@@ -2530,12 +3715,25 @@ class LLMTrainer:
                             eval_rec["val_loss"] = round(val_nll, 5)
                             eval_rec["val_bpb"] = round(val_bpb, 5)
                             eval_rec["val_ppl"] = round(val_ppl, 3)
+                            if self.is_sft:
+                                eval_rec["val_tokens"] = int(
+                                    getattr(val_res, "total_tokens", 0)
+                                )
 
                             if val_nll < self.best_val_loss:
                                 self.best_val_loss = val_nll
+                                if self.is_sft:
+                                    is_new_best_bpb = True
                             if val_bpb < self.best_val_bpb:
                                 self.best_val_bpb = val_bpb
                                 is_new_best_bpb = True
+                            if self.is_sft:
+                                eval_rec["best_val_loss"] = round(
+                                    self.best_val_loss, 6
+                                )
+                                eval_rec["best_val_bpb"] = round(
+                                    self.best_val_bpb, 6
+                                )
 
                             if mon_batches:
                                 mon_res = evaluate_nll_and_bpb(
@@ -2571,32 +3769,52 @@ class LLMTrainer:
                                         target_gap, 5
                                     )
                                     eval_rec["carnot_c"] = round(
-                                        self._carnot_state_c, 5
+                                        self._carnot_state_c, 6
                                     )
                                     eval_rec["carnot_muon_mult"] = round(
-                                        self._carnot_muon_mult, 5
+                                        self._carnot_muon_mult, 6
                                     )
                                     eval_rec["carnot_adamw_mult"] = round(
-                                        self._carnot_adamw_mult, 5
+                                        self._carnot_adamw_mult, 6
                                     )
-                                    next_s = min(done_step, max(0, max_steps - 1))
-                                    if next_s >= self.cfg.optim.warmup_steps:
-                                        eval_rec["lr_muon"] = (
-                                            float(self.cfg.optim.muon_lr)
-                                            * self.scheduler.multiplier(next_s)
-                                            * self._carnot_muon_mult
+                                    if self.is_sft and self.seamless:
+                                        self.optimizer.set_lr_multipliers(
+                                            muon_mult=self._carnot_muon_mult,
+                                            adamw_mult=self._carnot_adamw_mult,
                                         )
-                                        eval_rec["lr_adamw"] = (
-                                            float(self.cfg.optim.adamw_lr)
-                                            * self.scheduler.adamw_multiplier(next_s)
-                                            * self._carnot_adamw_mult
+                                        self.optimizer.set_torch_carnot_c(
+                                            self._carnot_state_c
                                         )
+                                        upd_lrs = self.optimizer.current_lrs()
+                                        eval_rec["lr_muon"] = upd_lrs.get("muon", 0.0)
+                                        eval_rec["lr_adamw"] = upd_lrs.get("adamw", 0.0)
+                                        eval_rec["muon_lr"] = round(
+                                            upd_lrs.get("muon", 0.0), 10
+                                        )
+                                        eval_rec["adamw_lr"] = round(
+                                            upd_lrs.get("adamw", 0.0), 10
+                                        )
+                                    else:
+                                        next_s = min(done_step, max(0, max_steps - 1))
+                                        if next_s >= self.cfg.optim.warmup_steps:
+                                            eval_rec["lr_muon"] = (
+                                                float(self.cfg.optim.muon_lr)
+                                                * self.scheduler.multiplier(next_s)
+                                                * self._carnot_muon_mult
+                                            )
+                                            eval_rec["lr_adamw"] = (
+                                                float(self.cfg.optim.adamw_lr)
+                                                * self.scheduler.adamw_multiplier(next_s)
+                                                * self._carnot_adamw_mult
+                                            )
                             elif tcfg.carnot_control:
                                 eval_rec["carnot_c"] = round(
-                                    self._carnot_state_c, 5
+                                    self._carnot_state_c, 6
                                 )
+                        elif tcfg.carnot_control:
+                            eval_rec["carnot_c"] = round(self._carnot_state_c, 6)
 
-                        # Variable-shape CORE & canary generation ALWAYS run on unwrapped `self.raw_model`!
+                        # Variable-shape CORE, ChatCORE & sample generation ALWAYS run on unwrapped `self.raw_model`!
                         if is_core_step:
                             bundle_path = Path(self.cfg.data.eval_bundle_dir)
                             if bundle_path.exists():
@@ -2609,25 +3827,34 @@ class LLMTrainer:
                                     self.best_core_metric = cm_val
                                     is_new_best_core = True
 
+                        if is_chatcore_step:
+                            self._run_chatcore_benchmark(eval_rec, is_last=is_last)
+
                         if is_sample_step:
                             self.raw_model.eval()
-                            raw_can = evaluate_canary_completions(
-                                self.raw_model,
-                                self.tokenizer,
-                                tcfg.canary_prompts,
-                                max_new_tokens=tcfg.sample_max_new_tokens,
-                                device=self.device,
-                                precision=self.precision,  # type: ignore[arg-type]
-                            )
-                            norm_can = self._normalize_canary_eval(raw_can)
-                            eval_rec["canary_mastery_pct"] = norm_can[
-                                "canary_mastery_pct"
-                            ]
-                            eval_rec["canary_category_scores"] = norm_can[
-                                "canary_category_scores"
-                            ]
-                            eval_rec["samples"] = norm_can["samples"]
+                            if self.is_sft:
+                                eval_rec["samples"] = self._run_sft_sample_probes()
+                            else:
+                                raw_can = evaluate_canary_completions(
+                                    self.raw_model,
+                                    self.tokenizer,
+                                    tcfg.canary_prompts,
+                                    max_new_tokens=tcfg.sample_max_new_tokens,
+                                    device=self.device,
+                                    precision=self.precision,  # type: ignore[arg-type]
+                                )
+                                norm_can = self._normalize_canary_eval(raw_can)
+                                eval_rec["canary_mastery_pct"] = norm_can[
+                                    "canary_mastery_pct"
+                                ]
+                                eval_rec["canary_category_scores"] = norm_can[
+                                    "canary_category_scores"
+                                ]
+                                eval_rec["samples"] = norm_can["samples"]
 
+                        eval_rec["eval_sec"] = round(
+                            time.perf_counter() - eval_t0, 3
+                        )
                         self._print_eval_summary(done_step, eval_rec)
                         last_eval_metrics = {
                             k: v for k, v in eval_rec.items() if k != "type"
@@ -2651,143 +3878,155 @@ class LLMTrainer:
                     )
                     window_t0 = time.perf_counter()
 
+                if self.is_sft and is_last and not best_path.exists():
+                    is_new_best_bpb = True
+
                 any_new_champ = is_new_best_bpb or is_new_best_core
                 if is_save_step or any_new_champ:
                     self._sync_homeostatic_norms()
                     with self._shadow_weights_context():
-                        if True:
-                            ckpt_metrics_payload = {
-                                **last_eval_metrics,
-                                "muon_frob": round(self._last_muon_frob, 4),
-                                "adamw_frob": round(self._last_adamw_frob, 4),
-                                "homeo_muon_wd": round(self._homeo_muon_wd_eff, 6),
-                                "homeo_adamw_wd": round(self._homeo_adamw_wd_eff, 6),
-                                "carnot_c": round(self._carnot_state_c, 5),
-                                "ema_beta_eff": round(self._last_ema_beta_eff, 6),
-                            }
+                        ckpt_metrics_payload = {
+                            **last_eval_metrics,
+                            "muon_frob": round(self._last_muon_frob, 4),
+                            "adamw_frob": round(self._last_adamw_frob, 4),
+                            "homeo_muon_wd": round(self._homeo_muon_wd_eff, 6),
+                            "homeo_adamw_wd": round(self._homeo_adamw_wd_eff, 6),
+                            "carnot_c": round(self._carnot_state_c, 6),
+                            "ema_beta_eff": round(self._last_ema_beta_eff, 6),
+                        }
+                        if self.is_sft and not math.isfinite(self.best_core_metric):
+                            best_core_out = (
+                                self.best_chatcore
+                                if math.isfinite(self.best_chatcore)
+                                else 0.0
+                            )
+                        else:
                             best_core_out = (
                                 self.best_core_metric
                                 if math.isfinite(self.best_core_metric)
                                 else float("-inf")
                             )
-                            full_dl_state = self._dataloader_state
-                            if hasattr(self.train_stream, "state_dict") and callable(
-                                getattr(self.train_stream, "state_dict")
-                            ):
-                                try:
-                                    full_dl_state = self.train_stream.state_dict(  # type: ignore[attr-defined]
-                                        include_buffer=True
-                                    )
-                                except TypeError:
-                                    full_dl_state = self.train_stream.state_dict()  # type: ignore[attr-defined]
-                            live_sd_payload = self._export_live_model_state_dict()
-                            ema_fp32_payload = (
-                                self._ema_shadow_fp32 if self._ema_shadow_fp32 else None
-                            )
-                            trainer_state_payload = self._build_trainer_state_payload()
-                            self._in_critical_io = True
+                        full_dl_state = self._dataloader_state
+                        if hasattr(self.train_stream, "state_dict") and callable(
+                            getattr(self.train_stream, "state_dict")
+                        ):
                             try:
-                                if is_save_step:
-                                    save_llm_checkpoint(
-                                        latest_path,
-                                        model=self.raw_model,
-                                        cfg=self.cfg,
-                                        tokenizer_meta=self.tokenizer.metadata(),
-                                        optimizer=self.optimizer,
-                                        dataloader_state=full_dl_state,
-                                        live_model_state_dict=live_sd_payload,
-                                        ema_shadow_fp32=ema_fp32_payload,
-                                        trainer_state=trainer_state_payload,
-                                        step=done_step,
-                                        epoch=self.epoch,
-                                        tokens_seen=self.tokens_seen,
-                                        best_val_loss=self.best_val_loss,
-                                        best_val_bpb=self.best_val_bpb,
-                                        best_core_metric=best_core_out,
-                                        metrics=ckpt_metrics_payload,
-                                        before_replace=self._stage_previous_latest_for_archive,
+                                full_dl_state = self.train_stream.state_dict(  # type: ignore[attr-defined]
+                                    include_buffer=True
+                                )
+                            except TypeError:
+                                full_dl_state = self.train_stream.state_dict()  # type: ignore[attr-defined]
+                        live_sd_payload = self._export_live_model_state_dict()
+                        ema_fp32_payload = (
+                            self._ema_shadow_fp32 if self._ema_shadow_fp32 else None
+                        )
+                        trainer_state_payload = self._build_trainer_state_payload()
+                        self._in_critical_io = True
+                        try:
+                            if is_save_step:
+                                save_llm_checkpoint(
+                                    latest_path,
+                                    model=self.raw_model,
+                                    cfg=self.cfg,
+                                    tokenizer_meta=self.tokenizer.metadata(),
+                                    optimizer=self.optimizer,
+                                    dataloader_state=full_dl_state,
+                                    live_model_state_dict=live_sd_payload,
+                                    ema_shadow_fp32=ema_fp32_payload,
+                                    trainer_state=trainer_state_payload,
+                                    step=done_step,
+                                    epoch=self.epoch,
+                                    tokens_seen=self.tokens_seen,
+                                    best_val_loss=self.best_val_loss,
+                                    best_val_bpb=self.best_val_bpb,
+                                    best_core_metric=best_core_out,
+                                    metrics=ckpt_metrics_payload,
+                                    before_replace=self._stage_previous_latest_for_archive,
+                                )
+                                self._prev_latest_step = done_step
+                                if is_new_best_bpb:
+                                    linked = self._atomic_hardlink_or_copy(
+                                        latest_path, best_path
                                     )
-                                    self._prev_latest_step = done_step
-                                    if is_new_best_bpb:
-                                        linked = self._atomic_hardlink_or_copy(
-                                            latest_path, best_path
+                                    tag = (
+                                        " (hardlinked to latest.pt)"
+                                        if linked
+                                        else ""
+                                    )
+                                    self.console.print(
+                                        f"  [bold green]Saved new best-BPB checkpoint[/bold green] "
+                                        f"(val_bpb={self.best_val_bpb:.4f}) -> {best_path}{tag}"
+                                    )
+                                if is_new_best_core:
+                                    linked = self._atomic_hardlink_or_copy(
+                                        latest_path, best_core_path
+                                    )
+                                    tag = " (hardlinked)" if linked else ""
+                                    self.console.print(
+                                        f"  [bold cyan]Saved new best-CORE checkpoint[/bold cyan] "
+                                        f"(CORE={self.best_core_metric:.4f}) -> {best_core_path}{tag}"
+                                    )
+                                if (
+                                    is_last
+                                    and self.archive_run_dir is not None
+                                    and self._archive_pool is not None
+                                ):
+                                    final_dest = (
+                                        self.archive_run_dir
+                                        / f"step_{done_step:06d}.pt"
+                                    )
+                                    if not final_dest.exists():
+                                        self._archive_pool.submit(
+                                            shutil.copy2,
+                                            str(latest_path),
+                                            str(final_dest),
                                         )
-                                        tag = (
-                                            " (hardlinked to latest.pt)"
-                                            if linked
-                                            else ""
+                            else:
+                                src_champ: Path | None = None
+                                for flag, dest_p, label in (
+                                    (is_new_best_bpb, best_path, "best-BPB"),
+                                    (
+                                        is_new_best_core,
+                                        best_core_path,
+                                        "best-CORE",
+                                    ),
+                                ):
+                                    if not flag:
+                                        continue
+                                    if src_champ is None:
+                                        save_llm_checkpoint(
+                                            dest_p,
+                                            model=self.raw_model,
+                                            cfg=self.cfg,
+                                            tokenizer_meta=self.tokenizer.metadata(),
+                                            optimizer=self.optimizer,
+                                            dataloader_state=full_dl_state,
+                                            live_model_state_dict=live_sd_payload,
+                                            ema_shadow_fp32=ema_fp32_payload,
+                                            trainer_state=trainer_state_payload,
+                                            step=done_step,
+                                            epoch=self.epoch,
+                                            tokens_seen=self.tokens_seen,
+                                            best_val_loss=self.best_val_loss,
+                                            best_val_bpb=self.best_val_bpb,
+                                            best_core_metric=best_core_out,
+                                            metrics=ckpt_metrics_payload,
                                         )
-                                        self.console.print(
-                                            f"  [bold green]Saved new best-BPB checkpoint[/bold green] "
-                                            f"(val_bpb={self.best_val_bpb:.4f}) -> {best_path}{tag}"
+                                        src_champ = dest_p
+                                    else:
+                                        self._atomic_hardlink_or_copy(
+                                            src_champ, dest_p
                                         )
-                                    if is_new_best_core:
-                                        linked = self._atomic_hardlink_or_copy(
-                                            latest_path, best_core_path
-                                        )
-                                        tag = " (hardlinked)" if linked else ""
-                                        self.console.print(
-                                            f"  [bold cyan]Saved new best-CORE checkpoint[/bold cyan] "
-                                            f"(CORE={self.best_core_metric:.4f}) -> {best_core_path}{tag}"
-                                        )
-                                    if (
-                                        is_last
-                                        and self.archive_run_dir is not None
-                                        and self._archive_pool is not None
-                                    ):
-                                        final_dest = (
-                                            self.archive_run_dir
-                                            / f"step_{done_step:06d}.pt"
-                                        )
-                                        if not final_dest.exists():
-                                            self._archive_pool.submit(
-                                                shutil.copy2,
-                                                str(latest_path),
-                                                str(final_dest),
-                                            )
-                                else:
-                                    src_champ: Path | None = None
-                                    for flag, dest_p, label in (
-                                        (is_new_best_bpb, best_path, "best-BPB"),
-                                        (
-                                            is_new_best_core,
-                                            best_core_path,
-                                            "best-CORE",
-                                        ),
-                                    ):
-                                        if not flag:
-                                            continue
-                                        if src_champ is None:
-                                            save_llm_checkpoint(
-                                                dest_p,
-                                                model=self.raw_model,
-                                                cfg=self.cfg,
-                                                tokenizer_meta=self.tokenizer.metadata(),
-                                                optimizer=self.optimizer,
-                                                dataloader_state=full_dl_state,
-                                                live_model_state_dict=live_sd_payload,
-                                                ema_shadow_fp32=ema_fp32_payload,
-                                                trainer_state=trainer_state_payload,
-                                                step=done_step,
-                                                epoch=self.epoch,
-                                                tokens_seen=self.tokens_seen,
-                                                best_val_loss=self.best_val_loss,
-                                                best_val_bpb=self.best_val_bpb,
-                                                best_core_metric=best_core_out,
-                                                metrics=ckpt_metrics_payload,
-                                            )
-                                            src_champ = dest_p
-                                        else:
-                                            self._atomic_hardlink_or_copy(
-                                                src_champ, dest_p
-                                            )
-                                        self.console.print(
-                                            f"  [bold green]Saved new {label} checkpoint[/bold green] -> {dest_p}"
-                                        )
-                            finally:
-                                self._in_critical_io = False
-                            gc.collect()
+                                    self.console.print(
+                                        f"  [bold green]Saved new {label} checkpoint[/bold green] -> {dest_p}"
+                                    )
+                        finally:
+                            self._in_critical_io = False
+                        gc.collect()
 
+                step = done_step
+                if is_last:
+                    break
                 if self._stop_requested:
                     self.console.print(
                         f"[bold yellow]✓ Stopped cleanly after step {last_done_step:,} "
@@ -2819,7 +4058,8 @@ class LLMTrainer:
         return last_eval_metrics
 
     def _print_eval_summary(self, step: int, rec: dict[str, Any]) -> None:
-        parts = [f"[green]eval step {step:,}[/green]"]
+        prefix = "SFT eval" if self.is_sft else "eval"
+        parts = [f"[green]{prefix} step {step:,}[/green]"]
         if "val_bpb" in rec and "val_loss" in rec:
             parts.append(
                 f"val_bpb=[bold]{rec['val_bpb']:.4f}[/bold] | val_nll={rec['val_loss']:.4f} (ppl={rec.get('val_ppl', 0.0):.2f})"
@@ -2833,6 +4073,15 @@ class LLMTrainer:
             )
         elif "core_metric" in rec:
             parts.append(f"CORE=[bold cyan]{rec['core_metric']:.4f}[/bold cyan]")
+        if "chatcore" in rec:
+            cat_s = (
+                f" (cat={rec['chatcore_cat']:.4f})"
+                if rec.get("chatcore_cat") is not None
+                else ""
+            )
+            parts.append(
+                f"ChatCORE=[bold cyan]{rec['chatcore']:.4f}[/bold cyan]{cat_s}"
+            )
         if "canary_mastery_pct" in rec:
             parts.append(
                 f"Canary=[bold magenta]{rec['canary_mastery_pct']:.1f}%[/bold magenta]"
@@ -2849,6 +4098,6 @@ class LLMTrainer:
             if self.cfg.training.carnot_control and "carnot_c" in rec:
                 msg += (
                     f" -> target={rec.get('carnot_target_gap', 0.0):.4f} | "
-                    f"c={rec['carnot_c']:.3f} (m_muon={self._carnot_muon_mult:.3f}, m_adamw={self._carnot_adamw_mult:.3f})"
+                    f"c={rec['carnot_c']:.4f} (m_muon={self._carnot_muon_mult:.3f}, m_adamw={self._carnot_adamw_mult:.3f})"
                 )
             self.console.print(msg)

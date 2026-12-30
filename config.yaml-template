@@ -1,0 +1,50 @@
+# ==============================================================================
+# Polyglot Local Workstation & Cold-Library Storage Configuration Template
+# ==============================================================================
+# Copy this file to `config.yaml` at the repository root (git-ignored via `/config.yaml`)
+# to configure machine-specific storage roots without hardcoding local paths in source:
+#
+#   cp config.yaml-template config.yaml
+#
+# Precedence order for `library_dir`:
+#   1. Explicit CLI / YAML run override (`--set storage.library_dir=...`; use `"none"` to disable)
+#   2. `POLYGLOT_LIBRARY_DIR` environment variable (`"none"` disables)
+#   3. `<repo_root>/config.yaml` (`POLYGLOT_PROJECT_CONFIG` overrides the file path)
+#   4. Portable fallback (`library_dir: null` -> local `.cache/polyglot`, `archive_dir: null`)
+# ==============================================================================
+
+storage:
+  # Cold / bulk magnetic-disk root for checkpoint archiving and large dataset caches.
+  # When set (e.g. `/run/media/th/Library/scratch/polyglot`), Polyglot automatically routes:
+  #   - Causal LLM checkpoint archives  -> `<library_dir>/checkpoints_llm/<run_name>/`
+  #   - Seq2Seq NMT checkpoint archives -> `<library_dir>/checkpoints/<run_name>/`
+  #   - ClimbMix-400B parquet shards    -> `<library_dir>/llm_data/base_data_climbmix/`
+  #   - SFT & ChatCORE parquet splits   -> `<library_dir>/llm_data/sft_tasks/`
+  #   - HuggingFace Hub / datasets cache-> `<library_dir>/hf_cache/`
+  # so bulky cold data NEVER fills the small root NVMe SSD (`~/.cache/huggingface`).
+  # Set to `null` on laptops or machines without a secondary Library volume.
+  library_dir: /run/media/th/Library/scratch/polyglot
+
+  # Local fallback cache directory used whenever `library_dir` is `null` or disabled.
+  local_cache_dir: .cache/polyglot
+
+  # Fast local NVMe primary ClimbMix-400B parquet shard directory for Causal LLM pretraining.
+  # If omitted or `null`, falls back to `<library_dir>/llm_data/base_data_climbmix`
+  # (or `<local_cache_dir>/llm_data/base_data_climbmix`).
+  climbmix_data_dir: /home/th/m/trio/triowork/base_data_climbmix
+
+  # Local 32,768-vocab BPE `LLMTokenizer` directory (`tokenizer.pkl`).
+  # If omitted or `null`, falls back to `<local_cache_dir>/tokenizer`.
+  tokenizer_dir: /home/th/m/trio/triowork/tokenizer
+
+  # Local DCLM 22-task `CORE` evaluation bundle directory (`core.yaml`, `eval_data/`).
+  # If omitted or `null`, falls back to `<local_cache_dir>/eval_bundle`.
+  eval_bundle_dir: /home/th/m/trio/triowork/eval_bundle
+
+  # Base URL for encapsulated HuggingFace Hub Parquet & dataset file downloads.
+  hf_base_url: https://huggingface.co
+
+  # Strict offline guard (`false` by default; also enabled by `POLYGLOT_OFFLINE=1` or
+  # `HF_HUB_OFFLINE=1`). When `true`, any uncached dataset/shard fetch raises an immediate
+  # `FileNotFoundError` before opening any outbound network socket.
+  offline: false

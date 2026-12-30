@@ -12,7 +12,7 @@ Zero `huggingface/datasets` dependency:
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 import json
 import os
 from pathlib import Path
@@ -22,17 +22,23 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 from typing import Any
-import urllib.error
-import urllib.parse
-import urllib.request
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 
+from polyglot.llm.data import BaseBestFitTokenStream
 from polyglot.llm.tokenizer import LLMTokenizer
+from polyglot.storage import (
+    DEFAULT_WORD_LIST_URL,
+    StorageConfig,
+    default_sft_cache_dir,
+    download_file_atomic,
+    fetch_hf_parquet_split,
+    list_parquet_files,
+)
 
 __all__ = [
     "HubDataset",
@@ -52,17 +58,26 @@ __all__ = [
     "build_sft_task_from_spec",
     "build_sft_mixture_from_specs",
     "build_default_sft_mixture",
+    "carve_out_sft_carnot_monitor",
     "BOSBestFitPadSFTStream",
 ]
 
-_DEFAULT_SFT_CACHE_DIR = "/run/media/th/Library/scratch/polyglot/llm_data/sft_tasks"
+_DEFAULT_SFT_CACHE_DIR = default_sft_cache_dir()
 _GSM_ANSWER_RE = re.compile(r"#### (\-?[0-9\.\,]+)")
 _HUMANEVAL_CODE_BLOCK_RE = re.compile(r"```(?:python)?\s*\n(.*?)```", re.DOTALL)
 _ASCII_LOWER = "abcdefghijklmnopqrstuvwxyz"
-WORD_LIST_URL = (
-    "https://raw.githubusercontent.com/dwyl/english-words/refs/heads/master/words_alpha.txt"
-)
+WORD_LIST_URL = DEFAULT_WORD_LIST_URL
 SPELLING_TEST_SEED_OFFSET = 10_000_000
+
+
+def _resolve_sft_cache_dir(
+    cache_dir: str | Path | None = None,
+    *,
+    storage: StorageConfig | None = None,
+) -> Path:
+    if cache_dir is not None:
+        return Path(cache_dir).expanduser()
+    return Path(default_sft_cache_dir(storage))
 
 
 class HubDataset:
@@ -129,55 +144,9 @@ class HubDataset:
         return HubDataset(self._table, indices=perm)
 
 
-def _list_parquet_in_dir(directory: Path) -> list[Path]:
-    if not directory.is_dir():
-        return []
-    return sorted(
-        p
-        for p in directory.iterdir()
-        if p.is_file()
-        and p.name.endswith(".parquet")
-        and not p.name.endswith(".tmp")
-        and ".tmp" not in p.suffixes
-    )
-
-
-def _download_with_retries(url: str, dest_path: Path, *, max_attempts: int = 5) -> Path:
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    if dest_path.is_file() and dest_path.stat().st_size > 0:
-        return dest_path
-
-    tmp_path = dest_path.with_name(f"{dest_path.name}.{os.getpid()}.tmp")
-    headers = {"User-Agent": "polyglot-llm/0.1"}
-    hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-    if hf_token:
-        headers["Authorization"] = f"Bearer {hf_token}"
-
-    last_err: Exception | None = None
-    for attempt in range(1, max_attempts + 1):
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=60.0) as resp, tmp_path.open("wb") as f:
-                while True:
-                    chunk = resp.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, dest_path)
-            return dest_path
-        except (urllib.error.URLError, OSError) as exc:
-            last_err = exc
-            if tmp_path.exists():
-                try:
-                    tmp_path.unlink()
-                except OSError:
-                    pass
-            if attempt < max_attempts:
-                time.sleep(min(16.0, float(2 ** (attempt - 1))))
-
-    raise RuntimeError(f"Failed to download {url} -> {dest_path}: {last_err}")
+# Backward-compatible private aliases delegating to canonical shared `polyglot.storage` utilities
+_list_parquet_in_dir = list_parquet_files
+_download_with_retries = download_file_atomic
 
 
 def load_hub_dataset(
@@ -185,61 +154,18 @@ def load_hub_dataset(
     subset: str = "default",
     split: str = "train",
     *,
-    cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+    cache_dir: str | Path | None = None,
+    storage: StorageConfig | None = None,
 ) -> HubDataset:
-    """Load a HuggingFace dataset split via pure `pyarrow.parquet` (zero `datasets` dependency).
-
-    Checks local directory `repo_id` (if `repo_id` is an existing local path) and
-    `<cache_dir>/<repo_slug>/<subset>/<split>/*.parquet` first; otherwise queries
-    `https://huggingface.co/api/datasets/{repo_id}/parquet/{subset}/{split}` and caches all
-    split parquet files atomically.
-    """
-    local_repo = Path(repo_id)
-    if local_repo.is_dir():
-        for candidate_dir in (
-            local_repo / subset / split,
-            local_repo / split,
-            local_repo,
-        ):
-            files = _list_parquet_in_dir(candidate_dir)
-            if files:
-                return HubDataset.from_parquet_files(files)
-
-    repo_slug = repo_id.strip("/").replace("/", "--")
-    split_cache_dir = Path(cache_dir) / repo_slug / subset / split
-    cached_files = _list_parquet_in_dir(split_cache_dir)
-    if cached_files:
-        return HubDataset.from_parquet_files(cached_files)
-
-    api_url = (
-        f"https://huggingface.co/api/datasets/{repo_id.strip('/')}/parquet/"
-        f"{urllib.parse.quote(subset, safe='')}/{urllib.parse.quote(split, safe='')}"
+    """Load a HuggingFace dataset split via pure `pyarrow.parquet` (`polyglot.storage`)."""
+    parquet_files = fetch_hf_parquet_split(
+        repo_id,
+        subset=subset,
+        split=split,
+        cache_dir=cache_dir,
+        storage=storage,
     )
-    headers = {"User-Agent": "polyglot-llm/0.1"}
-    hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-    if hf_token:
-        headers["Authorization"] = f"Bearer {hf_token}"
-
-    req = urllib.request.Request(api_url, headers=headers)
-    with urllib.request.urlopen(req, timeout=30.0) as resp:
-        parquet_urls = json.loads(resp.read().decode("utf-8"))
-
-    if not isinstance(parquet_urls, list) or not parquet_urls:
-        raise ValueError(
-            f"HuggingFace Parquet API returned no files for {repo_id} ({subset}/{split}): "
-            f"{parquet_urls!r}"
-        )
-
-    downloaded: list[Path] = []
-    for idx, pq_url in enumerate(parquet_urls):
-        url_str = str(pq_url)
-        raw_name = Path(urllib.parse.urlparse(url_str).path).name
-        if not raw_name.endswith(".parquet"):
-            raw_name = f"part_{idx:05d}.parquet"
-        dest = split_cache_dir / f"{idx:05d}_{raw_name}"
-        downloaded.append(_download_with_retries(url_str, dest))
-
-    return HubDataset.from_parquet_files(downloaded)
+    return HubDataset.from_parquet_files(parquet_files)
 
 
 class Task:
@@ -347,7 +273,7 @@ class SmolTalk(Task):
         split: str = "train",
         *,
         subset: str = "default",
-        cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+        cache_dir: str | Path | None = None,
         dataset: HubDataset | None = None,
         start: int = 0,
         stop: int | None = None,
@@ -465,7 +391,7 @@ class MMLU(Task):
         subset: str = "auxiliary_train",
         split: str = "train",
         *,
-        cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+        cache_dir: str | Path | None = None,
         dataset: HubDataset | None = None,
         start: int = 0,
         stop: int | None = None,
@@ -543,7 +469,7 @@ class GSM8K(Task):
         subset: str = "main",
         split: str = "train",
         *,
-        cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+        cache_dir: str | Path | None = None,
         dataset: HubDataset | None = None,
         start: int = 0,
         stop: int | None = None,
@@ -621,7 +547,7 @@ class ARC(Task):
         subset: str = "ARC-Easy",
         split: str = "train",
         *,
-        cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+        cache_dir: str | Path | None = None,
         dataset: HubDataset | None = None,
         start: int = 0,
         stop: int | None = None,
@@ -1221,8 +1147,10 @@ def generate_polyglot_identity_conversations(
 
 
 def _load_english_words(
-    cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+    cache_dir: str | Path | None = None,
     words: Sequence[str] | None = None,
+    *,
+    storage: StorageConfig | None = None,
 ) -> list[str]:
     if words is not None:
         cleaned = [str(w).strip() for w in words if str(w).strip()]
@@ -1230,9 +1158,10 @@ def _load_english_words(
             raise ValueError("Provided `words` sequence must contain at least one non-empty word.")
         return cleaned
 
-    word_path = Path(cache_dir) / "words_alpha.txt"
+    resolved_cache = _resolve_sft_cache_dir(cache_dir, storage=storage)
+    word_path = resolved_cache / "words_alpha.txt"
     if not word_path.is_file() or word_path.stat().st_size == 0:
-        _download_with_retries(WORD_LIST_URL, word_path)
+        download_file_atomic(WORD_LIST_URL, word_path, storage=storage)
     loaded = [
         ln.strip()
         for ln in word_path.read_text(encoding="utf-8").splitlines()
@@ -1312,7 +1241,7 @@ class SimpleSpelling(Task):
         size: int = 1000,
         split: str = "train",
         *,
-        cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+        cache_dir: str | Path | None = None,
         words: Sequence[str] | None = None,
         start: int = 0,
         stop: int | None = None,
@@ -1361,7 +1290,7 @@ class SpellingBee(Task):
         size: int = 1000,
         split: str = "train",
         *,
-        cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+        cache_dir: str | Path | None = None,
         words: Sequence[str] | None = None,
         start: int = 0,
         stop: int | None = None,
@@ -1510,7 +1439,7 @@ class HumanEval(Task):
         subset: str = "openai_humaneval",
         split: str = "test",
         timeout: float = 5.0,
-        cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+        cache_dir: str | Path | None = None,
         dataset: HubDataset | None = None,
         start: int = 0,
         stop: int | None = None,
@@ -1588,7 +1517,7 @@ def _lookup_dataset_override(
 def build_sft_task_from_spec(
     spec: Mapping[str, Any],
     *,
-    cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+    cache_dir: str | Path | None = None,
     seed: int = 42,
     dataset_overrides: Mapping[str, HubDataset] | None = None,
     words_override: Sequence[str] | None = None,
@@ -1763,7 +1692,7 @@ def build_sft_task_from_spec(
 def build_sft_mixture_from_specs(
     specs: Sequence[Mapping[str, Any]],
     *,
-    cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+    cache_dir: str | Path | None = None,
     seed: int = 42,
     dataset_overrides: Mapping[str, HubDataset] | None = None,
     words_override: Sequence[str] | None = None,
@@ -1791,7 +1720,7 @@ def build_sft_mixture_from_specs(
 
 def build_default_sft_mixture(
     *,
-    cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+    cache_dir: str | Path | None = None,
     identity_filepath: str | Path | None = None,
     identity_count: int = 1000,
     identity_epochs: int = 2,
@@ -1879,7 +1808,135 @@ def build_default_sft_mixture(
     )
 
 
-class BOSBestFitPadSFTStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, int]]]):
+def _conversation_fingerprint(conv: Mapping[str, Any]) -> str:
+    """Canonical JSON fingerprint of `conv['messages']` for zero-leakage monitor exclusion."""
+    return json.dumps(conv.get("messages", []), sort_keys=True, ensure_ascii=False)
+
+
+class _IndexedTaskView(Task):
+    """Lightweight index-subset `Task` view with optional content-level monitor exclusion guard."""
+
+    def __init__(
+        self,
+        base_task: Task,
+        indices: Sequence[int],
+        *,
+        forbidden_fingerprints: frozenset[str] = frozenset(),
+    ) -> None:
+        super().__init__(start=0, stop=None, step=1)
+        self._base: Task = base_task
+        self._indices: list[int] = [int(i) for i in indices]
+        self._forbidden_fingerprints: frozenset[str] = forbidden_fingerprints
+
+    @property
+    def eval_type(self) -> str:
+        return self._base.eval_type
+
+    def num_examples(self) -> int:
+        return len(self._indices)
+
+    def get_example(self, index: int) -> dict[str, Any]:
+        n = len(self._indices)
+        if not (0 <= index < n):
+            raise IndexError(f"Task view index {index} out of range for length {n}.")
+        conv = self._base[self._indices[index]]
+        if not self._forbidden_fingerprints:
+            return conv
+        if _conversation_fingerprint(conv) not in self._forbidden_fingerprints:
+            return conv
+        for offset in range(1, n):
+            cand = self._base[self._indices[(index + offset) % n]]
+            if _conversation_fingerprint(cand) not in self._forbidden_fingerprints:
+                return cand
+        raise RuntimeError(
+            "All remaining training conversations collided with Carnot monitor fingerprints."
+        )
+
+
+def carve_out_sft_carnot_monitor(
+    dataset: Task,
+    num_monitor_convs: int,
+    *,
+    seed: int = 42,
+) -> tuple[Task | None, Task, frozenset[str]]:
+    """Deterministically split `dataset` into disjoint `(monitor_task, train_task, monitor_fingerprints)`.
+
+    Guarantees zero Stroke-1 gradient leakage even when `TaskMixture` oversamples subtasks via
+    `repeat > 1` (e.g. `Identity x 2`, `MMLU x 3`, `GSM8K x 4`) or contains duplicate messages.
+    """
+    total_n = len(dataset)
+    if num_monitor_convs <= 0 or total_n < 2:
+        return None, dataset, frozenset()
+
+    target_k = min(int(num_monitor_convs), max(1, total_n // 2))
+    is_raw_mixture = (
+        isinstance(dataset, TaskMixture)
+        and dataset.start == 0
+        and dataset.stop is None
+        and dataset.step == 1
+    )
+
+    scan_order = list(range(total_n))
+    random.Random(int(seed) + 7919).shuffle(scan_order)
+
+    mon_indices: list[int] = []
+    mon_fingerprints: set[str] = set()
+    mon_subtask_keys: set[tuple[int, int]] = set()
+
+    for idx in scan_order:
+        if len(mon_indices) >= target_k:
+            break
+        if is_raw_mixture:
+            assert isinstance(dataset, TaskMixture)
+            t_idx, loc_idx = dataset.index_map[idx]
+            sub_key = (id(dataset.tasks[t_idx]), int(loc_idx))
+            if sub_key in mon_subtask_keys:
+                continue
+        else:
+            sub_key = None
+
+        conv = dataset[idx]
+        fp = _conversation_fingerprint(conv)
+        if fp in mon_fingerprints:
+            continue
+
+        mon_indices.append(idx)
+        mon_fingerprints.add(fp)
+        if sub_key is not None:
+            mon_subtask_keys.add(sub_key)
+
+    if not mon_indices:
+        return None, dataset, frozenset()
+
+    mon_index_set = set(mon_indices)
+    eager_fp_filter = total_n <= 10_000
+    train_indices: list[int] = []
+    for idx in range(total_n):
+        if idx in mon_index_set:
+            continue
+        if is_raw_mixture:
+            assert isinstance(dataset, TaskMixture)
+            t_idx, loc_idx = dataset.index_map[idx]
+            if (id(dataset.tasks[t_idx]), int(loc_idx)) in mon_subtask_keys:
+                continue
+        if eager_fp_filter and _conversation_fingerprint(dataset[idx]) in mon_fingerprints:
+            continue
+        train_indices.append(idx)
+
+    if not train_indices:
+        return None, dataset, frozenset()
+
+    frozen_fps = frozenset(mon_fingerprints)
+    monitor_task = _IndexedTaskView(dataset, mon_indices)
+    train_task = _IndexedTaskView(
+        dataset,
+        train_indices,
+        forbidden_fingerprints=frozen_fps,
+    )
+    return monitor_task, train_task, frozen_fps
+
+
+class BOSBestFitPadSFTStream(BaseBestFitTokenStream):
     """BOS-aligned Best-Fit-Pad SFT conversation packer (`-1` target padding, zero mid-turn cropping).
 
     Packs complete rendered `(ids, assistant_mask)` conversations into rows of capacity
@@ -1897,40 +1954,28 @@ class BOSBestFitPadSFTStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str
         seq_len: int,
         device: str | torch.device = "cpu",
         buffer_size: int = 100,
-        resume_state: dict[str, int] | None = None,
+        resume_state: Mapping[str, Any] | None = None,
     ) -> None:
         self.dataset: Task = dataset
         self.dataset_size: int = len(dataset)
         if self.dataset_size <= 0:
             raise ValueError("BOSBestFitPadSFTStream requires a non-empty Task dataset.")
-        if batch_size < 1:
-            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
-        if seq_len < 1:
-            raise ValueError(f"seq_len must be >= 1, got {seq_len}")
-        if buffer_size < 1:
-            raise ValueError(f"buffer_size must be >= 1, got {buffer_size}")
+        super().__init__(
+            batch_size=batch_size,
+            seq_len=seq_len,
+            device=device,
+            buffer_size=buffer_size,
+        )
 
         self.tokenizer: LLMTokenizer = tokenizer
-        self.batch_size: int = int(batch_size)
-        self.seq_len: int = int(seq_len)
-        self.device: torch.device = torch.device(device)
-        self.buffer_size: int = int(buffer_size)
-        self._row_capacity: int = self.seq_len + 1
         self._bos_id: int = tokenizer.bos_token_id
 
-        self._cursor: int = (
-            int(resume_state.get("cursor", 0)) % self.dataset_size if resume_state else 0
-        )
-        self._consumed: int = int(resume_state.get("consumed", 0)) if resume_state else 0
-        self._epoch: int = max(1, int(resume_state.get("epoch", 1))) if resume_state else 1
+        self._cursor: int = 0
+        self._consumed: int = 0
         self._conv_buffer: list[tuple[list[int], list[int]]] = []
-        self._use_pinned_cuda: bool = (
-            self.device.type == "cuda" and torch.cuda.is_available()
-        )
-
-    @property
-    def epoch(self) -> int:
-        return self._epoch
+        self._conv_lengths: list[int] = []
+        if resume_state:
+            self.load_state_dict(resume_state)
 
     @property
     def consumed(self) -> int:
@@ -1940,12 +1985,56 @@ class BOSBestFitPadSFTStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str
     def approx_progress(self) -> float:
         return self._consumed / self.dataset_size
 
-    def state_dict(self) -> dict[str, int]:
-        return {
+    def state_dict(self, *, include_buffer: bool = True) -> dict[str, Any]:
+        st: dict[str, Any] = {
             "cursor": int(self._cursor),
             "consumed": int(self._consumed),
             "epoch": int(self._epoch),
         }
+        if include_buffer:
+            if self._conv_buffer:
+                lens_arr = np.asarray(self._conv_lengths, dtype=np.int32)
+                ids_flat = np.concatenate(
+                    [np.asarray(ids, dtype=np.int32) for ids, _ in self._conv_buffer]
+                )
+                masks_flat = np.concatenate(
+                    [np.asarray(m, dtype=np.uint8) for _, m in self._conv_buffer]
+                )
+                st["conv_buffer_lens"] = lens_arr.tobytes()
+                st["conv_buffer_ids"] = ids_flat.tobytes()
+                st["conv_buffer_masks"] = masks_flat.tobytes()
+            else:
+                st["conv_buffer_lens"] = b""
+                st["conv_buffer_ids"] = b""
+                st["conv_buffer_masks"] = b""
+        return st
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        self._cursor = max(0, int(state.get("cursor", 0))) % self.dataset_size
+        self._consumed = max(0, int(state.get("consumed", 0)))
+        self._epoch = max(1, int(state.get("epoch", 1)))
+        self._conv_buffer = []
+        self._conv_lengths = []
+        lens_b = state.get("conv_buffer_lens")
+        ids_b = state.get("conv_buffer_ids")
+        masks_b = state.get("conv_buffer_masks")
+        if (
+            isinstance(lens_b, (bytes, bytearray))
+            and isinstance(ids_b, (bytes, bytearray))
+            and isinstance(masks_b, (bytes, bytearray))
+            and len(lens_b) > 0
+        ):
+            lens = np.frombuffer(lens_b, dtype=np.int32)
+            ids_all = np.frombuffer(ids_b, dtype=np.int32)
+            masks_all = np.frombuffer(masks_b, dtype=np.uint8)
+            pos = 0
+            for ln in lens.tolist():
+                nxt = pos + int(ln)
+                c_ids = ids_all[pos:nxt].tolist()
+                c_mask = masks_all[pos:nxt].tolist()
+                self._conv_buffer.append((c_ids, c_mask))
+                self._conv_lengths.append(int(ln))
+                pos = nxt
 
     def _refill_buffer(self) -> None:
         while len(self._conv_buffer) < self.buffer_size:
@@ -1955,6 +2044,7 @@ class BOSBestFitPadSFTStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str
                 max_tokens=self._row_capacity,
             )
             self._conv_buffer.append((ids, mask))
+            self._conv_lengths.append(len(ids))
             self._cursor += 1
             if self._cursor >= self.dataset_size:
                 self._cursor = 0
@@ -1963,7 +2053,7 @@ class BOSBestFitPadSFTStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str
     def __iter__(self) -> BOSBestFitPadSFTStream:
         return self
 
-    def __next__(self) -> tuple[torch.Tensor, torch.Tensor, dict[str, int]]:
+    def __next__(self) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
         rows = torch.full(
             (self.batch_size, self._row_capacity),
             self._bos_id,
@@ -1981,19 +2071,10 @@ class BOSBestFitPadSFTStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str
                     self._refill_buffer()
 
                 remaining = self._row_capacity - pos
-                best_idx = -1
-                best_len = 0
-                for idx, (conv_ids, _) in enumerate(self._conv_buffer):
-                    c_len = len(conv_ids)
-                    if best_len < c_len <= remaining:
-                        best_idx = idx
-                        best_len = c_len
-                        if best_len == remaining:
-                            break
-
+                best_idx = self.find_best_fit_index(self._conv_lengths, remaining)
                 if best_idx >= 0:
                     conv_ids, conv_mask = self._conv_buffer.pop(best_idx)
-                    c_len = len(conv_ids)
+                    c_len = self._conv_lengths.pop(best_idx)
                     rows[row_i, pos : pos + c_len] = torch.tensor(conv_ids, dtype=torch.long)
                     masks[row_i, pos : pos + c_len] = torch.tensor(conv_mask, dtype=torch.bool)
                     pos += c_len
@@ -2002,20 +2083,9 @@ class BOSBestFitPadSFTStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str
                     # Leave remaining positions padded with bos_token_id and mask=False (`-1` target)
                     break
 
-        inputs_cpu = rows[:, :-1].contiguous()
         targets_cpu = rows[:, 1:].clone()
         targets_cpu[~masks[:, 1:]] = -1
 
-        state = self.state_dict()
-        if self._use_pinned_cuda:
-            stacked = torch.stack((inputs_cpu, targets_cpu), dim=0).pin_memory()
-            gpu_pair = stacked.to(device=self.device, non_blocking=True)
-            return gpu_pair[0], gpu_pair[1], state
-
-        if self.device.type != "cpu":
-            return (
-                inputs_cpu.to(device=self.device),
-                targets_cpu.to(device=self.device),
-                state,
-            )
-        return inputs_cpu, targets_cpu, state
+        state = self.state_dict(include_buffer=False)
+        inputs_out, targets_out = self.yield_staged_batch(rows[:, :-1], targets_cpu)
+        return inputs_out, targets_out, state

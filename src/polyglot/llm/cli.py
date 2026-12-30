@@ -52,6 +52,7 @@ from polyglot.llm.profiler import (
 from polyglot.llm.reporting import generate_llm_reports, score_canary_completion
 from polyglot.llm.sft_trainer import LLMSFTTrainer, load_llm_sft_config
 from polyglot.llm.trainer import LLMTrainer, resolve_llm_tokenizer
+from polyglot.storage import default_climbmix_cache_dir
 
 app = typer.Typer(
     name="polyglot-llm",
@@ -75,6 +76,10 @@ def train_cmd(
         Path | None,
         typer.Option("--config", "-c", help="Path to Polyglot-LLM YAML config file."),
     ] = None,
+    output_dir: Annotated[
+        Path | None,
+        typer.Option("--output-dir", "-o", help="Output directory for checkpoints & metrics.jsonl."),
+    ] = None,
     resume: Annotated[
         Path | None,
         typer.Option("--resume", "-r", help="Checkpoint (.pt) to resume training from."),
@@ -82,6 +87,10 @@ def train_cmd(
     device: Annotated[
         str | None,
         typer.Option("--device", "-d", help="Target device ('auto', '5090', '4090', 'cuda:0', 'cpu')."),
+    ] = None,
+    max_steps: Annotated[
+        int | None,
+        typer.Option("--max-steps", help="Explicit training step horizon override."),
     ] = None,
     set_overrides: Annotated[
         list[str] | None,
@@ -98,8 +107,12 @@ def train_cmd(
 ) -> None:
     """Train (or resume) a Decoder-Only Causal LLM with `HybridMuonAdamW`, EMA Belay & Carnot."""
     cfg = load_llm_config(config, overrides=set_overrides)
+    if output_dir is not None:
+        cfg.training.output_dir = str(output_dir)
     if device is not None:
         cfg.training.device = device
+    if max_steps is not None:
+        cfg.training.max_steps = int(max_steps)
     if no_compile:
         cfg.training.compile = False
 
@@ -110,7 +123,7 @@ def train_cmd(
             overwrite=overwrite,
             console=console,
         )
-    except FileExistsError as exc:
+    except (FileExistsError, FileNotFoundError, ValueError) as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
         raise typer.Exit(code=1) from None
 
@@ -676,26 +689,30 @@ def download_data_cmd(
         typer.Option("--num-shards", "-n", help="Number of ClimbMix training shards to ensure present."),
     ] = 20,
     target_dir: Annotated[
-        Path,
-        typer.Option("--target-dir", help="Target directory for downloaded ClimbMix parquet shards."),
-    ] = Path("/run/media/th/Library/scratch/polyglot/llm_data/base_data_climbmix"),
+        Path | None,
+        typer.Option(
+            "--target-dir",
+            help="Target directory for downloaded ClimbMix parquet shards (defaults to storage library/cache).",
+        ),
+    ] = None,
     workers: Annotated[
         int,
         typer.Option("--workers", "-w", help="Number of parallel HTTP download workers."),
     ] = 4,
 ) -> None:
     """Download ClimbMix-400B training parquet shards (`0..N-1`) plus pinned `VAL` shard (`06542`)."""
+    resolved_target = target_dir if target_dir is not None else Path(default_climbmix_cache_dir())
     console.print(
-        f"[cyan]Ensuring {num_shards} ClimbMix train shard(s) + pinned VAL shard in[/cyan] [bold]{target_dir}[/bold]..."
+        f"[cyan]Ensuring {num_shards} ClimbMix train shard(s) + pinned VAL shard in[/cyan] [bold]{resolved_target}[/bold]..."
     )
     paths = download_climbmix_shards(
         num_shards,
-        target_dir,
+        resolved_target,
         include_val_shard=True,
         num_workers=workers,
     )
     console.print(
-        f"[bold green]✓ Ready:[/bold green] {len(paths)} ClimbMix parquet shard(s) available in {target_dir}."
+        f"[bold green]✓ Ready:[/bold green] {len(paths)} ClimbMix parquet shard(s) available in {resolved_target}."
     )
 
 
@@ -721,6 +738,10 @@ def sft_cmd(
     output_dir: Annotated[
         Path | None,
         typer.Option("--output-dir", "-o", help="Output directory for SFT checkpoints & metrics.jsonl."),
+    ] = None,
+    resume: Annotated[
+        Path | None,
+        typer.Option("--resume", "-r", help="SFT checkpoint (.pt) to resume fine-tuning from."),
     ] = None,
     device: Annotated[
         str | None,
@@ -800,6 +821,7 @@ def sft_cmd(
     try:
         trainer = LLMSFTTrainer(
             sft_cfg,
+            resume_from=resume,
             overwrite=overwrite,
             console=console,
         )

@@ -34,7 +34,6 @@ from polyglot.config import PrecisionType
 from polyglot.hardware import get_autocast_context, resolve_device
 from polyglot.llm.config import LLMModelConfig
 from polyglot.llm.sft import (
-    _DEFAULT_SFT_CACHE_DIR,
     ARC,
     GSM8K,
     HumanEval,
@@ -44,6 +43,7 @@ from polyglot.llm.sft import (
 )
 from polyglot.llm.tokenizer import LLMTokenizer
 from polyglot.model.causal import CausalCache, CausalTransformer
+from polyglot.storage import default_sft_cache_dir
 
 __all__ = [
     "CHATCORE_ALL_TASKS",
@@ -1360,13 +1360,16 @@ def evaluate_chatcore(
     max_new_tokens: int = 512,
     temperature: float = 0.0,
     top_k: int | None = 50,
-    sft_cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+    sft_cache_dir: str | Path | None = None,
     task_overrides: Mapping[str, Task] | None = None,
     progress_callback: Callable[[str, float, int, int], None] | None = None,
     compile_decode: bool | None = None,
 ) -> ChatCoreEvalResult:
     """Evaluate `ChatCORE` across categorical and generative tasks with `nanochat` centered scoring."""
     t0 = time.perf_counter()
+    eff_sft_cache_dir = (
+        sft_cache_dir if sft_cache_dir is not None else default_sft_cache_dir()
+    )
     selected_tasks = list(CHATCORE_ALL_TASKS if tasks is None else tasks)
     if not selected_tasks:
         raise ValueError("evaluate_chatcore requires at least one task.")
@@ -1393,7 +1396,9 @@ def evaluate_chatcore(
         task_obj = (
             task_overrides[task_name]
             if (task_overrides is not None and task_name in task_overrides)
-            else build_default_chatcore_task(task_name, sft_cache_dir=sft_cache_dir)
+            else build_default_chatcore_task(
+                task_name, sft_cache_dir=eff_sft_cache_dir
+            )
         )
         if task_obj.eval_type == "categorical":
             limit = None if max_cat < 0 else int(max_cat)

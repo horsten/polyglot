@@ -16,6 +16,8 @@ from typing import Any, Literal
 
 import yaml
 
+from polyglot.storage import StorageConfig
+
 FFNType = Literal["swiglu", "gelu", "relu", "relu_sq"]
 NormType = Literal["rmsnorm", "layernorm"]
 PosEncodingType = Literal["rope", "sinusoidal", "learned"]
@@ -976,6 +978,7 @@ class PolyglotConfig:
     optim: OptimConfig = field(default_factory=OptimConfig)
     training: TrainingConfig = field(default_factory=TrainingConfig)
     inference: InferenceConfig = field(default_factory=InferenceConfig)
+    storage: StorageConfig = field(default_factory=StorageConfig)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert nested config dataclasses into plain YAML/JSON-friendly dicts."""
@@ -1012,6 +1015,7 @@ class PolyglotConfig:
             optim=OptimConfig(**data.get("optim", {})),
             training=TrainingConfig(**training_raw),
             inference=InferenceConfig(**data.get("inference", {})),
+            storage=StorageConfig(**(data.get("storage") or {})),
         )
 
     @classmethod

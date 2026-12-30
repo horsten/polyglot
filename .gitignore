@@ -12,6 +12,10 @@ dist/
 build/
 *.egg-info/
 
+# Local workstation storage configuration (copy from config.yaml-template)
+/config.yaml
+/.cache/
+
 # Data, tokenizers, checkpoints, and logs (anchored at repository root)
 /data/
 /artifacts/

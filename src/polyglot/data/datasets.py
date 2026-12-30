@@ -30,6 +30,11 @@ from typing import Any
 import torch
 
 from polyglot.config import DataConfig, PolyglotConfig
+from polyglot.storage import (
+    StorageConfig,
+    fetch_hf_hub_file,
+    load_hf_datasets_dict,
+)
 from polyglot.tokenizer import PolyglotTokenizer
 
 ParallelPair = tuple[str, str]  # (danish_text, english_text)
@@ -150,14 +155,10 @@ def _read_local_file(path: Path) -> list[ParallelPair]:
 def _load_hf_dataset_splits(
     repo_id: str,
     config_name: str | None = None,
+    *,
+    storage: StorageConfig | None = None,
 ) -> dict[str, list[ParallelPair]]:
-    from datasets import load_dataset
-
-    ds_dict = (
-        load_dataset(repo_id, config_name)
-        if config_name
-        else load_dataset(repo_id)
-    )
+    ds_dict = load_hf_datasets_dict(repo_id, config_name, storage=storage)
     out: dict[str, list[ParallelPair]] = {}
     for split_name in ds_dict:
         split = ds_dict[split_name]
@@ -198,12 +199,12 @@ def _load_parquet_extra_pairs(
     spec: dict[str, Any],
     *,
     seed: int = 42,
+    storage: StorageConfig | None = None,
 ) -> list[ParallelPair]:
     """Stream & filter specific Parquet shards from Hugging Face Hub or local paths via PyArrow."""
     import pyarrow as pa
     import pyarrow.compute as _pc
     import pyarrow.parquet as pq
-    from huggingface_hub import hf_hub_download
 
     # `pyarrow.compute` registers its C++ Acero kernel functions dynamically at import time
     pc: Any = _pc
@@ -235,8 +236,11 @@ def _load_parquet_extra_pairs(
         elif local_repo.is_dir() and (local_repo / rel_file).exists():
             pq_path = local_repo / rel_file
         else:
-            pq_path = Path(
-                hf_hub_download(repo_id, rel_file, repo_type="dataset")
+            pq_path = fetch_hf_hub_file(
+                repo_id,
+                rel_file,
+                repo_type="dataset",
+                storage=storage,
             )
 
         pf = pq.ParquetFile(pq_path)
@@ -289,6 +293,8 @@ def _merge_filter_stats(acc: dict[str, int], cur: dict[str, int]) -> None:
 def load_clean_splits(
     cfg: DataConfig,
     seed: int = 42,
+    *,
+    storage: StorageConfig | None = None,
 ) -> tuple[dict[str, list[ParallelPair]], dict[str, Any]]:
     """Load raw parallel pairs (from Hugging Face or local path), split, and clean."""
     local_path = Path(cfg.dataset_name)
@@ -324,7 +330,7 @@ def load_clean_splits(
         )
         # Load primary source (#0) first so its official val/test splits are locked as held-out
         p_repo, p_cfg = preset_sources[0]
-        p_splits = _load_hf_dataset_splits(p_repo, p_cfg)
+        p_splits = _load_hf_dataset_splits(p_repo, p_cfg, storage=storage)
         raw_val.extend(p_splits.get("val", []))
         raw_test.extend(p_splits.get("test", []))
         primary_train = p_splits.get("train", [])
@@ -338,9 +344,9 @@ def load_clean_splits(
             source_Specs.append(
                 {
                     "label": f"{repo_id} ({sub_cfg})" if sub_cfg else repo_id,
-                    "loader": lambda r=repo_id, c=sub_cfg: _load_hf_dataset_splits(r, c).get(
-                        "train", []
-                    ),
+                    "loader": lambda r=repo_id, c=sub_cfg: _load_hf_dataset_splits(
+                        r, c, storage=storage
+                    ).get("train", []),
                 }
             )
 
@@ -368,7 +374,9 @@ def load_clean_splits(
             source_Specs.append(
                 {
                     "label": label,
-                    "loader": lambda sp=extra: _load_parquet_extra_pairs(sp, seed=seed),
+                    "loader": lambda sp=extra: _load_parquet_extra_pairs(
+                        sp, seed=seed, storage=storage
+                    ),
                 }
             )
         elif Path(e_name).exists():
@@ -387,7 +395,7 @@ def load_clean_splits(
                 inc_v: bool = include_val,
                 cap: int | None = max_p,
             ) -> list[ParallelPair]:
-                sp = _load_hf_dataset_splits(r, c)
+                sp = _load_hf_dataset_splits(r, c, storage=storage)
                 rows = list(sp.get("train", []))
                 if inc_v and "val" in sp:
                     rows.extend(sp["val"])
@@ -624,7 +632,11 @@ def prepare_data(
             manifest=manifest,
         )
 
-    splits, filter_report = load_clean_splits(cfg.data, seed=cfg.training.seed)
+    splits, filter_report = load_clean_splits(
+        cfg.data,
+        seed=cfg.training.seed,
+        storage=cfg.storage,
+    )
     train_pairs = splits["train"]
     if not train_pairs:
         raise RuntimeError("No training sentence pairs remained after filtering.")

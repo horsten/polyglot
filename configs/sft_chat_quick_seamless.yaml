@@ -9,20 +9,21 @@
 data:
   seq_len: null
   buffer_size: 100
-  seed: 42
-  train_tasks:
-    - type: smoltalk
-      split: train
-      stop: 64000
-      repeat: 1
-    - type: identity
-      count: 1000
-      repeat: 1
-  val_tasks:
-    - type: smoltalk
-      split: test
-      stop: 2048
-      repeat: 1
+  sft:
+    seed: 42
+    train_tasks:
+      - type: smoltalk
+        split: train
+        stop: 64000
+        repeat: 1
+      - type: identity
+        count: 1000
+        repeat: 1
+    val_tasks:
+      - type: smoltalk
+        split: test
+        stop: 2048
+        repeat: 1
 
 optim:
   muon_weight_decay: 0.0
@@ -31,16 +32,14 @@ optim:
   muon_subspace_torch: null
 
 training:
-  seamless: true
-  carnot_monitor_convs: 256
-  base_checkpoint: null
+  phase: sft
   output_dir: null
-  archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints_llm
   seed: 42
   device: auto
   precision: bf16
   compile: true
   deterministic: true
+  loss_chunk_tokens: 2048
   max_steps: 500
   device_batch_size: 8
   grad_accum_steps: 4
@@ -50,12 +49,17 @@ training:
   log_every: 20
   eval_every: 100
   save_every: 250
-  val_batches: 32
-  chatcore_every: 250
-  chatcore_tasks: ARC-Easy,ARC-Challenge,MMLU,GSM8K,SpellingBee,HumanEval
-  chatcore_max_cat: 250
-  chatcore_max_gen: 16
-  final_chatcore: true
-  final_chatcore_max_cat: 500
-  final_chatcore_max_gen: 32
+  core_every: 0
   sample_max_new_tokens: 160
+  sft:
+    seamless: true
+    carnot_monitor_convs: 256
+    base_checkpoint: null
+    val_batches: 32
+    chatcore_every: 250
+    chatcore_tasks: ARC-Easy,ARC-Challenge,MMLU,GSM8K,SpellingBee,HumanEval
+    chatcore_max_cat: 250
+    chatcore_max_gen: 16
+    final_chatcore: true
+    final_chatcore_max_cat: 500
+    final_chatcore_max_gen: 32

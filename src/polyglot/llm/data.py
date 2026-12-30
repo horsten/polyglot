@@ -14,15 +14,10 @@ Implements:
 from __future__ import annotations
 
 import array
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-import os
 from pathlib import Path
 import random
-import threading
-import time
-import urllib.error
-import urllib.request
 from typing import Any
 
 import numpy as np
@@ -30,8 +25,15 @@ import pyarrow.parquet as pq
 import torch
 
 from polyglot.llm.tokenizer import LLMTokenizer
+from polyglot.storage import (
+    CLIMBMIX_REPO_ID,
+    StorageConfig,
+    download_file_atomic,
+    list_parquet_files,
+    resolve_hf_dataset_file_url,
+)
 
-CLIMBMIX_BASE_URL = "https://huggingface.co/datasets/karpathy/climbmix-400b-shuffle/resolve/main"
+CLIMBMIX_BASE_URL = resolve_hf_dataset_file_url(CLIMBMIX_REPO_ID, "")
 CLIMBMIX_VAL_SHARD_INDEX = 6542
 
 
@@ -55,16 +57,8 @@ def discover_climbmix_shards(
 
     by_name: dict[str, Path] = {}
     for directory in search_dirs:
-        if not directory.is_dir():
-            continue
-        for entry in sorted(directory.iterdir(), key=lambda p: p.name):
-            if (
-                entry.is_file()
-                and entry.name.endswith(".parquet")
-                and not entry.name.endswith(".tmp")
-                and ".tmp" not in entry.suffixes
-            ):
-                by_name.setdefault(entry.name, entry)
+        for entry in list_parquet_files(directory):
+            by_name.setdefault(entry.name, entry)
 
     if not by_name:
         searched_str = ", ".join(str(d) for d in search_dirs)
@@ -93,45 +87,24 @@ def _download_one_shard(
     index: int,
     target_dir: Path,
     *,
-    base_url: str = CLIMBMIX_BASE_URL,
+    base_url: str | None = None,
     max_attempts: int = 5,
     timeout_sec: float = 60.0,
+    storage: StorageConfig | None = None,
 ) -> Path:
     filename = _shard_filename(index)
-    final_path = target_dir / filename
-    if final_path.is_file() and final_path.stat().st_size > 0:
-        return final_path
-
-    url = f"{base_url.rstrip('/')}/{filename}"
-    tmp_path = target_dir / f"{filename}.{os.getpid()}.{threading.get_ident()}.tmp"
-
-    last_err: Exception | None = None
-    for attempt in range(1, max_attempts + 1):
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "polyglot-llm/0.1"})
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp, tmp_path.open("wb") as f:
-                while True:
-                    chunk = resp.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, final_path)
-            return final_path
-        except (urllib.error.URLError, OSError) as exc:
-            last_err = exc
-            if tmp_path.exists():
-                try:
-                    tmp_path.unlink()
-                except OSError:
-                    pass
-            if attempt < max_attempts:
-                time.sleep(min(16.0, float(2 ** (attempt - 1))))
-
-    raise RuntimeError(
-        f"Failed to download ClimbMix shard {filename} from {url} after {max_attempts} attempts: "
-        f"{last_err}"
+    final_path = Path(target_dir) / filename
+    url = (
+        f"{base_url.rstrip('/')}/{filename}"
+        if base_url is not None
+        else resolve_hf_dataset_file_url(CLIMBMIX_REPO_ID, filename, storage=storage)
+    )
+    return download_file_atomic(
+        url,
+        final_path,
+        max_attempts=max_attempts,
+        timeout_sec=timeout_sec,
+        storage=storage,
     )
 
 
@@ -142,6 +115,7 @@ def download_climbmix_shards(
     existing_dirs: list[str | Path] | Sequence[str | Path] | None = None,
     include_val_shard: bool = True,
     num_workers: int = 4,
+    storage: StorageConfig | None = None,
 ) -> list[Path]:
     """Download missing `shard_{idx:05d}.parquet` files (`0..num_train_shards-1` + `6542`).
 
@@ -182,10 +156,13 @@ def download_climbmix_shards(
         workers = max(1, min(int(num_workers), len(missing_indices)))
         if workers == 1:
             for idx in missing_indices:
-                resolved[idx] = _download_one_shard(idx, target)
+                resolved[idx] = _download_one_shard(idx, target, storage=storage)
         else:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {idx: pool.submit(_download_one_shard, idx, target) for idx in missing_indices}
+                futures = {
+                    idx: pool.submit(_download_one_shard, idx, target, storage=storage)
+                    for idx in missing_indices
+                }
                 for idx, fut in futures.items():
                     resolved[idx] = fut.result()
 
@@ -350,16 +327,10 @@ def _pack_bestfit_row(
             refill_fn()
 
         remaining = row_capacity - pos
-        best_idx = -1
-        best_len = 0
-        for i, doc in enumerate(doc_buffer):
-            doc_len = len(doc)
-            if best_len < doc_len <= remaining:
-                best_idx = i
-                best_len = doc_len
-                if best_len == remaining:
-                    break
-
+        best_idx = BaseBestFitTokenStream.find_best_fit_index(
+            [len(d) for d in doc_buffer],
+            remaining,
+        )
         if best_idx >= 0:
             doc = doc_buffer.pop(best_idx)
             doc_len = len(doc)
@@ -372,7 +343,121 @@ def _pack_bestfit_row(
             pos += remaining
 
 
-class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]]]):
+class BaseBestFitTokenStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]]]):
+    """Shared `[B, T]` Best-Fit token-packing stream base with pinned CUDA H2D ring staging."""
+
+    def __init__(
+        self,
+        *,
+        batch_size: int,
+        seq_len: int,
+        device: str | torch.device = "cpu",
+        buffer_size: int = 1000,
+        init_epoch: int = 1,
+        staging_ring_size: int = 4,
+    ) -> None:
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        if seq_len < 1:
+            raise ValueError(f"seq_len must be >= 1, got {seq_len}")
+        if buffer_size < 1:
+            raise ValueError(f"buffer_size must be >= 1, got {buffer_size}")
+
+        self.batch_size: int = int(batch_size)
+        self.device_batch_size: int = self.batch_size
+        self.seq_len: int = int(seq_len)
+        self.device: torch.device = torch.device(device)
+        self.buffer_size: int = int(buffer_size)
+        self._row_capacity: int = self.seq_len + 1
+        self._epoch: int = max(1, int(init_epoch))
+
+        self._use_pinned_cuda: bool = (
+            self.device.type == "cuda" and torch.cuda.is_available()
+        )
+        self._staging_ring_size: int = max(2, int(staging_ring_size))
+        self._staging_ring_idx: int = 0
+        self._cpu_staging_ring: list[torch.Tensor] | None = (
+            [
+                torch.empty(
+                    (2, self.batch_size, self.seq_len),
+                    dtype=torch.long,
+                    pin_memory=True,
+                )
+                for _ in range(self._staging_ring_size)
+            ]
+            if self._use_pinned_cuda
+            else None
+        )
+        self._staging_events: list[torch.cuda.Event] | None = (
+            [torch.cuda.Event() for _ in range(self._staging_ring_size)]
+            if self._use_pinned_cuda
+            else None
+        )
+
+    @property
+    def epoch(self) -> int:
+        return self._epoch
+
+    @staticmethod
+    def find_best_fit_index(
+        buffer_lengths: Sequence[int] | np.ndarray,
+        needed: int,
+    ) -> int:
+        """Return index of longest buffered item with `0 < length <= needed`, or `-1`."""
+        if needed <= 0 or len(buffer_lengths) == 0:
+            return -1
+        if isinstance(buffer_lengths, np.ndarray):
+            mask = buffer_lengths <= needed
+            if not bool(mask.any()):
+                return -1
+            masked = np.where(mask, buffer_lengths, 0)
+            best_idx = int(masked.argmax())
+            return best_idx if int(masked[best_idx]) > 0 else -1
+        best_idx = -1
+        best_len = 0
+        for idx, length in enumerate(buffer_lengths):
+            if best_len < length <= needed:
+                best_idx = idx
+                best_len = length
+                if best_len == needed:
+                    break
+        return best_idx
+
+    def yield_staged_batch(
+        self,
+        rows_inp: torch.Tensor,
+        rows_lbl: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Stage `[B, T]` `(input_ids, labels)` via pinned ring + single `non_blocking=True` H2D copy."""
+        if self._cpu_staging_ring is not None and self._staging_events is not None:
+            slot = self._staging_ring_idx
+            self._staging_ring_idx = (slot + 1) % self._staging_ring_size
+            self._staging_events[slot].synchronize()
+            staging = self._cpu_staging_ring[slot]
+            staging[0].copy_(rows_inp)
+            staging[1].copy_(rows_lbl)
+            gpu_pair = staging.to(device=self.device, non_blocking=True)
+            self._staging_events[slot].record(torch.cuda.current_stream(self.device))
+            return gpu_pair[0], gpu_pair[1]
+
+        inputs = rows_inp.clone()
+        targets = rows_lbl.clone()
+        if self.device.type != "cpu":
+            inputs = inputs.to(device=self.device)
+            targets = targets.to(device=self.device)
+        return inputs, targets
+
+    def state_dict(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        raise NotImplementedError
+
+    def __iter__(self) -> BaseBestFitTokenStream:
+        return self
+
+
+class BOSBestFitStream(BaseBestFitTokenStream):
     """Infinite BOS-aligned Best-Fit pretraining stream with bit-exact checkpointable state."""
 
     def __init__(
@@ -391,12 +476,12 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
     ) -> None:
         if not shards:
             raise ValueError("BOSBestFitStream requires at least 1 parquet shard.")
-        if batch_size < 1:
-            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
-        if seq_len < 1:
-            raise ValueError(f"seq_len must be >= 1, got {seq_len}")
-        if buffer_size < 1:
-            raise ValueError(f"buffer_size must be >= 1, got {buffer_size}")
+        super().__init__(
+            batch_size=batch_size,
+            seq_len=seq_len,
+            device=device,
+            buffer_size=buffer_size,
+        )
 
         self.shards: list[Path] = [Path(s) for s in shards]
         self._resolved_shards: list[Path] = [s.resolve() for s in self.shards]
@@ -406,14 +491,9 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
             else frozenset()
         )
         self.tokenizer: LLMTokenizer = tokenizer
-        self.batch_size: int = int(batch_size)
-        self.seq_len: int = int(seq_len)
-        self.device: torch.device = torch.device(device)
-        self.buffer_size: int = int(buffer_size)
         self.tokenizer_threads: int = max(1, int(tokenizer_threads))
         self.tokenizer_batch_size: int = max(1, int(tokenizer_batch_size))
 
-        self._row_capacity: int = self.seq_len + 1
         self._doc_buffer: _BestFitDocBuffer = _BestFitDocBuffer(
             max(2048, self.buffer_size + self.tokenizer_batch_size * 2)
         )
@@ -422,28 +502,9 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
         self._prefetch_key: tuple[int, int] | None = None
         self._prefetch_future: Future[tuple[list[str], int]] | None = None
 
-        init_pq = int(resume_state.get("pq_idx", 0)) if resume_state else 0
-        init_rg = int(resume_state.get("rg_idx", 0)) if resume_state else 0
-        init_off = int(resume_state.get("text_offset", 0)) if resume_state else 0
-        init_epoch = max(1, int(resume_state.get("epoch", 1))) if resume_state else 1
-        if init_pq < 0:
-            init_pq = 0
-        if init_rg < 0:
-            init_rg = 0
-        if init_off < 0:
-            init_off = 0
-
-        num_shards = len(self.shards)
-        if init_pq >= num_shards:
-            init_epoch += init_pq // num_shards
-            init_pq = init_pq % num_shards
-            init_rg = 0
-            init_off = 0
-
-        self._pq_idx: int = init_pq
-        self._rg_idx: int = init_rg
-        self._text_offset: int = init_off
-        self._epoch: int = init_epoch
+        self._pq_idx: int = 0
+        self._rg_idx: int = 0
+        self._text_offset: int = 0
         self._cached_rg_key: tuple[int, int] | None = None
         self._cached_rg_texts: list[str] = []
         self._cached_num_rgs: dict[int, int] = {}
@@ -471,46 +532,48 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
                 )
 
         if resume_state:
-            lens_b = resume_state.get("doc_buffer_lens")
-            toks_b = resume_state.get("doc_buffer_toks")
-            if isinstance(lens_b, (bytes, bytearray)) and isinstance(
-                toks_b, (bytes, bytearray)
-            ):
-                self._doc_buffer.restore_from_bytes(lens_b, toks_b)
+            self._apply_resume_state(resume_state)
 
-        self._use_pinned_cuda: bool = (
-            self.device.type == "cuda" and torch.cuda.is_available()
-        )
         self._row_buffer: torch.Tensor = torch.empty(
             (self.batch_size, self._row_capacity),
             dtype=torch.long,
         )
         self._row_buffer_np: np.ndarray = self._row_buffer.numpy()
-        self._staging_ring_size: int = 4
-        self._staging_ring_idx: int = 0
-        self._cpu_staging_ring: list[torch.Tensor] | None = (
-            [
-                torch.empty(
-                    (2, self.batch_size, self.seq_len),
-                    dtype=torch.long,
-                    pin_memory=True,
-                )
-                for _ in range(self._staging_ring_size)
-            ]
-            if self._use_pinned_cuda
-            else None
-        )
-        self._staging_events: list[torch.cuda.Event] | None = (
-            [torch.cuda.Event() for _ in range(self._staging_ring_size)]
-            if self._use_pinned_cuda
-            else None
-        )
 
         self._prefetch_pool = ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix="llm-rg-prefetch",
         )
         self._schedule_prefetch(self._pq_idx, self._rg_idx)
+
+    def _apply_resume_state(self, resume_state: Mapping[str, Any]) -> None:
+        init_pq = max(0, int(resume_state.get("pq_idx", 0)))
+        init_rg = max(0, int(resume_state.get("rg_idx", 0)))
+        init_off = max(0, int(resume_state.get("text_offset", 0)))
+        init_epoch = max(1, int(resume_state.get("epoch", 1)))
+
+        num_shards = len(self.shards)
+        if init_pq >= num_shards:
+            init_epoch += init_pq // num_shards
+            init_pq = init_pq % num_shards
+            init_rg = 0
+            init_off = 0
+
+        self._pq_idx = init_pq
+        self._rg_idx = init_rg
+        self._text_offset = init_off
+        self._epoch = init_epoch
+        self._cached_rg_key = None
+        self._cached_rg_texts = []
+
+        lens_b = resume_state.get("doc_buffer_lens")
+        toks_b = resume_state.get("doc_buffer_toks")
+        if isinstance(lens_b, (bytes, bytearray)) and isinstance(
+            toks_b, (bytes, bytearray)
+        ):
+            self._doc_buffer.restore_from_bytes(lens_b, toks_b)
+        else:
+            self._doc_buffer.restore_from_bytes(b"", b"")
 
     @staticmethod
     def _consume_unused_future_exception(
@@ -711,6 +774,10 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
             st["doc_buffer_toks"] = toks_b
         return st
 
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        self._apply_resume_state(state)
+        self._schedule_prefetch(self._pq_idx, self._rg_idx)
+
     def __iter__(self) -> BOSBestFitStream:
         return self
 
@@ -729,24 +796,10 @@ class BOSBestFitStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, Any]
             )
 
         state = self.state_dict(include_buffer=False)
-
-        if self._cpu_staging_ring is not None and self._staging_events is not None:
-            slot = self._staging_ring_idx
-            self._staging_ring_idx = (slot + 1) % self._staging_ring_size
-            # Wait for any prior async H2D DMA from this ring slot to complete before overwriting
-            self._staging_events[slot].synchronize()
-            staging = self._cpu_staging_ring[slot]
-            staging[0].copy_(self._row_buffer[:, :-1])
-            staging[1].copy_(self._row_buffer[:, 1:])
-            gpu_pair = staging.to(device=self.device, non_blocking=True)
-            self._staging_events[slot].record(torch.cuda.current_stream(self.device))
-            return gpu_pair[0], gpu_pair[1], state
-
-        inputs = self._row_buffer[:, :-1].clone()
-        targets = self._row_buffer[:, 1:].clone()
-        if self.device.type != "cpu":
-            inputs = inputs.to(device=self.device)
-            targets = targets.to(device=self.device)
+        inputs, targets = self.yield_staged_batch(
+            self._row_buffer[:, :-1],
+            self._row_buffer[:, 1:],
+        )
         return inputs, targets, state
 
 
