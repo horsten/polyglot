@@ -84,7 +84,7 @@ training:
   eval_every: 1000
   save_every: 4000
   eval_tokens: 1048576
-  core_every: 6000
+  core_every: 4000
   core_max_per_task: 250
   sample_every: 2000
   sample_max_new_tokens: 24
