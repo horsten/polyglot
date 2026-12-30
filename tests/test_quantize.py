@@ -682,3 +682,35 @@ def test_edge_export_non_rope_positional_and_bias_and_chat_cli(
     )
     assert res_chat.exit_code == 0, res_chat.stdout
 
+
+
+def test_int4_cpu_aten_int4pack_fast_path_accuracy_and_cache_invalidation() -> None:
+    """Verify WeightOnlyInt4Linear uses native ATen _weight_int4pack_mm_for_cpu on 16x64-aligned shapes."""
+    torch.manual_seed(2026)
+    lin = nn.Linear(128, 64, bias=True)
+    qlin = WeightOnlyInt4Linear.from_linear(lin, group_size=64)
+    x = torch.randn(3, 5, 128)
+
+    with torch.no_grad():
+        y_fast = qlin(x)
+        y_ref = torch.nn.functional.linear(x, qlin.dequantize(), qlin.bias)
+
+    if hasattr(torch.ops.aten, "_weight_int4pack_mm_for_cpu"):
+        assert getattr(qlin, "_cpu_int4pack_cache", None) is not None
+    assert torch.allclose(y_fast, y_ref, atol=3e-2, rtol=3e-2)
+
+    # Fallback when requires_grad=True preserves autograd through x
+    x_grad = x.clone().requires_grad_(True)
+    y_grad = qlin(x_grad)
+    y_grad.sum().backward()
+    assert x_grad.grad is not None and torch.isfinite(x_grad.grad).all()
+
+    # Reassigning qweight invalidates the data_ptr-keyed cache automatically
+    old_cache = getattr(qlin, "_cpu_int4pack_cache", None)
+    qlin.qweight = torch.full_like(qlin.qweight, 0x88)  # 8 - 8 = 0 everywhere
+    with torch.no_grad():
+        y_zero = qlin(x)
+    if old_cache is not None:
+        assert getattr(qlin, "_cpu_int4pack_cache")[0] != old_cache[0]
+    expected_bias = qlin.bias.view(1, 1, -1).expand_as(y_zero)  # type: ignore[union-attr]
+    assert torch.allclose(y_zero, expected_bias, atol=1e-5)

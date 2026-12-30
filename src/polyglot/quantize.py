@@ -611,8 +611,54 @@ class WeightOnlyInt4Linear(nn.Module):
             lin.bias = nn.Parameter(self.bias.detach().to(dtype=dtype).clone(), requires_grad=False)
         return lin
 
+    def _can_use_cpu_int4pack_kernel(self, x: torch.Tensor) -> bool:
+        return (
+            x.device.type == "cpu"
+            and self.qweight.device.type == "cpu"
+            and not x.requires_grad
+            and self.out_features % 16 == 0
+            and self.in_features % self.group_size == 0
+            and self.group_size in (32, 64, 128, 256)
+            and hasattr(torch.ops.aten, "_convert_weight_to_int4pack_for_cpu")
+            and hasattr(torch.ops.aten, "_weight_int4pack_mm_for_cpu")
+        )
+
+    def _get_cpu_int4pack_buffers(self) -> tuple[torch.Tensor, torch.Tensor]:
+        cache: tuple[int, int, torch.Tensor, torch.Tensor] | None = getattr(
+            self, "_cpu_int4pack_cache", None
+        )
+        q_ptr = self.qweight.data_ptr()
+        s_ptr = self.scale.data_ptr()
+        if cache is not None and cache[0] == q_ptr and cache[1] == s_ptr:
+            return cache[2], cache[3]
+
+        low = (self.qweight & 0x0F).to(torch.int32)
+        high = ((self.qweight >> 4) & 0x0F).to(torch.int32)
+        u4 = (
+            torch.stack((low, high), dim=-1)
+            .reshape(self.out_features, -1)[:, : self.in_features]
+            .contiguous()
+        )
+        packed = torch.ops.aten._convert_weight_to_int4pack_for_cpu(u4, 1)
+        sz = torch.zeros((self.n_groups, self.out_features, 2), dtype=torch.bfloat16)
+        sz[:, :, 0] = self.scale.t().to(torch.bfloat16)
+        sz = sz.contiguous()
+        self._cpu_int4pack_cache = (q_ptr, s_ptr, packed, sz)
+        return packed, sz
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         compute_dtype = _active_linear_dtype(x)
+        if self._can_use_cpu_int4pack_kernel(x):
+            packed, sz = self._get_cpu_int4pack_buffers()
+            orig_shape = x.shape
+            x2d = x.reshape(-1, orig_shape[-1]).to(torch.bfloat16).contiguous()
+            out2d = torch.ops.aten._weight_int4pack_mm_for_cpu(
+                x2d, packed, self.group_size, sz
+            ).to(compute_dtype)
+            if self.bias is not None:
+                out2d = out2d + self.bias.to(compute_dtype)
+            return out2d.reshape(*orig_shape[:-1], self.out_features)
+
         w = self.dequantize(dtype=compute_dtype)
         b = self.bias.to(compute_dtype) if self.bias is not None else None
         return F.linear(x.to(compute_dtype), w, b)
