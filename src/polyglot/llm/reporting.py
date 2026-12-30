@@ -15,10 +15,11 @@ deduplicated `metrics.jsonl` telemetry, and generates:
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import csv
 from dataclasses import dataclass, field
 import datetime as dt
+import gc
 import json
 import math
 import os
@@ -29,15 +30,140 @@ from typing import Any
 
 from polyglot.llm.config import PolyglotLLMConfig, default_llm_canaries
 
-# Official DCLM 22-task centered CORE scores for OpenAI GPT-2 family
+# Official DCLM 22-task centered CORE scores for OpenAI GPT-2 family:
+#   - `COREnc` (`GPT2_*_CORE_REF`): unmodified upstream `karpathy/nanochat` parity
+#   - `COREv2` (`GPT2_*_CORE_V2_REF`): corrected semantic 22-task `CORE` evaluating extracted
+#     answer strings at the true 25.0% (`1/4`) random baseline on `commonsense_qa`,
+#     `bigbench_language_identification`, and `agi_eval_lsat_ar`
 GPT2_124M_CORE_REF: float = 0.1139
 GPT2_MEDIUM_CORE_REF: float = 0.1849
 GPT2_LARGE_CORE_REF: float = 0.2146
 GPT2_XL_CORE_REF: float = 0.2565
 
-DEFAULT_EVAL_BUNDLE_DIR = Path("/home/th/m/trio/triowork/eval_bundle")
+GPT2_124M_CORE_V2_REF: float = 0.1102
+GPT2_MEDIUM_CORE_V2_REF: float = 0.1897
+GPT2_LARGE_CORE_V2_REF: float = 0.2171
+GPT2_XL_CORE_V2_REF: float = 0.2658
 
-# Standalone embedded 22-task centered CORE scores from `openai-community-gpt2*.csv`
+CORE_V2_SEMANTIC_ABCD_TASKS: frozenset[str] = frozenset(
+    {
+        "commonsense_qa",
+        "bigbench_language_identification",
+        "agi_eval_lsat_ar",
+    }
+)
+
+DEFAULT_EVAL_BUNDLE_DIR = Path("/home/th/m/trio/triowork/eval_bundle")
+DEFAULT_LLM_ARCHIVE_DIR = Path("/run/media/th/Library/scratch/polyglot/checkpoints_llm")
+_CORE_BACKFILL_CACHE_FILENAME = "core_backfill_cache.json"
+_STEP_CKPT_RE = re.compile(r"^step_(\d+)\.pt$")
+
+# Lazy-loaded hooks for `backfill_llm_core_for_runs` (overrideable via `monkeypatch.setattr`)
+load_llm_checkpoint: Callable[..., Any] | None = None
+evaluate_core_benchmark: Callable[..., Any] | None = None
+
+_GPT2_124M_NC_TASKS: dict[str, float] = {
+    "hellaswag_zeroshot": 0.078006,
+    "jeopardy": 0.001889,
+    "bigbench_qa_wikidata": 0.282663,
+    "arc_easy": 0.216611,
+    "arc_challenge": -0.037543,
+    "copa": 0.200000,
+    "commonsense_qa": 0.030508,
+    "piqa": 0.245919,
+    "openbook_qa": 0.037333,
+    "lambada_openai": 0.322919,
+    "hellaswag": 0.077209,
+    "winograd": 0.157509,
+    "winogrande": -0.027624,
+    "bigbench_dyck_languages": 0.155000,
+    "agi_eval_lsat_ar": 0.032609,
+    "bigbench_cs_algorithms": 0.419697,
+    "bigbench_operators": 0.085714,
+    "bigbench_repeat_copy_logic": 0.031250,
+    "squad": 0.058278,
+    "coqa": 0.133659,
+    "boolq": -0.178175,
+    "bigbench_language_identification": 0.182178,
+}
+
+_GPT2_355M_NC_TASKS: dict[str, float] = {
+    "hellaswag_zeroshot": 0.186667,
+    "jeopardy": 0.044000,
+    "bigbench_qa_wikidata": 0.428000,
+    "arc_easy": 0.306667,
+    "arc_challenge": 0.016000,
+    "copa": 0.320000,
+    "commonsense_qa": -0.005000,
+    "piqa": 0.340000,
+    "openbook_qa": 0.077333,
+    "lambada_openai": 0.426000,
+    "hellaswag": 0.193333,
+    "winograd": 0.311355,
+    "winogrande": 0.042000,
+    "bigbench_dyck_languages": 0.170000,
+    "agi_eval_lsat_ar": 0.038043,
+    "bigbench_cs_algorithms": 0.456000,
+    "bigbench_operators": 0.100000,
+    "bigbench_repeat_copy_logic": 0.062500,
+    "squad": 0.169000,
+    "coqa": 0.227000,
+    "boolq": -0.036842,
+    "bigbench_language_identification": 0.195820,
+}
+
+_GPT2_774M_NC_TASKS: dict[str, float] = {
+    "hellaswag_zeroshot": 0.253333,
+    "jeopardy": 0.045000,
+    "bigbench_qa_wikidata": 0.480000,
+    "arc_easy": 0.380000,
+    "arc_challenge": 0.018667,
+    "copa": 0.340000,
+    "commonsense_qa": 0.087500,
+    "piqa": 0.396000,
+    "openbook_qa": 0.090667,
+    "lambada_openai": 0.488000,
+    "hellaswag": 0.258667,
+    "winograd": 0.377289,
+    "winogrande": 0.082000,
+    "bigbench_dyck_languages": 0.225000,
+    "agi_eval_lsat_ar": 0.070652,
+    "bigbench_cs_algorithms": 0.440000,
+    "bigbench_operators": 0.114286,
+    "bigbench_repeat_copy_logic": 0.062500,
+    "squad": 0.235000,
+    "coqa": 0.230000,
+    "boolq": -0.139474,
+    "bigbench_language_identification": 0.187019,
+}
+
+_GPT2_1500M_NC_TASKS: dict[str, float] = {
+    "hellaswag_zeroshot": 0.336000,
+    "jeopardy": 0.092000,
+    "bigbench_qa_wikidata": 0.531000,
+    "arc_easy": 0.460000,
+    "arc_challenge": 0.065333,
+    "copa": 0.340000,
+    "commonsense_qa": 0.033750,
+    "piqa": 0.450000,
+    "openbook_qa": 0.128000,
+    "lambada_openai": 0.523000,
+    "hellaswag": 0.349333,
+    "winograd": 0.428571,
+    "winogrande": 0.138000,
+    "bigbench_dyck_languages": 0.247000,
+    "agi_eval_lsat_ar": 0.092391,
+    "bigbench_cs_algorithms": 0.417000,
+    "bigbench_operators": 0.157143,
+    "bigbench_repeat_copy_logic": 0.093750,
+    "squad": 0.309000,
+    "coqa": 0.280000,
+    "boolq": -0.002632,
+    "bigbench_language_identification": 0.174917,
+}
+
+# Standalone embedded 22-task centered `COREnc` (`openai-community-gpt2*.csv`) & `COREv2`
+# (`reports/core_v2_audit/gpt2_core_nc_vs_v2.json`) scores for OpenAI GPT-2 family
 _EMBEDDED_GPT2_CORE_REFS: tuple[dict[str, Any], ...] = (
     {
         "id": "gpt2_124m",
@@ -46,29 +172,13 @@ _EMBEDDED_GPT2_CORE_REFS: tuple[dict[str, Any], ...] = (
         "paramsM": 124,
         "csvFile": "openai-community-gpt2.csv",
         "coreMetric": GPT2_124M_CORE_REF,
-        "tasks": {
-            "hellaswag_zeroshot": 0.078006,
-            "jeopardy": 0.001889,
-            "bigbench_qa_wikidata": 0.282663,
-            "arc_easy": 0.216611,
-            "arc_challenge": -0.037543,
-            "copa": 0.200000,
-            "commonsense_qa": 0.030508,
-            "piqa": 0.245919,
-            "openbook_qa": 0.037333,
-            "lambada_openai": 0.322919,
-            "hellaswag": 0.077209,
-            "winograd": 0.157509,
-            "winogrande": -0.027624,
-            "bigbench_dyck_languages": 0.155000,
-            "agi_eval_lsat_ar": 0.032609,
-            "bigbench_cs_algorithms": 0.419697,
-            "bigbench_operators": 0.085714,
-            "bigbench_repeat_copy_logic": 0.031250,
-            "squad": 0.058278,
-            "coqa": 0.133659,
-            "boolq": -0.178175,
-            "bigbench_language_identification": 0.182178,
+        "coreV2Metric": GPT2_124M_CORE_V2_REF,
+        "tasks": _GPT2_124M_NC_TASKS,
+        "v2Tasks": {
+            **_GPT2_124M_NC_TASKS,
+            "commonsense_qa": 0.188643,
+            "bigbench_language_identification": 0.047467,
+            "agi_eval_lsat_ar": -0.072464,
         },
     },
     {
@@ -78,29 +188,13 @@ _EMBEDDED_GPT2_CORE_REFS: tuple[dict[str, Any], ...] = (
         "paramsM": 355,
         "csvFile": "openai-community-gpt2-medium.csv",
         "coreMetric": GPT2_MEDIUM_CORE_REF,
-        "tasks": {
-            "hellaswag_zeroshot": 0.186667,
-            "jeopardy": 0.044000,
-            "bigbench_qa_wikidata": 0.428000,
-            "arc_easy": 0.306667,
-            "arc_challenge": 0.016000,
-            "copa": 0.320000,
-            "commonsense_qa": -0.005000,
-            "piqa": 0.340000,
-            "openbook_qa": 0.077333,
-            "lambada_openai": 0.426000,
-            "hellaswag": 0.193333,
-            "winograd": 0.311355,
-            "winogrande": 0.042000,
-            "bigbench_dyck_languages": 0.170000,
-            "agi_eval_lsat_ar": 0.038043,
-            "bigbench_cs_algorithms": 0.456000,
-            "bigbench_operators": 0.100000,
-            "bigbench_repeat_copy_logic": 0.062500,
-            "squad": 0.169000,
-            "coqa": 0.227000,
-            "boolq": -0.036842,
-            "bigbench_language_identification": 0.195820,
+        "coreV2Metric": GPT2_MEDIUM_CORE_V2_REF,
+        "tasks": _GPT2_355M_NC_TASKS,
+        "v2Tasks": {
+            **_GPT2_355M_NC_TASKS,
+            "commonsense_qa": 0.294667,
+            "bigbench_language_identification": 0.072000,
+            "agi_eval_lsat_ar": -0.031884,
         },
     },
     {
@@ -110,29 +204,13 @@ _EMBEDDED_GPT2_CORE_REFS: tuple[dict[str, Any], ...] = (
         "paramsM": 774,
         "csvFile": "openai-community-gpt2-large.csv",
         "coreMetric": GPT2_LARGE_CORE_REF,
-        "tasks": {
-            "hellaswag_zeroshot": 0.253333,
-            "jeopardy": 0.045000,
-            "bigbench_qa_wikidata": 0.480000,
-            "arc_easy": 0.380000,
-            "arc_challenge": 0.018667,
-            "copa": 0.340000,
-            "commonsense_qa": 0.087500,
-            "piqa": 0.396000,
-            "openbook_qa": 0.090667,
-            "lambada_openai": 0.488000,
-            "hellaswag": 0.258667,
-            "winograd": 0.377289,
-            "winogrande": 0.082000,
-            "bigbench_dyck_languages": 0.225000,
-            "agi_eval_lsat_ar": 0.070652,
-            "bigbench_cs_algorithms": 0.440000,
-            "bigbench_operators": 0.114286,
-            "bigbench_repeat_copy_logic": 0.062500,
-            "squad": 0.235000,
-            "coqa": 0.230000,
-            "boolq": -0.139474,
-            "bigbench_language_identification": 0.187019,
+        "coreV2Metric": GPT2_LARGE_CORE_V2_REF,
+        "tasks": _GPT2_774M_NC_TASKS,
+        "v2Tasks": {
+            **_GPT2_774M_NC_TASKS,
+            "commonsense_qa": 0.337333,
+            "bigbench_language_identification": 0.065333,
+            "agi_eval_lsat_ar": -0.002899,
         },
     },
     {
@@ -142,29 +220,13 @@ _EMBEDDED_GPT2_CORE_REFS: tuple[dict[str, Any], ...] = (
         "paramsM": 1558,
         "csvFile": "openai-community-gpt2-xl.csv",
         "coreMetric": GPT2_XL_CORE_REF,
-        "tasks": {
-            "hellaswag_zeroshot": 0.336000,
-            "jeopardy": 0.092000,
-            "bigbench_qa_wikidata": 0.531000,
-            "arc_easy": 0.460000,
-            "arc_challenge": 0.065333,
-            "copa": 0.340000,
-            "commonsense_qa": 0.033750,
-            "piqa": 0.450000,
-            "openbook_qa": 0.128000,
-            "lambada_openai": 0.523000,
-            "hellaswag": 0.349333,
-            "winograd": 0.428571,
-            "winogrande": 0.138000,
-            "bigbench_dyck_languages": 0.247000,
-            "agi_eval_lsat_ar": 0.092391,
-            "bigbench_cs_algorithms": 0.417000,
-            "bigbench_operators": 0.157143,
-            "bigbench_repeat_copy_logic": 0.093750,
-            "squad": 0.309000,
-            "coqa": 0.280000,
-            "boolq": -0.002632,
-            "bigbench_language_identification": 0.174917,
+        "coreV2Metric": GPT2_XL_CORE_V2_REF,
+        "tasks": _GPT2_1500M_NC_TASKS,
+        "v2Tasks": {
+            **_GPT2_1500M_NC_TASKS,
+            "commonsense_qa": 0.410667,
+            "bigbench_language_identification": 0.109333,
+            "agi_eval_lsat_ar": -0.014493,
         },
     },
 )
@@ -175,7 +237,7 @@ def load_gpt2_core_references(
     *,
     include_default_dir: bool = True,
 ) -> list[dict[str, Any]]:
-    """Load 22-task centered DCLM `CORE` benchmarks for GPT-2 (124M, 355M, 774M, 1.5B).
+    """Load 22-task centered DCLM `COREnc` & `COREv2` benchmarks for GPT-2 (124M..1.5B).
 
     Reads `openai-community-gpt2*.csv` from `eval_bundle_dirs` (or
     `/home/th/m/trio/triowork/eval_bundle`) when present on disk, and falls back
@@ -199,7 +261,10 @@ def load_gpt2_core_references(
             "short": str(base_spec["short"]),
             "paramsM": int(base_spec["paramsM"]),
             "coreMetric": float(base_spec["coreMetric"]),
+            "coreNcMetric": float(base_spec["coreMetric"]),
+            "coreV2Metric": float(base_spec["coreV2Metric"]),
             "tasks": dict(base_spec["tasks"]),
+            "v2Tasks": dict(base_spec["v2Tasks"]),
         }
         csv_name = str(base_spec["csvFile"])
         for cdir in candidates:
@@ -226,8 +291,21 @@ def load_gpt2_core_references(
                             parsed_tasks[t_name] = round(val, 6)
                 if parsed_tasks:
                     entry["tasks"].update(parsed_tasks)
+                    non_abcd_changed = False
+                    for t_name, val in parsed_tasks.items():
+                        if t_name not in CORE_V2_SEMANTIC_ABCD_TASKS:
+                            prev_v = base_spec["tasks"].get(t_name)
+                            if prev_v is None or abs(val - float(prev_v)) > 1e-5:
+                                non_abcd_changed = True
+                            entry["v2Tasks"][t_name] = val
+                    if non_abcd_changed and entry["v2Tasks"]:
+                        entry["coreV2Metric"] = round(
+                            sum(entry["v2Tasks"].values()) / len(entry["v2Tasks"]),
+                            4,
+                        )
                 if parsed_core is not None:
                     entry["coreMetric"] = parsed_core
+                    entry["coreNcMetric"] = parsed_core
                 break
             except OSError:
                 continue
@@ -322,6 +400,13 @@ class LLMEvalPoint:
     core_metric: float | None = None
     core_centered: dict[str, float] = field(default_factory=dict)
     has_core_eval: bool = False
+    core_nc_metric: float | None = None
+    core_nc_tasks: dict[str, float] = field(default_factory=dict)
+    core_v2_metric: float | None = None
+    core_v2_tasks: dict[str, float] = field(default_factory=dict)
+    core_v2_centered: dict[str, float] = field(default_factory=dict)
+    has_core_v2_eval: bool = False
+    is_chatcore: bool = False
     canary_mastery_pct: float | None = None
     canary_category_scores: dict[str, float] = field(default_factory=dict)
     completions: dict[str, str] = field(default_factory=dict)
@@ -351,6 +436,10 @@ class LLMRunSummary:
     best_val_loss_step: int | None = None
     best_core_metric: float | None = None
     best_core_step: int | None = None
+    best_core_nc_metric: float | None = None
+    best_core_nc_step: int | None = None
+    best_core_v2_metric: float | None = None
+    best_core_v2_step: int | None = None
     best_canary_pct: float | None = None
     best_canary_step: int | None = None
     is_active: bool = False
@@ -1031,6 +1120,608 @@ def _normalize_eval_samples(
     return completions, hits
 
 
+def _clean_float_dict(raw: Any) -> dict[str, float]:
+    out: dict[str, float] = {}
+    if isinstance(raw, Mapping):
+        for tk, tv in raw.items():
+            fv = _opt_float(tv)
+            if fv is not None:
+                out[str(tk)] = fv
+    return out
+
+
+def _load_core_backfill_cache(run_dir: Path) -> dict[str, Any]:
+    """Load `<run_dir>/core_backfill_cache.json` supporting structured and flat step schemas."""
+    cache_path = run_dir / _CORE_BACKFILL_CACHE_FILENAME
+    empty: dict[str, Any] = {"version": 1, "steps": {}, "checkpoints": {}}
+    if not cache_path.is_file():
+        return empty
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return empty
+    if not isinstance(raw, dict):
+        return empty
+
+    steps_out: dict[str, dict[str, Any]] = {}
+    raw_steps = raw.get("steps")
+    if isinstance(raw_steps, dict):
+        for sk, sv in raw_steps.items():
+            if isinstance(sv, dict):
+                steps_out[str(sk).strip()] = dict(sv)
+
+    # Also support flat `{ "<step>": { "core_nc_metric": ..., "core_v2_metric": ... } }` files
+    for top_k, top_v in raw.items():
+        k_str = str(top_k).strip()
+        if k_str in ("version", "steps", "checkpoints"):
+            continue
+        if k_str.isdigit() and isinstance(top_v, dict):
+            steps_out.setdefault(k_str, dict(top_v))
+
+    ckpts_out: dict[str, dict[str, Any]] = {}
+    raw_ckpts = raw.get("checkpoints")
+    if isinstance(raw_ckpts, dict):
+        for ck, cv in raw_ckpts.items():
+            if isinstance(cv, dict):
+                ckpts_out[str(ck)] = dict(cv)
+
+    return {
+        "version": int(raw.get("version", 1) or 1),
+        "steps": steps_out,
+        "checkpoints": ckpts_out,
+    }
+
+
+def _save_core_backfill_cache(run_dir: Path, cache_obj: Mapping[str, Any]) -> None:
+    """Atomically write `<run_dir>/core_backfill_cache.json`."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = run_dir / _CORE_BACKFILL_CACHE_FILENAME
+    tmp_path = run_dir / f".{_CORE_BACKFILL_CACHE_FILENAME}.tmp"
+    try:
+        tmp_path.write_text(
+            json.dumps(dict(cache_obj), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        tmp_path.replace(cache_path)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _recompute_run_best_metrics(run: LLMRunSummary) -> None:
+    """Recompute `best_val_bpb`, `best_val_loss`, `best_core_*`, and `best_canary_pct` from `run.evals`."""
+    best_bpb: float | None = None
+    best_bpb_step: int | None = None
+    best_loss: float | None = None
+    best_loss_step: int | None = None
+    best_core: float | None = None
+    best_core_step: int | None = None
+    best_core_nc: float | None = None
+    best_core_nc_step: int | None = None
+    best_core_v2: float | None = None
+    best_core_v2_step: int | None = None
+    best_canary: float | None = None
+    best_canary_step: int | None = None
+
+    for step, ev in sorted(run.evals.items()):
+        if ev.val_bpb is not None and ev.val_bpb > 0 and (best_bpb is None or ev.val_bpb < best_bpb):
+            best_bpb = ev.val_bpb
+            best_bpb_step = step
+        if ev.val_loss is not None and ev.val_loss > 0 and (best_loss is None or ev.val_loss < best_loss):
+            best_loss = ev.val_loss
+            best_loss_step = step
+        if ev.core_metric is not None and (best_core is None or ev.core_metric > best_core):
+            best_core = ev.core_metric
+            best_core_step = step
+        nc_val = (
+            ev.core_nc_metric
+            if ev.core_nc_metric is not None
+            else (None if ev.is_chatcore else ev.core_metric)
+        )
+        if nc_val is not None and (best_core_nc is None or nc_val > best_core_nc):
+            best_core_nc = nc_val
+            best_core_nc_step = step
+        if ev.core_v2_metric is not None and (
+            best_core_v2 is None or ev.core_v2_metric > best_core_v2
+        ):
+            best_core_v2 = ev.core_v2_metric
+            best_core_v2_step = step
+        if ev.canary_mastery_pct is not None and (
+            best_canary is None or ev.canary_mastery_pct > best_canary
+        ):
+            best_canary = ev.canary_mastery_pct
+            best_canary_step = step
+
+    run.best_val_bpb = best_bpb
+    run.best_val_bpb_step = best_bpb_step
+    run.best_val_loss = best_loss
+    run.best_val_loss_step = best_loss_step
+    run.best_core_metric = best_core
+    run.best_core_step = best_core_step
+    run.best_core_nc_metric = best_core_nc
+    run.best_core_nc_step = best_core_nc_step
+    run.best_core_v2_metric = best_core_v2
+    run.best_core_v2_step = best_core_v2_step
+    run.best_canary_pct = best_canary
+    run.best_canary_step = best_canary_step
+
+    all_steps = list(run.train_points.keys()) + list(run.evals.keys())
+    if all_steps:
+        newest = max(all_steps)
+        if newest > run.latest_step:
+            run.latest_step = newest
+            if run.config is None:
+                run.max_steps = max(run.max_steps, newest)
+        if run.latest_step in run.evals:
+            run.latest_tokens = max(run.latest_tokens, run.evals[run.latest_step].tokens_seen)
+            run.latest_flops = max(run.latest_flops, run.evals[run.latest_step].flops_so_far)
+
+
+def _merge_core_backfill_step_into_run(
+    run: LLMRunSummary,
+    step: int,
+    entry: Mapping[str, Any],
+) -> None:
+    """Merge one cached `{core_nc_*, core_v2_*}` step dictionary into `run.evals[step]`."""
+    nc_metric = _opt_float(entry.get("core_nc_metric", entry.get("core_metric")))
+    nc_centered = _clean_float_dict(
+        entry.get("core_nc_centered", entry.get("core_centered", entry.get("centered_results")))
+    )
+    nc_tasks = _clean_float_dict(
+        entry.get("core_nc_tasks", entry.get("core_tasks", entry.get("results")))
+    )
+    v2_metric = _opt_float(entry.get("core_v2_metric"))
+    v2_centered = _clean_float_dict(
+        entry.get("core_v2_centered", entry.get("v2_centered_results"))
+    )
+    v2_tasks = _clean_float_dict(
+        entry.get("core_v2_tasks", entry.get("v2_results"))
+    )
+
+    if nc_metric is None and nc_centered:
+        nc_metric = round(sum(nc_centered.values()) / len(nc_centered), 5)
+    if v2_metric is None and "core_v2_metric" not in entry and v2_centered:
+        v2_metric = round(sum(v2_centered.values()) / len(v2_centered), 5)
+
+    if nc_metric is None and not nc_centered and v2_metric is None and not v2_centered:
+        return
+
+    ev = run.evals.get(step)
+    tr = run.train_points.get(step)
+    raw_tok = entry.get("tokens_seen")
+    tok_seen = (
+        int(raw_tok)
+        if isinstance(raw_tok, (int, float)) and int(raw_tok) > 0
+        else (
+            tr.tokens_seen
+            if (tr is not None and tr.tokens_seen > 0)
+            else (step * run.tokens_per_step)
+        )
+    )
+    flops = (
+        tr.flops_so_far
+        if (tr is not None and tr.flops_so_far > 0.0)
+        else (float(6 * run.est_params * tok_seen) if run.est_params > 0 else 0.0)
+    )
+
+    if ev is None:
+        ev = LLMEvalPoint(
+            step=step,
+            tokens_seen=tok_seen,
+            flops_so_far=flops,
+            lr_muon=tr.lr_muon if tr is not None else None,
+            lr_adamw=tr.lr_adamw if tr is not None else None,
+            muon_frob=tr.muon_frob if tr is not None else None,
+            adamw_frob=tr.adamw_frob if tr is not None else None,
+            carnot_c=tr.carnot_c if tr is not None else None,
+        )
+        run.evals[step] = ev
+    else:
+        if ev.tokens_seen <= 0 and tok_seen > 0:
+            ev.tokens_seen = tok_seen
+        if ev.flops_so_far <= 0.0 and flops > 0.0:
+            ev.flops_so_far = flops
+
+    if nc_metric is not None:
+        if ev.core_nc_metric is None:
+            ev.core_nc_metric = nc_metric
+        if ev.core_metric is None:
+            ev.core_metric = nc_metric
+    if nc_tasks and not ev.core_nc_tasks:
+        ev.core_nc_tasks = dict(nc_tasks)
+    if nc_centered and (not ev.core_centered or ev.is_chatcore):
+        if not ev.is_chatcore:
+            ev.core_centered = dict(nc_centered)
+            ev.has_core_eval = True
+
+    if v2_metric is not None:
+        if ev.core_v2_metric is None:
+            ev.core_v2_metric = v2_metric
+        if v2_tasks and not ev.core_v2_tasks:
+            ev.core_v2_tasks = dict(v2_tasks)
+        if v2_centered and not ev.core_v2_centered:
+            ev.core_v2_centered = dict(v2_centered)
+        ev.has_core_v2_eval = True
+
+
+def _merge_cached_core_backfill_into_run(run: LLMRunSummary) -> bool:
+    """Read `<run_dir>/core_backfill_cache.json` (zero-GPU) and merge into `run.evals`."""
+    cache = _load_core_backfill_cache(run.run_dir)
+    steps_map = cache.get("steps", {})
+    if not isinstance(steps_map, dict) or not steps_map:
+        return False
+
+    merged_any = False
+    for step_key, entry in sorted(steps_map.items(), key=lambda kv: str(kv[0])):
+        if not isinstance(entry, Mapping):
+            continue
+        try:
+            step_num = int(entry.get("step", step_key))
+        except (TypeError, ValueError):
+            continue
+        if step_num < 0:
+            continue
+        _merge_core_backfill_step_into_run(run, step_num, entry)
+        merged_any = True
+
+    if merged_any:
+        run.evals = dict(sorted(run.evals.items()))
+        _recompute_run_best_metrics(run)
+    return merged_any
+
+
+def _extract_dual_core_eval_result(core_res: Any) -> dict[str, Any]:
+    """Extract `COREnc` and `COREv2` compatibility-safely from `CoreEvalResult` or a dict."""
+    if isinstance(core_res, Mapping):
+        raw_nc = _opt_float(core_res.get("core_nc_metric", core_res.get("core_metric")))
+        nc_tasks = _clean_float_dict(
+            core_res.get("results", core_res.get("core_nc_tasks", core_res.get("core_tasks")))
+        )
+        nc_centered = _clean_float_dict(
+            core_res.get(
+                "centered_results",
+                core_res.get("core_nc_centered", core_res.get("core_centered")),
+            )
+        )
+        raw_v2 = _opt_float(core_res.get("core_v2_metric"))
+        v2_tasks = _clean_float_dict(
+            core_res.get("v2_results", core_res.get("core_v2_tasks"))
+        )
+        v2_centered = _clean_float_dict(
+            core_res.get("v2_centered_results", core_res.get("core_v2_centered"))
+        )
+        max_per = int(core_res.get("max_per_task", 0) or 0)
+    else:
+        raw_nc = _opt_float(getattr(core_res, "core_nc_metric", None))
+        if raw_nc is None:
+            raw_nc = _opt_float(getattr(core_res, "core_metric", None))
+        nc_tasks = _clean_float_dict(getattr(core_res, "results", None))
+        nc_centered = _clean_float_dict(
+            getattr(core_res, "centered_results", None)
+            or getattr(core_res, "core_centered", None)
+        )
+        raw_v2 = _opt_float(getattr(core_res, "core_v2_metric", None))
+        v2_tasks = _clean_float_dict(
+            getattr(core_res, "v2_results", None)
+            or getattr(core_res, "core_v2_tasks", None)
+        )
+        v2_centered = _clean_float_dict(
+            getattr(core_res, "v2_centered_results", None)
+            or getattr(core_res, "core_v2_centered", None)
+        )
+        max_per = int(getattr(core_res, "max_per_task", 0) or 0)
+
+    if raw_nc is None and nc_centered:
+        raw_nc = sum(nc_centered.values()) / len(nc_centered)
+
+    payload: dict[str, Any] = {
+        "core_nc_metric": round(float(raw_nc), 5) if raw_nc is not None else None,
+        "core_nc_tasks": {k: round(float(v), 6) for k, v in nc_tasks.items()},
+        "core_nc_centered": {k: round(float(v), 6) for k, v in nc_centered.items()},
+        "core_v2_metric": round(float(raw_v2), 5) if raw_v2 is not None else None,
+        "core_v2_tasks": (
+            {k: round(float(v), 6) for k, v in v2_tasks.items()}
+            if raw_v2 is not None
+            else {}
+        ),
+        "core_v2_centered": (
+            {k: round(float(v), 6) for k, v in v2_centered.items()}
+            if raw_v2 is not None
+            else {}
+        ),
+    }
+    if max_per > 0:
+        payload["max_per_task"] = max_per
+    return payload
+
+
+def _resolve_backfill_tokenizer(
+    cfg: PolyglotLLMConfig | None,
+    ckpt_meta: Mapping[str, Any] | None,
+    tokenizer_cache: dict[tuple[str, int | None, str], Any],
+) -> Any:
+    """Resolve and cache `LLMTokenizer` for checkpoint `CORE` backfilling without circular imports."""
+    from polyglot.llm.tokenizer import LLMTokenizer
+
+    tok_meta = (ckpt_meta or {}).get("tokenizer_meta")
+    expected_vocab = (
+        int(tok_meta["vocab_size"])
+        if isinstance(tok_meta, Mapping) and tok_meta.get("vocab_size")
+        else (int(cfg.model.vocab_size) if cfg is not None else None)
+    )
+    enc_name = (
+        str(tok_meta.get("name", tok_meta.get("encoding", ""))).strip()
+        if isinstance(tok_meta, Mapping)
+        else ""
+    )
+    tok_dir_str = str(cfg.data.tokenizer_dir) if cfg is not None else ""
+    cache_key = (tok_dir_str, expected_vocab, enc_name)
+    if cache_key in tokenizer_cache:
+        return tokenizer_cache[cache_key]
+
+    resolved: Any = None
+    if tok_dir_str:
+        tok_dir = Path(tok_dir_str)
+        pkl_candidate = tok_dir if tok_dir.is_file() else (tok_dir / "tokenizer.pkl")
+        if pkl_candidate.is_file():
+            dir_tok = LLMTokenizer.from_directory(tok_dir)
+            if expected_vocab is None or dir_tok.vocab_size == expected_vocab:
+                resolved = dir_tok
+
+    if resolved is None and enc_name:
+        try:
+            if enc_name.endswith("_chat"):
+                resolved = LLMTokenizer.from_tiktoken(
+                    enc_name[: -len("_chat")],
+                    add_chat_special_tokens=True,
+                )
+            else:
+                resolved = LLMTokenizer.from_tiktoken(enc_name)
+        except Exception:
+            resolved = None
+
+    if resolved is None:
+        if tok_dir_str:
+            tok_dir = Path(tok_dir_str)
+            pkl_candidate = tok_dir if tok_dir.is_file() else (tok_dir / "tokenizer.pkl")
+            if pkl_candidate.is_file():
+                resolved = LLMTokenizer.from_directory(tok_dir)
+        if resolved is None:
+            resolved = LLMTokenizer.from_tiktoken("gpt2")
+
+    tokenizer_cache[cache_key] = resolved
+    return resolved
+
+
+def backfill_llm_core_for_runs(
+    runs: Sequence[LLMRunSummary | str | Path],
+    *,
+    backfill_archived_steps: bool = False,
+    device: str = "cpu",
+    core_max_per_task: int = 250,
+    archive_dir: str | Path | None = None,
+    eval_bundle_dir: str | Path | None = None,
+    include_sft: bool = False,
+) -> dict[str, int]:
+    """Evaluate uncached `best.pt` / `latest.pt` (and optional archived `step_*.pt`) for `COREv2` + `COREnc`.
+
+    Persists results atomically into `<run_dir>/core_backfill_cache.json` keyed by
+    `(filename, mtime_ns, size, core_max_per_task)` so subsequent passes skip reloads.
+    """
+    resolved_runs: list[LLMRunSummary] = []
+    for item in runs:
+        if isinstance(item, LLMRunSummary):
+            resolved_runs.append(item)
+        else:
+            resolved_runs.append(_parse_single_llm_run(Path(item), {}, {}, []))
+
+    loader_fn = load_llm_checkpoint
+    if loader_fn is None:
+        from polyglot.llm.checkpoint import load_llm_checkpoint as _default_loader
+
+        loader_fn = _default_loader
+
+    eval_fn = evaluate_core_benchmark
+    if eval_fn is None:
+        from polyglot.llm.eval import evaluate_core_benchmark as _default_eval
+
+        eval_fn = _default_eval
+
+    resolved_dev: Any = None
+
+    def _get_dev() -> Any:
+        nonlocal resolved_dev
+        if resolved_dev is None:
+            from polyglot.hardware import configure_cuda_performance, resolve_device
+
+            resolved_dev = resolve_device(device) if isinstance(device, str) else device
+            configure_cuda_performance(resolved_dev)
+        return resolved_dev
+
+    tokenizer_cache: dict[tuple[str, int | None, str], Any] = {}
+    stats = {"evaluated": 0, "cache_hits": 0, "skipped_sft": 0}
+    eff_max_per_task = int(core_max_per_task)
+
+    for run in resolved_runs:
+        if run.is_sft and not include_sft:
+            stats["skipped_sft"] += 1
+            continue
+
+        cache = _load_core_backfill_cache(run.run_dir)
+        steps_cache: dict[str, dict[str, Any]] = cache.setdefault("steps", {})
+        ckpts_cache: dict[str, dict[str, Any]] = cache.setdefault("checkpoints", {})
+        cache_dirty = False
+
+        # Discover candidate checkpoints: local best.pt / latest.pt + optional archived step_*.pt
+        candidate_ckpts: list[Path] = []
+        for named in ("best.pt", "latest.pt"):
+            p_named = run.run_dir / named
+            if p_named.is_file():
+                candidate_ckpts.append(p_named)
+
+        if backfill_archived_steps:
+            if archive_dir is not None:
+                arch_root = Path(archive_dir)
+            elif run.config is not None and run.config.training.archive_dir:
+                arch_root = Path(run.config.training.archive_dir)
+            else:
+                arch_root = DEFAULT_LLM_ARCHIVE_DIR
+
+            step_ckpt_by_name: dict[str, Path] = {}
+            arch_run_dir = arch_root / run.name
+            try:
+                if arch_run_dir.is_dir():
+                    for sp in sorted(arch_run_dir.glob("step_*.pt")):
+                        if sp.is_file():
+                            step_ckpt_by_name[sp.name] = sp
+            except OSError:
+                pass
+            try:
+                for sp in sorted(run.run_dir.glob("step_*.pt")):
+                    if sp.is_file():
+                        step_ckpt_by_name[sp.name] = sp
+            except OSError:
+                pass
+            for sname in sorted(step_ckpt_by_name):
+                candidate_ckpts.append(step_ckpt_by_name[sname])
+
+        if not candidate_ckpts:
+            _merge_cached_core_backfill_into_run(run)
+            continue
+
+        inode_results: dict[tuple[int, int], dict[str, Any]] = {}
+
+        for ckpt_path in candidate_ckpts:
+            try:
+                st = ckpt_path.stat()
+            except OSError:
+                continue
+
+            ckpt_key = (
+                f"{ckpt_path.name}::{st.st_mtime_ns}::{st.st_size}::{eff_max_per_task}"
+            )
+            inode_sig = (int(st.st_dev), int(st.st_ino))
+
+            cached_ckpt = ckpts_cache.get(ckpt_key)
+            if isinstance(cached_ckpt, dict) and cached_ckpt.get("core_v2_metric") is not None:
+                stats["cache_hits"] += 1
+                inode_results[inode_sig] = cached_ckpt
+                c_step = int(cached_ckpt.get("step", 0) or 0)
+                if c_step >= 0 and str(c_step) not in steps_cache:
+                    steps_cache[str(c_step)] = dict(cached_ckpt)
+                    cache_dirty = True
+                continue
+
+            # Hardlink / same-inode shortcut (e.g. `latest.pt` hardlinked to `best.pt`)
+            if inode_sig in inode_results:
+                stats["cache_hits"] += 1
+                ckpts_cache[ckpt_key] = dict(inode_results[inode_sig])
+                cache_dirty = True
+                continue
+
+            # Filename step shortcut for `step_XXXXXX.pt` if that step is already cached at matching max_per_task
+            m_step_file = _STEP_CKPT_RE.match(ckpt_path.name)
+            file_step_hint = int(m_step_file.group(1)) if m_step_file is not None else None
+            if file_step_hint is not None:
+                existing_step_entry = steps_cache.get(str(file_step_hint))
+                if (
+                    isinstance(existing_step_entry, dict)
+                    and existing_step_entry.get("core_v2_metric") is not None
+                    and int(existing_step_entry.get("max_per_task", eff_max_per_task))
+                    == eff_max_per_task
+                ):
+                    stats["cache_hits"] += 1
+                    ckpts_cache[ckpt_key] = dict(existing_step_entry)
+                    inode_results[inode_sig] = existing_step_entry
+                    cache_dirty = True
+                    continue
+
+            dev = _get_dev()
+            model, ckpt_cfg, meta = loader_fn(
+                ckpt_path,
+                device=dev,
+                include_optimizer=False,
+            )
+            try:
+                meta_dict = meta if isinstance(meta, Mapping) else {}
+                raw_step = int(meta_dict.get("step", 0) or 0)
+                ckpt_step = (
+                    raw_step
+                    if raw_step > 0 or file_step_hint is None
+                    else file_step_hint
+                )
+                ckpt_tokens = int(meta_dict.get("tokens_seen", 0) or 0)
+
+                # Skip duplicate evaluation when `latest.pt` (separate copy) sits at the exact same step as `best.pt`
+                existing_step_entry = steps_cache.get(str(ckpt_step))
+                if (
+                    isinstance(existing_step_entry, dict)
+                    and existing_step_entry.get("core_v2_metric") is not None
+                    and int(existing_step_entry.get("max_per_task", eff_max_per_task))
+                    == eff_max_per_task
+                ):
+                    stats["cache_hits"] += 1
+                    ckpts_cache[ckpt_key] = dict(existing_step_entry)
+                    inode_results[inode_sig] = existing_step_entry
+                    cache_dirty = True
+                    continue
+
+                eff_cfg = ckpt_cfg if isinstance(ckpt_cfg, PolyglotLLMConfig) else run.config
+                if eval_bundle_dir is not None:
+                    bundle_path = Path(eval_bundle_dir)
+                elif eff_cfg is not None and eff_cfg.data.eval_bundle_dir:
+                    cand_b = Path(eff_cfg.data.eval_bundle_dir)
+                    bundle_path = (
+                        cand_b
+                        if (cand_b.exists() or not DEFAULT_EVAL_BUNDLE_DIR.exists())
+                        else DEFAULT_EVAL_BUNDLE_DIR
+                    )
+                else:
+                    bundle_path = DEFAULT_EVAL_BUNDLE_DIR
+
+                tokenizer = _resolve_backfill_tokenizer(eff_cfg, meta_dict, tokenizer_cache)
+                dev_type = getattr(dev, "type", str(dev))
+                precision = (
+                    "fp32"
+                    if dev_type == "cpu"
+                    else (eff_cfg.training.precision if eff_cfg is not None else "bf16")
+                )
+                core_res = eval_fn(
+                    model,
+                    tokenizer,
+                    bundle_path,
+                    device=dev,
+                    precision=precision,
+                    max_per_task=eff_max_per_task,
+                )
+                dual_payload = _extract_dual_core_eval_result(core_res)
+                record_entry: dict[str, Any] = {
+                    "step": ckpt_step,
+                    "tokens_seen": ckpt_tokens,
+                    "max_per_task": int(dual_payload.get("max_per_task", eff_max_per_task)),
+                    "source_ckpt": ckpt_path.name,
+                    "core_nc_metric": dual_payload["core_nc_metric"],
+                    "core_nc_tasks": dual_payload["core_nc_tasks"],
+                    "core_nc_centered": dual_payload["core_nc_centered"],
+                    "core_v2_metric": dual_payload["core_v2_metric"],
+                    "core_v2_tasks": dual_payload["core_v2_tasks"],
+                    "core_v2_centered": dual_payload["core_v2_centered"],
+                }
+                ckpts_cache[ckpt_key] = record_entry
+                steps_cache[str(ckpt_step)] = record_entry
+                inode_results[inode_sig] = record_entry
+                cache_dirty = True
+                stats["evaluated"] += 1
+            finally:
+                del model
+                gc.collect()
+
+        if cache_dirty:
+            _save_core_backfill_cache(run.run_dir, cache)
+        _merge_cached_core_backfill_into_run(run)
+
+    return stats
+
+
 def _parse_single_llm_run(
     run_dir: Path,
     known_specs_by_id: dict[str, LLMCanarySpec],
@@ -1156,24 +1847,32 @@ def _parse_single_llm_run(
                             if fv is not None:
                                 cat_scores[str(ck)] = fv
 
-                raw_core_metric = _opt_float(row.get("core_metric", row.get("chatcore")))
+                is_chatcore_row = (
+                    "core_metric" not in row
+                    and "core_nc_metric" not in row
+                    and "core_centered" not in row
+                    and ("chatcore" in row or "chatcore_centered" in row)
+                )
+                raw_core_metric = _opt_float(
+                    row.get("core_metric", row.get("core_nc_metric", row.get("chatcore")))
+                )
+                raw_core_nc_metric = _opt_float(row.get("core_nc_metric"))
+                fresh_core_tasks = _clean_float_dict(
+                    row.get("core_tasks", row.get("chatcore_raw"))
+                )
                 raw_core_centered = (
                     row.get("core_centered")
                     if isinstance(row.get("core_centered"), dict)
                     else row.get("chatcore_centered")
                 )
-                fresh_core_centered: dict[str, float] = {}
-                if isinstance(raw_core_centered, dict):
-                    for tk, tv in raw_core_centered.items():
-                        fv = _opt_float(tv)
-                        if fv is not None:
-                            fresh_core_centered[str(tk)] = fv
+                fresh_core_centered = _clean_float_dict(raw_core_centered)
 
                 row_has_core = bool(fresh_core_centered) and raw_core_metric is not None
                 if (
                     not row_has_core
                     and bool(fresh_core_centered)
                     and "core_metric" not in row
+                    and "core_nc_metric" not in row
                     and "chatcore" not in row
                 ):
                     raw_core_metric = round(
@@ -1187,21 +1886,105 @@ def _parse_single_llm_run(
                         if (prev_ev is not None and prev_ev.has_core_eval)
                         else fresh_core_centered
                     )
+                    core_nc_tasks = (
+                        {**prev_ev.core_nc_tasks, **fresh_core_tasks}
+                        if (prev_ev is not None and prev_ev.core_nc_tasks)
+                        else fresh_core_tasks
+                    )
                     merged_core_metric = raw_core_metric
+                    merged_is_chatcore = is_chatcore_row
+                    merged_core_nc_metric = (
+                        None
+                        if merged_is_chatcore
+                        else (
+                            raw_core_nc_metric
+                            if raw_core_nc_metric is not None
+                            else raw_core_metric
+                        )
+                    )
                     has_core_eval = True
                 elif prev_ev is not None and prev_ev.has_core_eval:
                     core_centered = dict(prev_ev.core_centered)
+                    core_nc_tasks = dict(prev_ev.core_nc_tasks)
                     merged_core_metric = prev_ev.core_metric
+                    merged_core_nc_metric = prev_ev.core_nc_metric
+                    merged_is_chatcore = prev_ev.is_chatcore
                     has_core_eval = True
                 else:
                     # Ignore forward-filled core_centered dicts on non-CORE eval rows
                     core_centered = {}
+                    core_nc_tasks = {}
                     merged_core_metric = (
                         raw_core_metric
                         if raw_core_metric is not None
                         else (prev_ev.core_metric if prev_ev is not None else None)
                     )
+                    merged_is_chatcore = (
+                        is_chatcore_row
+                        if raw_core_metric is not None
+                        else (prev_ev.is_chatcore if prev_ev is not None else False)
+                    )
+                    merged_core_nc_metric = (
+                        None
+                        if merged_is_chatcore
+                        else (
+                            raw_core_nc_metric
+                            if raw_core_nc_metric is not None
+                            else (
+                                raw_core_metric
+                                if raw_core_metric is not None
+                                else (prev_ev.core_nc_metric if prev_ev is not None else None)
+                            )
+                        )
+                    )
                     has_core_eval = False
+
+                # Parse corrected semantic 22-task `COREv2` strictly when `core_v2_*` is present
+                # (NEVER mislabeling historical `core_metric` / `COREnc` rows as `COREv2`!)
+                raw_core_v2_metric = _opt_float(row.get("core_v2_metric"))
+                fresh_core_v2_tasks = _clean_float_dict(row.get("core_v2_tasks"))
+                fresh_core_v2_centered = _clean_float_dict(row.get("core_v2_centered"))
+
+                row_has_core_v2 = raw_core_v2_metric is not None
+                if (
+                    not row_has_core_v2
+                    and bool(fresh_core_v2_centered)
+                    and "core_v2_metric" not in row
+                ):
+                    raw_core_v2_metric = round(
+                        sum(fresh_core_v2_centered.values()) / len(fresh_core_v2_centered),
+                        5,
+                    )
+                    row_has_core_v2 = True
+
+                if row_has_core_v2:
+                    if fresh_core_v2_centered:
+                        core_v2_centered = (
+                            {**prev_ev.core_v2_centered, **fresh_core_v2_centered}
+                            if (prev_ev is not None and prev_ev.has_core_v2_eval)
+                            else fresh_core_v2_centered
+                        )
+                    elif prev_ev is not None and prev_ev.has_core_v2_eval:
+                        core_v2_centered = dict(prev_ev.core_v2_centered)
+                    else:
+                        core_v2_centered = {}
+                    core_v2_tasks = (
+                        {**prev_ev.core_v2_tasks, **fresh_core_v2_tasks}
+                        if (prev_ev is not None and prev_ev.core_v2_tasks)
+                        else fresh_core_v2_tasks
+                    )
+                    merged_core_v2_metric = raw_core_v2_metric
+                    has_core_v2_eval = True
+                elif prev_ev is not None and prev_ev.has_core_v2_eval:
+                    core_v2_centered = dict(prev_ev.core_v2_centered)
+                    core_v2_tasks = dict(prev_ev.core_v2_tasks)
+                    merged_core_v2_metric = prev_ev.core_v2_metric
+                    has_core_v2_eval = True
+                else:
+                    core_v2_centered = {}
+                    core_v2_tasks = {}
+                    merged_core_v2_metric = None
+                    has_core_v2_eval = False
 
                 raw_gains = row.get("loop_gains")
                 loop_gains = (
@@ -1281,6 +2064,13 @@ def _parse_single_llm_run(
                     core_metric=merged_core_metric,
                     core_centered=core_centered,
                     has_core_eval=has_core_eval,
+                    core_nc_metric=merged_core_nc_metric,
+                    core_nc_tasks=core_nc_tasks,
+                    core_v2_metric=merged_core_v2_metric,
+                    core_v2_tasks=core_v2_tasks,
+                    core_v2_centered=core_v2_centered,
+                    has_core_v2_eval=has_core_v2_eval,
+                    is_chatcore=merged_is_chatcore,
                     canary_mastery_pct=mastery_pct,
                     canary_category_scores=cat_scores,
                     completions=merged_comp,
@@ -1335,31 +2125,6 @@ def _parse_single_llm_run(
         mfu_vals = mfu_vals[1:]
     mean_mfu = sum(mfu_vals) / len(mfu_vals) if mfu_vals else 0.0
 
-    best_bpb: float | None = None
-    best_bpb_step: int | None = None
-    best_loss: float | None = None
-    best_loss_step: int | None = None
-    best_core: float | None = None
-    best_core_step: int | None = None
-    best_canary: float | None = None
-    best_canary_step: int | None = None
-
-    for step, ev in eval_by_step.items():
-        if ev.val_bpb is not None and ev.val_bpb > 0 and (best_bpb is None or ev.val_bpb < best_bpb):
-            best_bpb = ev.val_bpb
-            best_bpb_step = step
-        if ev.val_loss is not None and ev.val_loss > 0 and (best_loss is None or ev.val_loss < best_loss):
-            best_loss = ev.val_loss
-            best_loss_step = step
-        if ev.core_metric is not None and (best_core is None or ev.core_metric > best_core):
-            best_core = ev.core_metric
-            best_core_step = step
-        if ev.canary_mastery_pct is not None and (
-            best_canary is None or ev.canary_mastery_pct > best_canary
-        ):
-            best_canary = ev.canary_mastery_pct
-            best_canary_step = step
-
     final_lr_m: float | None = None
     if train_by_step:
         final_lr_m = train_by_step[max(train_by_step)].lr_muon
@@ -1386,7 +2151,7 @@ def _parse_single_llm_run(
             *ftags,
         ]
 
-    return LLMRunSummary(
+    summary = LLMRunSummary(
         name=run_dir.name,
         run_dir=run_dir,
         config=cfg,
@@ -1399,14 +2164,6 @@ def _parse_single_llm_run(
         tokens_per_step=tokens_per_step,
         mean_tok_per_sec=round(mean_tps, 1),
         mean_mfu_pct=round(mean_mfu, 2),
-        best_val_bpb=best_bpb,
-        best_val_bpb_step=best_bpb_step,
-        best_val_loss=best_loss,
-        best_val_loss_step=best_loss_step,
-        best_core_metric=best_core,
-        best_core_step=best_core_step,
-        best_canary_pct=best_canary,
-        best_canary_step=best_canary_step,
         is_active=is_active,
         est_params=est_params,
         scale_bracket=scale_bracket,
@@ -1418,6 +2175,9 @@ def _parse_single_llm_run(
         train_points=train_by_step,
         evals=eval_by_step,
     )
+    _recompute_run_best_metrics(summary)
+    _merge_cached_core_backfill_into_run(summary)
+    return summary
 
 
 _BRACE_COMMA_SPACE_RE = re.compile(
@@ -1662,6 +2422,7 @@ def _discover_pr_metadata_from_research_log(
         tuple[str, list[str], list[list[str]], list[int], list[str], bool]
     ] = []
     candidate_names: set[str] = {str(n) for n in (run_names or []) if str(n)}
+    log_discovered_names: set[str] = set()
 
     for hdr, body_lines in sections:
         is_followup = bool(
@@ -1696,20 +2457,19 @@ def _discover_pr_metadata_from_research_log(
             cleaned_lines.append(exp_ln)
             sec_brace_groups.extend(line_groups)
 
-            if run_names is None:
-                for m_cfg in re.finditer(r"configs/([A-Za-z0-9_.-]+)\.yaml", exp_ln):
-                    candidate_names.add(m_cfg.group(1))
-                for m_ck in re.finditer(
-                    r"checkpoints(?:_llm)?/([A-Za-z0-9_.-]+)", exp_ln
-                ):
-                    if not m_ck.group(1).endswith(".pt"):
-                        candidate_names.add(m_ck.group(1))
-                for m_llm in re.finditer(r"\b(llm_[A-Za-z0-9_]+)\b", exp_ln):
-                    candidate_names.add(m_llm.group(1))
-                for grp_items in line_groups:
-                    for it in grp_items:
-                        if it and not it.endswith(".pt"):
-                            candidate_names.add(it)
+            for m_cfg in re.finditer(r"configs/([A-Za-z0-9_.-]+)\.yaml", exp_ln):
+                log_discovered_names.add(m_cfg.group(1))
+            for m_ck in re.finditer(
+                r"checkpoints(?:_llm)?/([A-Za-z0-9_.-]+)", exp_ln
+            ):
+                if not m_ck.group(1).endswith(".pt"):
+                    log_discovered_names.add(m_ck.group(1))
+            for m_llm in re.finditer(r"\b((?:sft_)?llm_[A-Za-z0-9_]+)\b", exp_ln):
+                log_discovered_names.add(m_llm.group(1))
+            for grp_items in line_groups:
+                for it in grp_items:
+                    if it and not it.endswith(".pt"):
+                        log_discovered_names.add(it)
 
         parsed_sections.append(
             (
@@ -1722,13 +2482,18 @@ def _discover_pr_metadata_from_research_log(
             )
         )
 
+    if run_names is None:
+        candidate_names.update(log_discovered_names)
+    lookup_names = candidate_names | log_discovered_names
+
     # Primary/pre-reg sections take precedence over later outcome/comparison mentions
     ordered_sections = [s for s in parsed_sections if not s[5]] + [
         s for s in parsed_sections if s[5]
     ]
-    sorted_names = sorted(candidate_names, key=len, reverse=True)
+    sorted_names = sorted(lookup_names, key=len, reverse=True)
     run_meta: dict[str, dict[str, Any]] = {}
     group_has_solid: set[str] = set()
+    section_texts_by_group: dict[str, list[str]] = {}
 
     for (
         _hdr,
@@ -1740,14 +2505,31 @@ def _discover_pr_metadata_from_research_log(
     ) in ordered_sections:
         owned_set = set(owned_nums)
         full_sec_text = "\n".join(cleaned_lines)
+        for n in owned_nums:
+            section_texts_by_group.setdefault(f"PR-{n}", []).append(full_sec_text)
         if re.search(r"solidif|_solid\b", full_sec_text, flags=re.IGNORECASE):
             for n in owned_nums:
                 group_has_solid.add(f"PR-{n}")
 
+        # Map `Arm A1` / `Arm B2` labels to sub-IDs like `PR-112a` / `PR-112b` within multi-arm sections
+        arm_to_sub_id: dict[str, str] = {}
+        sub_id_set = set(section_sub_ids)
+        if len(owned_nums) == 1 and len(section_sub_ids) > 1:
+            for cln in cleaned_lines:
+                line_sub_ids = [
+                    f"PR-{int(m.group(1))}{m.group(2)}"
+                    for m in re.finditer(r"PR-(\d+)([a-z])", cln)
+                    if f"PR-{int(m.group(1))}{m.group(2)}" in sub_id_set
+                ]
+                unique_line_subs = list(dict.fromkeys(line_sub_ids))
+                if len(unique_line_subs) == 1:
+                    sid_only = unique_line_subs[0]
+                    for m_arm_lbl in re.finditer(r"\bArm\s+([A-Z]\d+)\b", cln):
+                        arm_to_sub_id.setdefault(m_arm_lbl.group(1), sid_only)
+
         # Build positional/letter sub-ID hints for multi-arm brace expansions on a single line
         brace_sub_hint: dict[str, str] = {}
         brace_members: set[str] = set()
-        sub_id_set = set(section_sub_ids)
         for bgrp in sec_brace_groups:
             brace_members.update(bgrp)
             if len(bgrp) == len(section_sub_ids) and len(bgrp) > 1:
@@ -1795,6 +2577,16 @@ def _discover_pr_metadata_from_research_log(
                         continue
                     matched_pr_id = brace_sub_hint[rname]
                     break
+
+                if arm_to_sub_id and not owned_line_prs:
+                    prec_arms = [
+                        m_a.group(1)
+                        for m_a in re.finditer(r"\bArm\s+([A-Z]\d+)\b", cln)
+                        if m_a.start() < m_run.start() and (m_run.start() - m_a.start()) <= 65
+                    ]
+                    if prec_arms and prec_arms[-1] in arm_to_sub_id:
+                        matched_pr_id = arm_to_sub_id[prec_arms[-1]]
+                        break
 
                 if prec_prs:
                     nearest_num, nearest_id, _ = prec_prs[-1]
@@ -1860,12 +2652,46 @@ def _discover_pr_metadata_from_research_log(
             if base_m["pr_group"] in group_has_solid:
                 run_meta[rname] = dict(base_m)
 
+    # Auto-derived SFT directory pass (`sft_<base_run>_<preset_suffix>` paired with `configs/sft_<preset_suffix>.yaml`)
+    base_candidates = sorted(
+        (k for k in run_meta if not k.startswith("sft_")),
+        key=len,
+        reverse=True,
+    )
+    for rname in sorted_names:
+        if rname in run_meta or not rname.startswith("sft_"):
+            continue
+        rest = rname[len("sft_") :]
+        for base_name in base_candidates:
+            prefix = f"{base_name}_"
+            if not rest.startswith(prefix):
+                continue
+            preset_suffix = rest[len(prefix) :]
+            preset_stem = f"sft_{preset_suffix}"
+            sft_meta = run_meta.get(preset_stem)
+            if sft_meta is None:
+                continue
+            sft_grp = str(sft_meta.get("pr_group", ""))
+            sec_blob = "\n".join(section_texts_by_group.get(sft_grp, []))
+            base_meta = run_meta[base_name]
+            base_grp = str(base_meta.get("pr_group", ""))
+            base_id = str(base_meta.get("pr_id", ""))
+            if (
+                re.search(rf"\b{re.escape(base_name)}\b", sec_blob)
+                or (base_grp and re.search(rf"\b{re.escape(base_grp)}\b", sec_blob))
+                or (base_id and re.search(rf"\b{re.escape(base_id)}\b", sec_blob))
+            ):
+                run_meta[rname] = dict(sft_meta)
+                break
+
     # Sync latest resolved group_titles across all entries
     for meta_entry in run_meta.values():
         pgrp = str(meta_entry.get("pr_group", ""))
         if pgrp in group_titles and not meta_entry.get("pr_title"):
             meta_entry["pr_title"] = group_titles[pgrp]
 
+    if run_names is not None:
+        return {k: v for k, v in run_meta.items() if k in candidate_names}
     return run_meta
 
 
@@ -2078,8 +2904,15 @@ def build_llm_comparison_bundle(
     *,
     root: str | Path = "checkpoints_llm",
     research_log_path: str | Path | None = None,
+    backfill_core: bool = False,
+    backfill_archived_steps: bool = False,
+    device: str = "cpu",
+    core_max_per_task: int = 250,
+    archive_dir: str | Path | None = None,
+    eval_bundle_dir: str | Path | None = None,
+    include_sft_backfill: bool = False,
 ) -> LLMComparisonBundle:
-    """Parse `config.yaml` and deduplicated `metrics.jsonl` across LLM training directories."""
+    """Parse `config.yaml`, `metrics.jsonl`, and `core_backfill_cache.json` across LLM runs."""
     resolved_dirs = (
         [Path(p) for p in run_dirs] if run_dirs else discover_llm_run_dirs(root=root)
     )
@@ -2103,6 +2936,17 @@ def build_llm_comparison_bundle(
         )
         for rdir in resolved_dirs
     ]
+
+    if backfill_core:
+        backfill_llm_core_for_runs(
+            runs,
+            backfill_archived_steps=backfill_archived_steps,
+            device=device,
+            core_max_per_task=core_max_per_task,
+            archive_dir=archive_dir,
+            eval_bundle_dir=eval_bundle_dir,
+            include_sft=include_sft_backfill,
+        )
 
     best_flagship_name, best_flagship_lineage = _resolve_run_lineages(runs)
 
@@ -2153,10 +2997,13 @@ def build_llm_comparison_bundle(
     all_eval_steps_set: set[int] = set()
     core_tasks_set: set[str] = set()
     bundle_dirs: list[str] = []
+    if eval_bundle_dir is not None:
+        bundle_dirs.append(str(eval_bundle_dir))
     for run in runs:
         all_eval_steps_set.update(run.evals.keys())
         for ev in run.evals.values():
             core_tasks_set.update(ev.core_centered.keys())
+            core_tasks_set.update(ev.core_v2_centered.keys())
         if run.config is not None and run.config.data.eval_bundle_dir:
             bundle_dirs.append(run.config.data.eval_bundle_dir)
 
@@ -2188,22 +3035,76 @@ def _md_run_hdr(r: LLMRunSummary) -> str:
     return f"`{tag}` `{r.name}`" if tag else f"`{r.name}`"
 
 
-def _latest_or_best_core_map(run: LLMRunSummary) -> tuple[int | None, float | None, dict[str, float]]:
+def _latest_or_best_core_map(
+    run: LLMRunSummary,
+) -> tuple[
+    int | None,
+    float | None,
+    dict[str, float],
+    float | None,
+    dict[str, float],
+]:
+    """Return `(step, core_v2_metric, core_v2_centered, core_nc_metric, core_nc_centered)`."""
+    if run.best_core_v2_step is not None and run.best_core_v2_step in run.evals:
+        ev = run.evals[run.best_core_v2_step]
+        nc_val = (
+            ev.core_nc_metric
+            if ev.core_nc_metric is not None
+            else (None if ev.is_chatcore else ev.core_metric)
+        )
+        return (
+            ev.step,
+            ev.core_v2_metric,
+            ev.core_v2_centered,
+            nc_val,
+            ev.core_centered if not ev.is_chatcore else {},
+        )
     if run.best_core_step is not None and run.best_core_step in run.evals:
         ev = run.evals[run.best_core_step]
-        if ev.core_centered:
-            return ev.step, ev.core_metric, ev.core_centered
+        if ev.core_centered or ev.core_v2_centered:
+            nc_val = (
+                ev.core_nc_metric
+                if ev.core_nc_metric is not None
+                else ev.core_metric
+            )
+            return (
+                ev.step,
+                ev.core_v2_metric,
+                ev.core_v2_centered,
+                nc_val,
+                ev.core_centered,
+            )
     for step in sorted(run.evals.keys(), reverse=True):
         ev = run.evals[step]
-        if ev.core_centered:
-            return step, ev.core_metric, ev.core_centered
-    return None, None, {}
+        if ev.core_centered or ev.core_v2_centered:
+            nc_val = (
+                ev.core_nc_metric
+                if ev.core_nc_metric is not None
+                else ev.core_metric
+            )
+            return (
+                step,
+                ev.core_v2_metric,
+                ev.core_v2_centered,
+                nc_val,
+                ev.core_centered,
+            )
+    return None, None, {}, None, {}
+
+
+def _compute_clean19_shared_mean(task_map: Mapping[str, float]) -> float | None:
+    vals = [
+        float(v)
+        for k, v in task_map.items()
+        if k not in CORE_V2_SEMANTIC_ABCD_TASKS and _opt_float(v) is not None
+    ]
+    return (sum(vals) / len(vals)) if vals else None
 
 
 def render_llm_markdown_report(bundle: LLMComparisonBundle) -> str:
     """Render a clean GitHub-Flavored Markdown comparison report for `polyglot-llm` runs."""
     lines: list[str] = [
-        "# Polyglot-LLM — Pretraining, DCLM `CORE` & Canary Completion Report",
+        "# Polyglot-LLM — Pretraining, DCLM `COREv2` / `COREnc` & Canary Completion Report",
         "",
         f"*Generated: `{bundle.generated_at}` — refresh anytime via `polyglot-llm report`*",
         "",
@@ -2218,8 +3119,8 @@ def render_llm_markdown_report(bundle: LLMComparisonBundle) -> str:
         [
             "## 1. Run Leaderboard",
             "",
-            "| Run | Progress | Tokens | Best `val_bpb` | Best `val_loss` | Best `CORE` | Best Canary % | Speed (`MFU`) |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            "| Run | Progress | Tokens | Best `val_bpb` | Best `val_loss` | Best `COREv2` | Best `COREnc` | Best Canary % | Speed (`MFU`) |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ]
     )
     for r in bundle.runs:
@@ -2235,11 +3136,21 @@ def render_llm_markdown_report(bundle: LLMComparisonBundle) -> str:
             if r.best_val_loss is not None and r.best_val_loss_step is not None
             else "—"
         )
-        core_str = (
-            f"**{r.best_core_metric:.4f}** (`@{r.best_core_step:,}`)"
-            if r.best_core_metric is not None and r.best_core_step is not None
-            else "—"
-        )
+        if r.best_core_v2_metric is not None and r.best_core_v2_step is not None:
+            core_v2_str = f"**{r.best_core_v2_metric:.4f}** (`@{r.best_core_v2_step:,}`)"
+        elif r.best_core_nc_metric is not None and not r.is_sft:
+            core_v2_str = f"— *(`COREnc`: {r.best_core_nc_metric:.4f})*"
+        else:
+            core_v2_str = "—"
+
+        if r.best_core_nc_metric is not None and r.best_core_nc_step is not None:
+            core_nc_str = f"**{r.best_core_nc_metric:.4f}** (`@{r.best_core_nc_step:,}`)"
+        elif r.best_core_metric is not None and r.best_core_step is not None:
+            lbl = " `ChatCORE`" if r.is_sft else ""
+            core_nc_str = f"**{r.best_core_metric:.4f}**{lbl} (`@{r.best_core_step:,}`)"
+        else:
+            core_nc_str = "—"
+
         can_str = (
             f"**{r.best_canary_pct:.1f}%** (`@{r.best_canary_step:,}`)"
             if r.best_canary_pct is not None and r.best_canary_step is not None
@@ -2252,7 +3163,7 @@ def render_llm_markdown_report(bundle: LLMComparisonBundle) -> str:
         )
         lines.append(
             f"| {_md_run_tag(r)} | `{r.latest_step:,}/{r.max_steps:,}` ({pct:.0f}%) | "
-            f"{tok_m} | {bpb_str} | {loss_str} | {core_str} | {can_str} | {spd_str} |"
+            f"{tok_m} | {bpb_str} | {loss_str} | {core_v2_str} | {core_nc_str} | {can_str} | {spd_str} |"
         )
     lines.append("")
 
@@ -2272,16 +3183,28 @@ def render_llm_markdown_report(bundle: LLMComparisonBundle) -> str:
         )
     lines.append("")
 
-    # 3. DCLM 22-Task CORE Breakdown Table
+    # 3. DCLM 22-Task CORE Breakdown Table (`COREv2` + `COREnc`)
     if bundle.core_tasks:
+        any_v2 = any(r.best_core_v2_metric is not None for r in bundle.runs)
+        active_task_mode_lbl = "`COREv2` Semantic" if any_v2 else "`COREnc` (`nanochat` Upstream)"
         lines.extend(
             [
+                f"## 3. DCLM 22-Task `COREv2` & `COREnc` Centered Accuracy Breakdown ({active_task_mode_lbl} Task Rows)",
+                "",
                 (
-                    "## 3. DCLM 22-Task `CORE` Centered Accuracy Breakdown "
-                    f"*(OpenAI GPT-2 124M: `{GPT2_124M_CORE_REF:.4f}` · "
+                    "- **`COREv2` (Corrected 22-Task Semantic, `25.0%` true 4-choice baseline on "
+                    "`commonsense_qa`, `bigbench_language_identification`, `agi_eval_lsat_ar`)** — "
+                    f"OpenAI GPT-2 124M: `{GPT2_124M_CORE_V2_REF:.4f}` · "
+                    f"Medium 355M: `{GPT2_MEDIUM_CORE_V2_REF:.4f}` · "
+                    f"Large 774M: `{GPT2_LARGE_CORE_V2_REF:.4f}` · "
+                    f"XL 1.5B: `{GPT2_XL_CORE_V2_REF:.4f}`"
+                ),
+                (
+                    "- **`COREnc` (Upstream `nanochat` Parity, unmodified `0%` letter baseline)** — "
+                    f"OpenAI GPT-2 124M: `{GPT2_124M_CORE_REF:.4f}` · "
                     f"Medium 355M: `{GPT2_MEDIUM_CORE_REF:.4f}` · "
                     f"Large 774M: `{GPT2_LARGE_CORE_REF:.4f}` · "
-                    f"XL 1.5B: `{GPT2_XL_CORE_REF:.4f}`)*"
+                    f"XL 1.5B: `{GPT2_XL_CORE_REF:.4f}`"
                 ),
                 "",
             ]
@@ -2289,18 +3212,39 @@ def render_llm_markdown_report(bundle: LLMComparisonBundle) -> str:
         run_maps = [(r, *_latest_or_best_core_map(r)) for r in bundle.runs]
         hdr_cols = [
             f"{_md_run_hdr(r)} (`@{st:,}`)" if st is not None else _md_run_hdr(r)
-            for r, st, _, _ in run_maps
+            for r, st, _, _, _, _ in run_maps
         ]
         lines.append("| Task | " + " | ".join(hdr_cols) + " |")
         lines.append("| :--- | " + " | ".join(":---:" for _ in hdr_cols) + " |")
 
-        overall_cells = [
-            f"**{cm:.4f}**" if cm is not None else "—" for _, _, cm, _ in run_maps
-        ]
-        lines.append("| **Overall `CORE` Mean** | " + " | ".join(overall_cells) + " |")
+        v2_cells: list[str] = []
+        nc_cells: list[str] = []
+        c19_cells: list[str] = []
+        for r, _st, v2_m, v2_map, nc_m, nc_map in run_maps:
+            if v2_m is not None:
+                v2_cells.append(f"**{v2_m:.4f}**")
+            elif nc_m is not None and not r.is_sft:
+                v2_cells.append(f"— *(`COREnc`: {nc_m:.4f})*")
+            else:
+                v2_cells.append("—")
+
+            nc_cells.append(f"**{nc_m:.4f}**" if nc_m is not None else "—")
+            src_19 = v2_map if v2_map else (nc_map if not r.is_sft else {})
+            c19 = _compute_clean19_shared_mean(src_19) if src_19 else None
+            c19_cells.append(f"{c19:.4f}" if c19 is not None else "—")
+
+        lines.append("| **`COREv2` Mean (22-Task Semantic)** | " + " | ".join(v2_cells) + " |")
+        lines.append("| **`COREnc` Mean (`nanochat` Upstream)** | " + " | ".join(nc_cells) + " |")
+        lines.append("| **Clean 19-Task Shared Mean (ex-ABCD)** | " + " | ".join(c19_cells) + " |")
 
         for task_name in bundle.core_tasks:
-            vals = [cmap.get(task_name) for _, _, _, cmap in run_maps]
+            # Never mix unbackfilled `COREnc` values into `COREv2` task rows when `any_v2` is active
+            vals = [
+                (v2_map.get(task_name) if v2_m is not None else None)
+                if any_v2
+                else nc_map.get(task_name)
+                for _r, _st, v2_m, v2_map, _nc_m, nc_map in run_maps
+            ]
             finite_vals = [v for v in vals if v is not None]
             best_v = max(finite_vals) if finite_vals else None
             cells: list[str] = []
@@ -2311,7 +3255,8 @@ def render_llm_markdown_report(bundle: LLMComparisonBundle) -> str:
                     cells.append(f"**{v:.4f}**")
                 else:
                     cells.append(f"{v:.4f}")
-            lines.append(f"| `{_md_esc(task_name)}` | " + " | ".join(cells) + " |")
+            v2_tag = " *(v2 25%)*" if (any_v2 and task_name in CORE_V2_SEMANTIC_ABCD_TASKS) else ""
+            lines.append(f"| `{_md_esc(task_name)}`{v2_tag} | " + " | ".join(cells) + " |")
         lines.append("")
 
     # 4. Validation Trajectory
@@ -2412,17 +3357,27 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
             }
             for pt in r.train_points.values()
         ]
-        any_flagged_core = any(ev.has_core_eval for ev in r.evals.values())
+        any_flagged_core = any(
+            ev.has_core_eval or ev.has_core_v2_eval for ev in r.evals.values()
+        )
         evals_dict: dict[str, Any] = {}
         core_snapshots: list[dict[str, Any]] = []
         prev_fallback_sig: tuple[float, tuple[tuple[str, float], ...]] | None = None
         for step, ev in r.evals.items():
             is_true_core = bool(ev.has_core_eval and ev.core_centered)
+            is_true_core_v2 = bool(
+                ev.has_core_v2_eval and (ev.core_v2_centered or ev.core_v2_metric is not None)
+            )
             if not any_flagged_core and ev.core_metric is not None and ev.core_centered:
                 sig = (round(float(ev.core_metric), 6), tuple(sorted(ev.core_centered.items())))
                 if sig != prev_fallback_sig:
                     is_true_core = True
                     prev_fallback_sig = sig
+            nc_val = (
+                ev.core_nc_metric
+                if ev.core_nc_metric is not None
+                else (None if ev.is_chatcore else ev.core_metric)
+            )
             evals_dict[str(step)] = {
                 "step": ev.step,
                 "epoch": ev.epoch,
@@ -2440,15 +3395,20 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
                 "muonFrob": ev.muon_frob,
                 "adamwFrob": ev.adamw_frob,
                 "coreMetric": ev.core_metric,
+                "coreNcMetric": nc_val,
                 "coreCentered": ev.core_centered if is_true_core else {},
                 "hasCore": is_true_core,
+                "coreV2Metric": ev.core_v2_metric if is_true_core_v2 else None,
+                "coreV2Centered": ev.core_v2_centered if is_true_core_v2 else {},
+                "hasCoreV2": is_true_core_v2,
+                "isChatCore": ev.is_chatcore,
                 "canaryPct": ev.canary_mastery_pct,
                 "canaryCatScores": ev.canary_category_scores,
                 "completions": ev.completions,
                 "hits": ev.completion_hits,
                 "loopGains": ev.loop_gains,
             }
-            if is_true_core:
+            if is_true_core or is_true_core_v2:
                 core_snapshots.append(
                     {
                         "step": ev.step,
@@ -2457,6 +3417,9 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
                         "valBpb": ev.val_bpb,
                         "valLoss": ev.val_loss,
                         "coreMetric": ev.core_metric,
+                        "coreNcMetric": nc_val,
+                        "coreV2Metric": ev.core_v2_metric if is_true_core_v2 else None,
+                        "hasCoreV2": is_true_core_v2,
                     }
                 )
         runs_json.append(
@@ -2478,6 +3441,10 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
                 "bestValLossStep": r.best_val_loss_step,
                 "bestCoreMetric": r.best_core_metric,
                 "bestCoreStep": r.best_core_step,
+                "bestCoreNcMetric": r.best_core_nc_metric,
+                "bestCoreNcStep": r.best_core_nc_step,
+                "bestCoreV2Metric": r.best_core_v2_metric,
+                "bestCoreV2Step": r.best_core_v2_step,
                 "bestCanaryPct": r.best_canary_pct,
                 "bestCanaryStep": r.best_canary_step,
                 "isActive": r.is_active,
@@ -2509,6 +3476,10 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
         "gpt2MediumCoreRef": GPT2_MEDIUM_CORE_REF,
         "gpt2LargeCoreRef": GPT2_LARGE_CORE_REF,
         "gpt2XlCoreRef": GPT2_XL_CORE_REF,
+        "gpt2CoreV2Ref": GPT2_124M_CORE_V2_REF,
+        "gpt2MediumCoreV2Ref": GPT2_MEDIUM_CORE_V2_REF,
+        "gpt2LargeCoreV2Ref": GPT2_LARGE_CORE_V2_REF,
+        "gpt2XlCoreV2Ref": GPT2_XL_CORE_V2_REF,
         "gpt2CoreRefs": gpt2_refs,
         "bestFlagshipName": bundle.best_flagship_name,
         "bestFlagshipLineage": bundle.best_flagship_lineage,
@@ -3204,17 +4175,22 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
         <div class="card">
           <div class="chart-head">
-            <h2>2. DCLM CORE &amp; Canary Mastery % (↑)</h2>
+            <h2 id="chart-cap-title">2. DCLM CORE &amp; Canary Mastery % (↑)</h2>
             <div class="btn-group">
+              <div class="btn-group" id="cap-core-mode-btns" title="Toggle DCLM CORE metric &amp; OpenAI GPT-2 reference lines between COREv2 (corrected 25% semantic 4-choice baseline) and COREnc (upstream nanochat parity)">
+                <button type="button" data-coremode="v2" class="mini-btn">COREv2</button>
+                <button type="button" data-coremode="nc" class="mini-btn">COREnc</button>
+              </div>
               <div class="btn-group" id="cap-btns">
                 <button type="button" data-cap="both" class="mini-btn active">Both</button>
-                <button type="button" data-cap="core" class="mini-btn">CORE (×100%)</button>
+                <button type="button" data-cap="core" class="mini-btn" id="cap-core-only-btn">CORE (×100%)</button>
                 <button type="button" data-cap="canary" class="mini-btn">Canary %</button>
               </div>
               <button type="button" id="chart-gpt2-lines-btn" class="mini-btn active" title="Show OpenAI GPT-2 reference lines on CORE chart">GPT-2 Refs</button>
             </div>
           </div>
           <div id="chart-cap"></div>
+          <div id="chart-cap-note" class="sub mono" style="display:none;margin-top:5px;font-size:11px;"></div>
         </div>
       </div>
 
@@ -3260,9 +4236,14 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       <div class="section-box">
         <div class="section-head">
           <div>
-            <h2>DCLM 22-Task CORE Centered Accuracy Matrix</h2>
+            <h2 id="core-matrix-title">DCLM 22-Task CORE Centered Accuracy Matrix</h2>
           </div>
           <div class="btn-group">
+            <div class="btn-group" id="matrix-core-mode-btns" title="Switch active task scores &amp; GPT-2 reference columns between COREv2 (corrected 22-task semantic 25% 4-choice baseline) and COREnc (upstream nanochat parity)">
+              <span class="sub" style="font-weight:600;">Metric:</span>
+              <button type="button" data-coremode="v2" class="mini-btn">COREv2</button>
+              <button type="button" data-coremode="nc" class="mini-btn">COREnc</button>
+            </div>
             <div class="btn-group" id="core-layout-btns">
               <span class="sub" style="font-weight:600;">Layout:</span>
               <button type="button" data-clayout="top" class="mini-btn active" title="Show ★ reference + live runs + top CORE runs (fits without horizontal scroll)">Top / Pinned Runs</button>
@@ -3291,6 +4272,11 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="core-ref-banner mono" id="core-ref-banner"></div>
         <div class="table-scroll">
           <table id="core-table"></table>
+        </div>
+        <div id="core-footnote-bar" class="sub" style="padding:8px 14px;border-top:1px solid var(--border);background:var(--surface-2);font-size:11.5px;">
+          <strong><code>COREv2</code> vs. <code>COREnc</code>:</strong>
+          <code>COREv2</code> evaluates extracted semantic answer strings at the true <code>25.0%</code> (<code>1/4</code>) random baseline on the 3 single-letter <code>['A','B','C','D']</code> tasks (<code>commonsense_qa</code>, <code>bigbench_language_identification</code>, <code>agi_eval_lsat_ar</code>; OpenAI GPT-2: <code>0.1102 / 0.1897 / 0.2171 / 0.2658</code>).
+          <code>COREnc</code> preserves unmodified upstream <code>karpathy/nanochat</code> scoring (<code>0.1139 / 0.1849 / 0.2146 / 0.2565</code>) for <code>1:1</code> external comparison; the remaining 19 tasks are identical.
         </div>
       </div>
     </section>
@@ -3462,6 +4448,25 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return DATA.runs[0].name;
     }
 
+    const CORE_V2_SEMANTIC_TASKS = new Set([
+      "commonsense_qa",
+      "bigbench_language_identification",
+      "agi_eval_lsat_ar"
+    ]);
+    const UNBACKFILLED_CORE_V2_TIP =
+      "Run backfill to compute COREv2; showing COREnc in COREnc mode";
+
+    function anyRunHasCoreV2() {
+      return DATA.runs.some(r =>
+        r.bestCoreV2Metric != null ||
+        Object.values(r.evals || {}).some(e => e.coreV2Metric != null)
+      );
+    }
+
+    function pickDefaultCoreMetricMode() {
+      return anyRunHasCoreV2() ? "v2" : "nc";
+    }
+
     function buildDefaultState() {
       return {
         module: "overview",
@@ -3489,6 +4494,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           zoomYTelem: null,
           zoomYNll: null
         },
+        coreMetricMode: pickDefaultCoreMetricMode(),
+        coreMetricModeExplicit: false,
         capMode: "both",
         showGpt2ChartRefs: true,
         telemKey: "lrMuon",
@@ -3559,6 +4566,13 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           if (!sameUnit && state.xWinPreset === "custom") {
             state.xWinPreset = "full";
           }
+        }
+        if (s.coreMetricModeExplicit === true && (s.coreMetricMode === "v2" || s.coreMetricMode === "nc")) {
+          state.coreMetricMode = s.coreMetricMode;
+          state.coreMetricModeExplicit = true;
+        } else {
+          state.coreMetricMode = pickDefaultCoreMetricMode();
+          state.coreMetricModeExplicit = false;
         }
         if (["both", "core", "canary"].includes(s.capMode)) state.capMode = s.capMode;
         if (typeof s.showGpt2ChartRefs === "boolean") state.showGpt2ChartRefs = s.showGpt2ChartRefs;
@@ -3656,6 +4670,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           yCap: state.yCap,
           wheelZoom: state.wheelZoom,
           zoomState: state.zoomState,
+          coreMetricMode: state.coreMetricMode,
+          coreMetricModeExplicit: Boolean(state.coreMetricModeExplicit),
           capMode: state.capMode,
           showGpt2ChartRefs: state.showGpt2ChartRefs,
           telemKey: state.telemKey,
@@ -4303,11 +5319,109 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       });
     }
 
+    function isCoreV2Mode() {
+      return state.coreMetricMode === "v2";
+    }
+
+    function activeCoreModeLabel() {
+      return isCoreV2Mode() ? "COREv2" : "COREnc";
+    }
+
+    function activeGpt2TierThresholds() {
+      if (isCoreV2Mode()) {
+        return {
+          small: DATA.gpt2CoreV2Ref ?? 0.1102,
+          medium: DATA.gpt2MediumCoreV2Ref ?? 0.1897,
+          large: DATA.gpt2LargeCoreV2Ref ?? 0.2171,
+          xl: DATA.gpt2XlCoreV2Ref ?? 0.2658
+        };
+      }
+      return {
+        small: DATA.gpt2CoreRef ?? 0.1139,
+        medium: DATA.gpt2MediumCoreRef ?? 0.1849,
+        large: DATA.gpt2LargeCoreRef ?? 0.2146,
+        xl: DATA.gpt2XlCoreRef ?? 0.2565
+      };
+    }
+
+    function getRefCoreNcMetric(ref) {
+      if (!ref) return null;
+      return ref.coreNcMetric != null ? ref.coreNcMetric : (ref.coreMetric ?? null);
+    }
+
+    function getRefCoreV2Metric(ref) {
+      if (!ref) return null;
+      return ref.coreV2Metric != null ? ref.coreV2Metric : null;
+    }
+
+    function getRefActiveCoreMetric(ref) {
+      return isCoreV2Mode() ? getRefCoreV2Metric(ref) : getRefCoreNcMetric(ref);
+    }
+
+    function getRefActiveTaskMap(ref) {
+      if (!ref) return {};
+      return (isCoreV2Mode() && ref.v2Tasks) ? ref.v2Tasks : (ref.tasks || {});
+    }
+
+    function getRunBestCoreNc(r) {
+      if (!r) return null;
+      if (r.bestCoreNcMetric != null) return r.bestCoreNcMetric;
+      return r.isSft ? null : (r.bestCoreMetric ?? null);
+    }
+
+    function getRunActiveBestCore(r) {
+      if (!r) return null;
+      if (isCoreV2Mode()) {
+        return r.bestCoreV2Metric != null ? r.bestCoreV2Metric : null;
+      }
+      return r.bestCoreNcMetric != null ? r.bestCoreNcMetric : (r.bestCoreMetric ?? null);
+    }
+
+    function getEvalCoreNcMetric(ev) {
+      if (!ev) return null;
+      if (ev.coreNcMetric != null) return ev.coreNcMetric;
+      return ev.isChatCore ? null : (ev.coreMetric ?? null);
+    }
+
+    function getEvalActiveCoreMetric(ev) {
+      if (!ev) return null;
+      if (isCoreV2Mode()) {
+        return ev.coreV2Metric != null ? ev.coreV2Metric : null;
+      }
+      return ev.coreNcMetric != null ? ev.coreNcMetric : (ev.coreMetric ?? null);
+    }
+
+    function getEvalActiveTaskMap(ev) {
+      if (!ev) return null;
+      if (isCoreV2Mode()) {
+        return (ev.hasCoreV2 && ev.coreV2Centered && Object.keys(ev.coreV2Centered).length > 0)
+          ? ev.coreV2Centered
+          : null;
+      }
+      return (ev.coreCentered && Object.keys(ev.coreCentered).length > 0)
+        ? ev.coreCentered
+        : null;
+    }
+
+    function setCoreMetricMode(mode, explicit = true) {
+      if (mode !== "v2" && mode !== "nc") return;
+      state.coreMetricMode = mode;
+      state.coreMetricModeExplicit = Boolean(explicit);
+      state.zoomState.zoomYCap = null;
+      savePersistedState();
+      syncControlsFromState();
+      renderVisibleModules();
+    }
+
     function renderLeaderboard() {
       const tbl = document.getElementById("leaderboard-table");
       const anchor = getAnchorRun();
       document.getElementById("lb-anchor-lbl").textContent =
         anchor ? `(Δ measured vs ★ ${anchor.name}${anchor.bestValBpb != null ? " = " + anchor.bestValBpb.toFixed(4) + " bpb" : ""})` : "";
+
+      const v2Mode = isCoreV2Mode();
+      const coreColHdr = v2Mode ? "Best COREv2" : "Best COREnc";
+      const tiers = activeGpt2TierThresholds();
 
       const vis = visibleRuns();
       const rows = vis.map(r => {
@@ -4323,7 +5437,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (state.sortBy === "bpb") cmp = (ra.bestValBpb ?? 999) - (rb.bestValBpb ?? 999);
         else if (state.sortBy === "delta") cmp = (a.dBpb ?? 999) - (b.dBpb ?? 999);
         else if (state.sortBy === "loss") cmp = (ra.bestValLoss ?? 999) - (rb.bestValLoss ?? 999);
-        else if (state.sortBy === "core") cmp = (rb.bestCoreMetric ?? -9) - (ra.bestCoreMetric ?? -9);
+        else if (state.sortBy === "core") cmp = (getRunActiveBestCore(rb) ?? -9) - (getRunActiveBestCore(ra) ?? -9);
         else if (state.sortBy === "canary") cmp = (rb.bestCanaryPct ?? -9) - (ra.bestCanaryPct ?? -9);
         else if (state.sortBy === "step") cmp = rb.latestStep - ra.latestStep;
         else if (state.sortBy === "speed") cmp = (rb.meanTokPerSec || 0) - (ra.meanTokPerSec || 0);
@@ -4346,12 +5460,29 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           dHtml = `<span class="mono ${cls}">${dBpb >= 0 ? "+" : ""}${dBpb.toFixed(4)}</span>`;
         }
 
+        const activeCoreVal = getRunActiveBestCore(r);
+        const ncFallbackVal = getRunBestCoreNc(r);
         let coreTierTag = "";
-        if (r.bestCoreMetric != null) {
-          if (r.bestCoreMetric >= DATA.gpt2XlCoreRef) coreTierTag = ' <span class="badge-hit" title="Surpasses GPT-2 XL 1.5B">≥1.5B</span>';
-          else if (r.bestCoreMetric >= DATA.gpt2LargeCoreRef) coreTierTag = ' <span class="badge-hit" title="Surpasses GPT-2 Large 774M">≥774M</span>';
-          else if (r.bestCoreMetric >= DATA.gpt2MediumCoreRef) coreTierTag = ' <span class="badge-hit" title="Surpasses GPT-2 Medium 355M">≥355M</span>';
-          else if (r.bestCoreMetric >= DATA.gpt2CoreRef) coreTierTag = ' <span class="badge-hit" title="Surpasses OpenAI GPT-2 124M (0.1139)">&gt;GPT2-124M</span>';
+        if (activeCoreVal != null && !(r.isSft && !v2Mode && r.bestCoreNcMetric == null)) {
+          if (activeCoreVal >= tiers.xl) coreTierTag = ` <span class="badge-hit" title="Surpasses GPT-2 XL 1.5B (${tiers.xl.toFixed(4)})">≥1.5B</span>`;
+          else if (activeCoreVal >= tiers.large) coreTierTag = ` <span class="badge-hit" title="Surpasses GPT-2 Large 774M (${tiers.large.toFixed(4)})">≥774M</span>`;
+          else if (activeCoreVal >= tiers.medium) coreTierTag = ` <span class="badge-hit" title="Surpasses GPT-2 Medium 355M (${tiers.medium.toFixed(4)})">≥355M</span>`;
+          else if (activeCoreVal >= tiers.small) coreTierTag = ` <span class="badge-hit" title="Surpasses OpenAI GPT-2 124M (${tiers.small.toFixed(4)})">&gt;GPT2-124M</span>`;
+        }
+
+        let coreCellHtml = "—";
+        if (activeCoreVal != null) {
+          const dualTip = (v2Mode && ncFallbackVal != null)
+            ? ` title="COREv2: ${activeCoreVal.toFixed(4)} · COREnc: ${ncFallbackVal.toFixed(4)}"`
+            : ((!v2Mode && r.bestCoreV2Metric != null)
+                ? ` title="COREnc: ${activeCoreVal.toFixed(4)} · COREv2: ${r.bestCoreV2Metric.toFixed(4)}"`
+                : "");
+          const sftLbl = (r.isSft && !v2Mode && r.bestCoreNcMetric == null) ? ' <span class="sub">ChatCORE</span>' : "";
+          coreCellHtml = `<strong${dualTip}>${activeCoreVal.toFixed(4)}</strong>${sftLbl}${coreTierTag}`;
+        } else if (v2Mode && ncFallbackVal != null) {
+          coreCellHtml = `<span class="sub" title="${esc(UNBACKFILLED_CORE_V2_TIP)}">— (COREnc: ${ncFallbackVal.toFixed(4)})</span>`;
+        } else if (v2Mode && r.isSft && r.bestCoreMetric != null) {
+          coreCellHtml = `<span class="sub" title="SFT ChatCORE metric; switch to COREnc or run base CORE backfill">— (ChatCORE: ${r.bestCoreMetric.toFixed(4)})</span>`;
         }
 
         return `<tr>
@@ -4373,7 +5504,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <td class="mono">${r.bestValBpb != null ? `<strong>${r.bestValBpb.toFixed(4)}</strong> <span class="sub">@${(r.bestValBpbStep / 1000).toFixed(r.bestValBpbStep % 1000 === 0 ? 0 : 1)}k</span>` : "—"}</td>
           <td>${dHtml}</td>
           <td class="mono">${r.bestValLoss != null ? r.bestValLoss.toFixed(4) : "—"}</td>
-          <td class="mono">${r.bestCoreMetric != null ? `<strong>${r.bestCoreMetric.toFixed(4)}</strong>${coreTierTag}` : "—"}</td>
+          <td class="mono">${coreCellHtml}</td>
           <td class="mono">${r.bestCanaryPct != null ? r.bestCanaryPct.toFixed(1) + "%" : "—"}</td>
           <td class="mono sub" style="white-space:nowrap;">${r.meanTokPerSec > 0 ? Math.round(r.meanTokPerSec / 1000) + "k/s (" + r.meanMfuPct.toFixed(1) + "%)" : "—"}</td>
           <td style="white-space:nowrap;">
@@ -4390,7 +5521,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <th class="sortable-th" data-sort="bpb">Best val_bpb${arrow("bpb")}</th>
         <th class="sortable-th" data-sort="delta">Δ bpb${arrow("delta")}</th>
         <th class="sortable-th" data-sort="loss">Best val_loss${arrow("loss")}</th>
-        <th class="sortable-th" data-sort="core">Best CORE${arrow("core")}</th>
+        <th class="sortable-th" data-sort="core" title="Sorted by active ${esc(activeCoreModeLabel())} mode (toggle COREv2 / COREnc in Panel 2 or Tab 2)">${esc(coreColHdr)}${arrow("core")}</th>
         <th class="sortable-th" data-sort="canary">Canary %${arrow("canary")}</th>
         <th class="sortable-th" data-sort="speed">Speed (MFU)${arrow("speed")}</th>
         <th>Actions</th>
@@ -4442,7 +5573,15 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         ).join("");
         const bpb = r.bestValBpb != null ? `${r.bestValBpb.toFixed(4)} (@${r.bestValBpbStep})` : "—";
         const nll = r.bestValLoss != null ? `${r.bestValLoss.toFixed(4)} (@${r.bestValLossStep})` : "—";
-        const core = r.bestCoreMetric != null ? `${r.bestCoreMetric.toFixed(4)} (${(r.bestCoreMetric * 100).toFixed(1)}%)` : "—";
+        const cardCoreVal = getRunActiveBestCore(r);
+        const cardNcVal = getRunBestCoreNc(r);
+        const cardCoreLbl = `Best ${activeCoreModeLabel()}`;
+        const core = cardCoreVal != null
+          ? `${cardCoreVal.toFixed(4)} (${(cardCoreVal * 100).toFixed(1)}%)`
+          : ((isCoreV2Mode() && cardNcVal != null) ? `— (COREnc: ${cardNcVal.toFixed(4)})` : "—");
+        const coreTipAttr = (cardCoreVal == null && isCoreV2Mode() && cardNcVal != null)
+          ? ` title="${esc(UNBACKFILLED_CORE_V2_TIP)}"`
+          : "";
         const can = r.bestCanaryPct != null ? `${r.bestCanaryPct.toFixed(1)}% (@${r.bestCanaryStep})` : "—";
         const spd = r.meanTokPerSec > 0 ? `${Math.round(r.meanTokPerSec).toLocaleString()} tok/s` : "—";
         const mfu = r.meanMfuPct > 0 ? `${r.meanMfuPct.toFixed(1)}% (${fmtTokens(r.latestTokens)})` : fmtTokens(r.latestTokens);
@@ -4464,7 +5603,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div class="stat-grid">
             <div class="stat-box"><span class="stat-label">Best val_bpb</span><span class="stat-val mono">${esc(bpb)}</span></div>
             <div class="stat-box"><span class="stat-label">Best val_loss</span><span class="stat-val mono">${esc(nll)}</span></div>
-            <div class="stat-box"><span class="stat-label">Best CORE</span><span class="stat-val mono">${esc(core)}</span></div>
+            <div class="stat-box"${coreTipAttr}><span class="stat-label">${esc(cardCoreLbl)}</span><span class="stat-val mono">${esc(core)}</span></div>
             <div class="stat-box"><span class="stat-label">Canary Mastery</span><span class="stat-val mono">${esc(can)}</span></div>
             <div class="stat-box"><span class="stat-label">Avg Throughput</span><span class="stat-val mono">${esc(spd)}</span></div>
             <div class="stat-box"><span class="stat-label">MFU (Tokens)</span><span class="stat-val mono">${esc(mfu)}</span></div>
@@ -4629,7 +5768,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         const isStar = Boolean(anchor && r.name === anchor.name);
         const maxStep = Math.max(r.latestStep || 0, r.maxSteps || 0, 100000);
         const dStr = isStar ? "" : ' <span class="delta-good">(+0.0000)</span>';
-        const metrics = `bpb=0.0000${dStr} · NLL=0.0000 · CORE=0.0000 · Can=100%`;
+        const metrics = `bpb=0.0000${dStr} · NLL=0.0000 · COREv2=0.0000 · Can=100%`;
         const pTag = runPrLabel(r) ? `[${runPrLabel(r)}] ` : "";
         return `<span><span class="sub">#${idx + 1}</span> <span class="run-dot" style="background:${runColor(r)};margin:0 4px;"></span><strong>${isStar ? "★ " : ""}${esc(pTag + r.name)}</strong> <span class="sub">(@${maxStep})</span>: ${metrics}</span>`;
       });
@@ -4710,7 +5849,12 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           bits.push(`bpb=${ev.valBpb.toFixed(4)}${dStr}`);
         }
         if (ev.valLoss != null) bits.push(`NLL=${ev.valLoss.toFixed(4)}`);
-        if (ev.coreMetric != null) bits.push(`CORE=${ev.coreMetric.toFixed(4)}`);
+        const activeEvCore = getEvalActiveCoreMetric(ev);
+        if (activeEvCore != null) {
+          bits.push(`${activeCoreModeLabel()}=${activeEvCore.toFixed(4)}`);
+        } else if (isCoreV2Mode() && getEvalCoreNcMetric(ev) != null) {
+          bits.push(`COREnc=${getEvalCoreNcMetric(ev).toFixed(4)}`);
+        }
         if (ev.canaryPct != null) bits.push(`Can=${ev.canaryPct.toFixed(0)}%`);
         const pTag = runPrLabel(r) ? `[${runPrLabel(r)}] ` : "";
         return `<span><span class="sub">#${idx + 1}</span> <span class="run-dot" style="background:${runColor(r)};margin:0 4px;"></span><strong>${isStar ? "★ " : ""}${esc(pTag + r.name)}</strong> <span class="sub">(@${ev.step})</span>: ${bits.join(" · ")}</span>`;
@@ -5241,7 +6385,14 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         setZoomY: v => { state.zoomState.zoomYBpb = v; }
       });
 
-      // Chart 2: DCLM CORE & Canary Mastery %
+      // Chart 2: DCLM COREv2 / COREnc & Canary Mastery %
+      const v2Mode = isCoreV2Mode();
+      const coreLbl = activeCoreModeLabel();
+      const tiers = activeGpt2TierThresholds();
+      document.getElementById("chart-cap-title").textContent =
+        `2. DCLM ${coreLbl} & Canary Mastery % (↑)`;
+      document.getElementById("cap-core-only-btn").textContent = `${coreLbl} (×100%)`;
+
       const capSeries = [];
       runs.forEach(r => {
         const col = runColor(r);
@@ -5252,25 +6403,52 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           if (cPts.length) capSeries.push({ name: state.capMode === "both" ? `${r.name} Canary` : r.name, color: col, isStar, dashed: false, points: cPts });
         }
         if (state.capMode === "both" || state.capMode === "core") {
-          const corePts = evs.filter(e => e.coreMetric != null).map(e => ({ x: pointX(e, r), y: e.coreMetric * 100.0, step: e.step }));
-          if (corePts.length) capSeries.push({ name: state.capMode === "both" ? `${r.name} CORE` : r.name, color: col, isStar, dashed: state.capMode === "both", points: corePts });
+          // Strictly filter by active mode — NEVER mix unbackfilled COREnc points onto the COREv2 axis
+          const corePts = evs
+            .filter(e => getEvalActiveCoreMetric(e) != null)
+            .map(e => ({ x: pointX(e, r), y: getEvalActiveCoreMetric(e) * 100.0, step: e.step }));
+          if (corePts.length) {
+            capSeries.push({
+              name: state.capMode === "both" ? `${r.name} ${coreLbl}` : r.name,
+              color: col,
+              isStar,
+              dashed: state.capMode === "both",
+              points: corePts
+            });
+          }
         }
       });
 
-      const hasCorePts = runs.some(r => Object.values(r.evals).some(e => e.coreMetric != null));
+      const unbackfilledVis = (v2Mode && (state.capMode === "both" || state.capMode === "core"))
+        ? runs.filter(r => !r.isSft && r.bestCoreV2Metric == null && getRunBestCoreNc(r) != null)
+        : [];
+      const capNoteEl = document.getElementById("chart-cap-note");
+      if (unbackfilledVis.length > 0) {
+        capNoteEl.style.display = "block";
+        capNoteEl.textContent =
+          `Omitted from COREv2 curve (${unbackfilledVis.length} unbackfilled COREnc-only run${unbackfilledVis.length === 1 ? "" : "s"} — switch to COREnc or run backfill): ` +
+          unbackfilledVis.map(r => `${r.name} (COREnc: ${getRunBestCoreNc(r).toFixed(4)})`).join(", ");
+      } else {
+        capNoteEl.style.display = "none";
+        capNoteEl.textContent = "";
+      }
+
+      const hasCorePts = runs.some(r => Object.values(r.evals).some(e => getEvalActiveCoreMetric(e) != null));
+      const hasCanaryPts = (state.capMode === "both" || state.capMode === "canary") &&
+        runs.some(r => Object.values(r.evals).some(e => e.canaryPct != null));
       const showRefs = state.showGpt2ChartRefs && (state.capMode === "both" || state.capMode === "core") && hasCorePts;
       const gpt2ChartLines = showRefs ? [
-        { y: DATA.gpt2CoreRef * 100.0, label: `GPT-2 124M (${(DATA.gpt2CoreRef * 100).toFixed(2)}%)`, color: "#38bdf8" },
-        { y: DATA.gpt2MediumCoreRef * 100.0, label: `GPT-2 355M (${(DATA.gpt2MediumCoreRef * 100).toFixed(2)}%)`, color: "#a855f7" },
-        { y: DATA.gpt2LargeCoreRef * 100.0, label: `GPT-2 774M (${(DATA.gpt2LargeCoreRef * 100).toFixed(2)}%)`, color: "#f59e0b" },
-        { y: DATA.gpt2XlCoreRef * 100.0, label: `GPT-2 1.5B (${(DATA.gpt2XlCoreRef * 100).toFixed(2)}%)`, color: "#f43f5e" }
+        { y: tiers.small * 100.0, label: `GPT-2 124M ${coreLbl} (${(tiers.small * 100).toFixed(2)}%)`, color: "#38bdf8" },
+        { y: tiers.medium * 100.0, label: `GPT-2 355M ${coreLbl} (${(tiers.medium * 100).toFixed(2)}%)`, color: "#a855f7" },
+        { y: tiers.large * 100.0, label: `GPT-2 774M ${coreLbl} (${(tiers.large * 100).toFixed(2)}%)`, color: "#f59e0b" },
+        { y: tiers.xl * 100.0, label: `GPT-2 1.5B ${coreLbl} (${(tiers.xl * 100).toFixed(2)}%)`, color: "#f43f5e" }
       ] : [];
 
       drawInteractiveSvgChart("chart-cap", capSeries, {
         minSpanY: 1.5,
         yFmt: (v, sp) => `${v.toFixed(sp < 5 ? 2 : 1)}%`,
         refLines: gpt2ChartLines,
-        includeRefsInDomain: state.capMode === "core" && showRefs,
+        includeRefsInDomain: (state.capMode === "core" || !hasCanaryPts) && showRefs,
         getZoomY: () => state.zoomState.zoomYCap,
         setZoomY: v => { state.zoomState.zoomYCap = v; }
       });
@@ -5349,14 +6527,15 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       });
     }
 
-    /* TAB 2: 22-Task DCLM CORE Matrix with Per-Run Step Selector, Clean-20 Row, 4 GPT-2 Tiers & Transposed Mode */
+    /* TAB 2: 22-Task DCLM COREv2 / COREnc Matrix with Per-Run Step Selector, Dual Summary Rows, Clean-20/19, 4 GPT-2 Tiers & Transposed Mode */
     const CORE_NOISY_PRIOR_TASKS = new Set(["boolq", "commonsense_qa"]);
 
     function getRunCoreEvals(run) {
       if (!run || !run.evals) return [];
       const allEvs = Object.values(run.evals);
-      const flagged = allEvs.filter(
-        e => e.hasCore === true && e.coreCentered && Object.keys(e.coreCentered).length > 0
+      const flagged = allEvs.filter(e =>
+        (e.hasCore === true && e.coreCentered && Object.keys(e.coreCentered).length > 0) ||
+        (e.hasCoreV2 === true && (e.coreV2Metric != null || (e.coreV2Centered && Object.keys(e.coreV2Centered).length > 0)))
       );
       if (flagged.length) {
         return flagged.sort((a, b) => a.step - b.step);
@@ -5377,10 +6556,21 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return deduped;
     }
 
+    function pickBestCoreEvalFromList(evs) {
+      if (!evs || !evs.length) return null;
+      if (isCoreV2Mode()) {
+        const v2Evs = evs.filter(e => e.coreV2Metric != null);
+        if (v2Evs.length) {
+          return [...v2Evs].sort((a, b) => ((b.coreV2Metric ?? -9) - (a.coreV2Metric ?? -9)) || (b.step - a.step))[0];
+        }
+      }
+      return [...evs].sort(
+        (a, b) => (((b.coreNcMetric ?? b.coreMetric ?? -9) - (a.coreNcMetric ?? a.coreMetric ?? -9)) || (b.step - a.step))
+      )[0];
+    }
+
     function getBestCoreEval(run) {
-      const evs = getRunCoreEvals(run);
-      if (!evs.length) return null;
-      return [...evs].sort((a, b) => ((b.coreMetric ?? -9) - (a.coreMetric ?? -9)) || (b.step - a.step))[0];
+      return pickBestCoreEvalFromList(getRunCoreEvals(run));
     }
 
     function resolveRunCoreSelection(run) {
@@ -5388,8 +6578,12 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       if (!evs.length) {
         return { selValue: "best", ev: null, bestEv: null, latestEv: null, evs: [], approxTarget: null };
       }
-      const bestEv = [...evs].sort((a, b) => ((b.coreMetric ?? -9) - (a.coreMetric ?? -9)) || (b.step - a.step))[0];
-      const latestEv = evs[evs.length - 1];
+      const bestEv = pickBestCoreEvalFromList(evs);
+      let latestEv = evs[evs.length - 1];
+      if (isCoreV2Mode()) {
+        const v2Evs = evs.filter(e => e.coreV2Metric != null);
+        if (v2Evs.length) latestEv = v2Evs[v2Evs.length - 1];
+      }
       const rawChoice = (state.coreStepByRun && state.coreStepByRun[run.name]) || "best";
       const approxTarget = (state.coreApproxTargetByRun && state.coreApproxTargetByRun[run.name]) || null;
 
@@ -5420,17 +6614,43 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return cnt > 0 ? (sum / cnt) : null;
     }
 
+    function computeClean19SharedMean(taskMap) {
+      if (!taskMap || typeof taskMap !== "object") return null;
+      let sum = 0.0, cnt = 0;
+      Object.keys(taskMap).forEach(k => {
+        if (CORE_V2_SEMANTIC_TASKS.has(k)) return;
+        const v = taskMap[k];
+        if (typeof v === "number" && Number.isFinite(v)) {
+          sum += v;
+          cnt += 1;
+        }
+      });
+      return cnt > 0 ? (sum / cnt) : null;
+    }
+
+    function fmtSelectEvalScore(e) {
+      if (!e) return "—";
+      if (isCoreV2Mode()) {
+        if (e.coreV2Metric != null) return e.coreV2Metric.toFixed(4);
+        const nc = getEvalCoreNcMetric(e);
+        return nc != null ? `— (nc: ${nc.toFixed(4)})` : "—";
+      }
+      const nc = e.coreNcMetric != null ? e.coreNcMetric : e.coreMetric;
+      return nc != null ? nc.toFixed(4) : "—";
+    }
+
     function renderRunCoreStepSelectHtml(run, sel, compact = false) {
       if (!sel || !sel.evs || !sel.evs.length) {
         return `<div class="sub mono" style="font-weight:400;font-size:11px;">no CORE eval · ${esc(fmtParamsBadge(run))}</div>`;
       }
       const isCustom = sel.selValue !== "best";
-      const bestScore = sel.bestEv && sel.bestEv.coreMetric != null ? sel.bestEv.coreMetric.toFixed(4) : "—";
-      const latestScore = sel.latestEv && sel.latestEv.coreMetric != null ? sel.latestEv.coreMetric.toFixed(4) : "—";
-      const bestOpt = `<option value="best" ${sel.selValue === "best" ? "selected" : ""}>★ Best CORE (@${sel.bestEv.step.toLocaleString()} · ${bestScore})</option>`;
-      const latestOpt = `<option value="latest" ${sel.selValue === "latest" ? "selected" : ""}>Latest CORE (@${sel.latestEv.step.toLocaleString()} · ${latestScore})</option>`;
+      const modeName = isCoreV2Mode() ? "COREv2" : "CORE";
+      const bestScore = fmtSelectEvalScore(sel.bestEv);
+      const latestScore = fmtSelectEvalScore(sel.latestEv);
+      const bestOpt = `<option value="best" ${sel.selValue === "best" ? "selected" : ""}>★ Best ${modeName} (@${sel.bestEv.step.toLocaleString()} · ${bestScore})</option>`;
+      const latestOpt = `<option value="latest" ${sel.selValue === "latest" ? "selected" : ""}>Latest ${modeName} (@${sel.latestEv.step.toLocaleString()} · ${latestScore})</option>`;
       const stepOpts = sel.evs.map(e => {
-        const sc = e.coreMetric != null ? e.coreMetric.toFixed(4) : "—";
+        const sc = fmtSelectEvalScore(e);
         const starMark = (sel.bestEv && e.step === sel.bestEv.step) ? " ★" : "";
         return `<option value="${e.step}" ${sel.selValue === String(e.step) ? "selected" : ""}>@${e.step.toLocaleString()} · ${sc}${starMark}</option>`;
       }).join("");
@@ -5570,9 +6790,24 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
     function renderCoreTable() {
       const tbl = document.getElementById("core-table");
       const banner = document.getElementById("core-ref-banner");
+      const v2Mode = isCoreV2Mode();
+      const coreLbl = activeCoreModeLabel();
+      const tiers = activeGpt2TierThresholds();
+      document.getElementById("core-matrix-title").textContent = v2Mode
+        ? "DCLM 22-Task COREv2 (Semantic 25% Baseline) & COREnc Matrix"
+        : "DCLM 22-Task COREnc (nanochat Parity) & COREv2 Matrix";
+
       const gpt2Refs = Array.isArray(DATA.gpt2CoreRefs) ? DATA.gpt2CoreRefs : [];
-      const gpt2Small = gpt2Refs[0] || { label: "GPT-2 124M", coreMetric: DATA.gpt2CoreRef, tasks: {} };
-      const gpt2SmallClean20 = computeClean20CoreMean(gpt2Small.tasks);
+      const gpt2Small = gpt2Refs[0] || {
+        label: "GPT-2 124M",
+        coreMetric: DATA.gpt2CoreRef,
+        coreV2Metric: DATA.gpt2CoreV2Ref,
+        tasks: {},
+        v2Tasks: {}
+      };
+      const gpt2SmallActiveTasks = getRefActiveTaskMap(gpt2Small);
+      const gpt2SmallClean20 = computeClean20CoreMean(gpt2SmallActiveTasks);
+      const gpt2SmallClean19 = computeClean19SharedMean(gpt2SmallActiveTasks);
 
       const visOrdered = orderedVisibleRuns();
       const selByRun = new Map();
@@ -5586,8 +6821,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       const beat124Count = visOrdered.filter(r => {
         const ev = selByRun.get(r.name)?.ev;
-        const cm = ev && ev.coreMetric != null ? ev.coreMetric : (r.bestCoreMetric ?? -9);
-        return cm >= DATA.gpt2CoreRef;
+        const cm = ev ? getEvalActiveCoreMetric(ev) : getRunActiveBestCore(r);
+        return cm != null && cm >= tiers.small;
       }).length;
       const customVisCount = visOrdered.filter(r => (selByRun.get(r.name)?.selValue || "best") !== "best").length;
       const customNoteHtml = customVisCount > 0
@@ -5596,19 +6831,19 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       banner.innerHTML = `
         <div>
-          <strong>OpenAI GPT-2 Reference Ladder:</strong>
-          124M = <strong>${DATA.gpt2CoreRef.toFixed(4)}</strong> &middot;
-          Medium 355M = <strong>${DATA.gpt2MediumCoreRef.toFixed(4)}</strong> &middot;
-          Large 774M = <strong>${DATA.gpt2LargeCoreRef.toFixed(4)}</strong> &middot;
-          XL 1.5B = <strong>${DATA.gpt2XlCoreRef.toFixed(4)}</strong>
+          <strong>OpenAI GPT-2 ${esc(coreLbl)} Reference Ladder:</strong>
+          124M = <strong>${tiers.small.toFixed(4)}</strong> &middot;
+          Medium 355M = <strong>${tiers.medium.toFixed(4)}</strong> &middot;
+          Large 774M = <strong>${tiers.large.toFixed(4)}</strong> &middot;
+          XL 1.5B = <strong>${tiers.xl.toFixed(4)}</strong>
         </div>
         <div>
-          <span class="badge-hit">${beat124Count}/${visOrdered.length} visible runs ≥ GPT-2 124M</span>${customNoteHtml}
+          <span class="badge-hit">${beat124Count}/${visOrdered.length} visible runs ≥ GPT-2 124M (${esc(coreLbl)})</span>${customNoteHtml}
         </div>`;
 
       const allTasks = (DATA.coreTasks && DATA.coreTasks.length)
         ? [...DATA.coreTasks]
-        : Object.keys(gpt2Small.tasks || {}).sort();
+        : Object.keys(gpt2SmallActiveTasks || {}).sort();
 
       if (!allTasks.length) {
         tbl.innerHTML = `<tbody><tr><td class="sub" style="padding:18px;">No DCLM CORE tasks logged yet.</td></tr></tbody>`;
@@ -5617,8 +6852,14 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       const anchorSel = anchor ? selByRun.get(anchor.name) : null;
       const anchorEv = anchorSel ? anchorSel.ev : null;
-      const anchorMap = (anchorEv && anchorEv.coreCentered) ? anchorEv.coreCentered : {};
+      const anchorV2Metric = anchorEv && anchorEv.coreV2Metric != null ? anchorEv.coreV2Metric : null;
+      const anchorNcMetric = anchorEv ? (anchorEv.coreNcMetric ?? anchorEv.coreMetric ?? null) : null;
+      const anchorMap = getEvalActiveTaskMap(anchorEv) || {};
       const anchorClean20 = computeClean20CoreMean(anchorMap);
+      const anchorSharedMap = (anchorEv && anchorEv.coreV2Centered && Object.keys(anchorEv.coreV2Centered).length)
+        ? anchorEv.coreV2Centered
+        : (anchorEv && !anchorEv.isChatCore ? anchorEv.coreCentered : null);
+      const anchorClean19 = computeClean19SharedMean(anchorSharedMap);
 
       let activeRunCols = visOrdered.map(r => {
         const sel = selByRun.get(r.name);
@@ -5636,7 +6877,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           if (pinned.length < 10) pushUnique(item);
         });
         [...activeRunCols]
-          .sort((a, b) => ((b.ev && b.ev.coreMetric) ?? b.r.bestCoreMetric ?? -9) - ((a.ev && a.ev.coreMetric) ?? a.r.bestCoreMetric ?? -9))
+          .sort((a, b) => ((b.ev ? getEvalActiveCoreMetric(b.ev) : null) ?? getRunActiveBestCore(b.r) ?? -9) - ((a.ev ? getEvalActiveCoreMetric(a.ev) : null) ?? getRunActiveBestCore(a.r) ?? -9))
           .slice(0, 8)
           .forEach(item => { if (pinned.length < 8) pushUnique(item); });
         activeRunCols = pinned;
@@ -5651,14 +6892,14 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           return (anchorMap[ta] ?? 9) - (anchorMap[tb] ?? 9);
         }
         if (state.coreTaskSort === "vs_gpt2") {
-          const da = (anchorMap[ta] ?? -9) - (gpt2Small.tasks[ta] ?? 0);
-          const db = (anchorMap[tb] ?? -9) - (gpt2Small.tasks[tb] ?? 0);
+          const da = (anchorMap[ta] ?? -9) - (gpt2SmallActiveTasks[ta] ?? 0);
+          const db = (anchorMap[tb] ?? -9) - (gpt2SmallActiveTasks[tb] ?? 0);
           return db - da;
         }
         if (state.coreTaskSort === "spread_desc") {
           const spread = t => {
             const vs = visOrdered
-              .map(r => { const e = selByRun.get(r.name)?.ev; return e && e.coreCentered ? e.coreCentered[t] : null; })
+              .map(r => { const tm = getEvalActiveTaskMap(selByRun.get(r.name)?.ev); return tm ? tm[t] : null; })
               .filter(v => v != null);
             return vs.length > 1 ? (Math.max(...vs) - Math.min(...vs)) : 0;
           };
@@ -5669,34 +6910,65 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       const isDelta = state.coreValMode === "delta" && anchorEv != null;
       const showRefs = state.showGpt2CoreRefs;
+      const v2SmallThreshold = DATA.gpt2CoreV2Ref ?? 0.1102;
+      const ncSmallThreshold = DATA.gpt2CoreRef ?? 0.1139;
+
+      const buildRunV2Td = (r, ev, isStar) => {
+        const cmV2 = ev && ev.coreV2Metric != null ? ev.coreV2Metric : null;
+        if (cmV2 != null) {
+          if (isDelta && !isStar && anchorV2Metric != null) {
+            const d = cmV2 - anchorV2Metric;
+            const cls = d >= 0 ? "delta-good" : "delta-bad";
+            return `<td class="mono ${cls}"><strong>${d >= 0 ? "+" : ""}${d.toFixed(4)}</strong></td>`;
+          }
+          const beat = cmV2 >= v2SmallThreshold ? "heat-beat-gpt2" : "";
+          return `<td class="mono ${beat}"><strong>${cmV2.toFixed(4)}</strong></td>`;
+        }
+        const ncOnly = (ev ? getEvalCoreNcMetric(ev) : null) ?? getRunBestCoreNc(r);
+        if (ncOnly != null) {
+          return `<td class="sub mono" title="${esc(UNBACKFILLED_CORE_V2_TIP)}">— (COREnc: ${ncOnly.toFixed(4)})</td>`;
+        }
+        return `<td class="sub mono">—</td>`;
+      };
+
+      const buildRunNcTd = (r, ev, isStar) => {
+        const cmNc = ev ? (ev.coreNcMetric ?? ev.coreMetric ?? null) : null;
+        if (cmNc == null) return `<td class="sub mono">—</td>`;
+        if (isDelta && !isStar && anchorNcMetric != null) {
+          const d = cmNc - anchorNcMetric;
+          const cls = d >= 0 ? "delta-good" : "delta-bad";
+          return `<td class="mono ${cls}"><strong>${d >= 0 ? "+" : ""}${d.toFixed(4)}</strong></td>`;
+        }
+        const beat = (!ev.isChatCore && cmNc >= ncSmallThreshold) ? "heat-beat-gpt2" : "";
+        return `<td class="mono ${beat}"><strong>${cmNc.toFixed(4)}</strong></td>`;
+      };
 
       if (state.coreLayout === "transposed") {
-        // Runs (and optional GPT-2 refs) as rows × Overall CORE + Clean 20-Task Mean + 22 compact task columns
-        const taskThs = sortedTasks.map(t =>
-          `<th class="mono" title="${esc(t)}" style="font-size:10.5px;white-space:nowrap;">${esc(shortTaskLabel(t))}</th>`
-        ).join("");
+        // Runs (and optional GPT-2 refs) as rows × COREv2 Mean + COREnc Mean + Clean 20-Task Mean + 22 compact task columns
+        const taskThs = sortedTasks.map(t => {
+          const v2Sfx = (v2Mode && CORE_V2_SEMANTIC_TASKS.has(t)) ? " [v2 25%]" : "";
+          return `<th class="mono" title="${esc(t + v2Sfx)}" style="font-size:10.5px;white-space:nowrap;">${esc(shortTaskLabel(t))}</th>`;
+        }).join("");
 
         const runRowsHtml = visOrdered.map(r => {
           const sel = selByRun.get(r.name);
           const ev = sel ? sel.ev : null;
           const isStar = Boolean(anchor && r.name === anchor.name);
-          const cm = ev && ev.coreMetric != null ? ev.coreMetric : null;
-          const c20 = ev && ev.coreCentered ? computeClean20CoreMean(ev.coreCentered) : null;
-          const overallCell = cm != null
-            ? (isDelta && anchorEv && anchorEv.coreMetric != null && !isStar
-                ? `<span class="${cm - anchorEv.coreMetric >= 0 ? "delta-good" : "delta-bad"}">${cm - anchorEv.coreMetric >= 0 ? "+" : ""}${(cm - anchorEv.coreMetric).toFixed(4)}</span>`
-                : `<strong>${cm.toFixed(4)}</strong>`)
-            : "—";
+          const activeMap = getEvalActiveTaskMap(ev);
+          const c20 = activeMap ? computeClean20CoreMean(activeMap) : null;
           const clean20Cell = c20 != null
             ? (isDelta && anchorClean20 != null && !isStar
                 ? `<span class="${c20 - anchorClean20 >= 0 ? "delta-good" : "delta-bad"}">${c20 - anchorClean20 >= 0 ? "+" : ""}${(c20 - anchorClean20).toFixed(4)}</span>`
                 : c20.toFixed(4))
             : "—";
           const stepLbl = ev ? `@${ev.step.toLocaleString()}` : "";
+          const unbackfilledTip = (v2Mode && !activeMap && ((ev ? getEvalCoreNcMetric(ev) : null) ?? getRunBestCoreNc(r)) != null)
+            ? ` title="${esc(UNBACKFILLED_CORE_V2_TIP)}"`
+            : "";
           const cells = sortedTasks.map(t => {
-            const v = ev && ev.coreCentered ? ev.coreCentered[t] : null;
-            if (v == null) return `<td class="sub mono">—</td>`;
-            const ref124 = gpt2Small.tasks ? gpt2Small.tasks[t] : null;
+            const v = activeMap ? activeMap[t] : null;
+            if (v == null) return `<td class="sub mono"${unbackfilledTip}>—</td>`;
+            const ref124 = gpt2SmallActiveTasks ? gpt2SmallActiveTasks[t] : null;
             if (isDelta && !isStar) {
               const av = anchorMap[t];
               if (av == null) return `<td class="sub mono">—</td>`;
@@ -5715,34 +6987,46 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
               <strong style="margin-left:3px;">${isStar ? '<span style="color:var(--run-star)">★ </span>' : ""}${esc(r.name)}</strong>
               ${renderRunCoreStepSelectHtml(r, sel, true)}
             </td>
-            <td class="mono ${cm != null && cm >= DATA.gpt2CoreRef ? "heat-beat-gpt2" : ""}">${overallCell}</td>
-            <td class="mono ${c20 != null && gpt2SmallClean20 != null && c20 >= gpt2SmallClean20 ? "heat-beat-gpt2" : ""}">${clean20Cell}</td>
+            ${buildRunV2Td(r, ev, isStar)}
+            ${buildRunNcTd(r, ev, isStar)}
+            <td class="mono ${c20 != null && gpt2SmallClean20 != null && c20 >= gpt2SmallClean20 ? "heat-beat-gpt2" : ""}"${c20 == null ? unbackfilledTip : ""}>${clean20Cell}</td>
             ${cells}
           </tr>`;
         }).join("");
 
         const refRowsHtml = showRefs ? gpt2Refs.map(ref => {
-          const refC20 = computeClean20CoreMean(ref.tasks);
-          const refOverall = (isDelta && anchorEv && anchorEv.coreMetric != null)
-            ? `${ref.coreMetric - anchorEv.coreMetric >= 0 ? "+" : ""}${(ref.coreMetric - anchorEv.coreMetric).toFixed(4)}`
-            : `<strong>${ref.coreMetric.toFixed(4)}</strong>`;
+          const refActiveMap = getRefActiveTaskMap(ref);
+          const refV2 = getRefCoreV2Metric(ref);
+          const refNc = getRefCoreNcMetric(ref);
+          const refC20 = computeClean20CoreMean(refActiveMap);
+          const refV2Cell = refV2 == null
+            ? "—"
+            : ((isDelta && anchorV2Metric != null)
+                ? `${refV2 - anchorV2Metric >= 0 ? "+" : ""}${(refV2 - anchorV2Metric).toFixed(4)}`
+                : `<strong>${refV2.toFixed(4)}</strong>`);
+          const refNcCell = refNc == null
+            ? "—"
+            : ((isDelta && anchorNcMetric != null)
+                ? `${refNc - anchorNcMetric >= 0 ? "+" : ""}${(refNc - anchorNcMetric).toFixed(4)}`
+                : `<strong>${refNc.toFixed(4)}</strong>`);
           const refCleanCell = refC20 == null
             ? "—"
             : ((isDelta && anchorClean20 != null)
                 ? `${refC20 - anchorClean20 >= 0 ? "+" : ""}${(refC20 - anchorClean20).toFixed(4)}`
                 : refC20.toFixed(4));
           const cells = sortedTasks.map(t => {
-            const v = ref.tasks ? ref.tasks[t] : null;
+            const v = refActiveMap ? refActiveMap[t] : null;
             if (v == null) return `<td class="ref-col-td sub mono">—</td>`;
             if (isDelta && anchorMap[t] != null) {
               const d = v - anchorMap[t];
-              return `<td class="ref-col-td mono sub" title="${esc(ref.label)} · ${esc(t)}: ${v.toFixed(4)}">${d >= 0 ? "+" : ""}${d.toFixed(3)}</td>`;
+              return `<td class="ref-col-td mono sub" title="${esc(ref.label)} (${esc(coreLbl)}) · ${esc(t)}: ${v.toFixed(4)}">${d >= 0 ? "+" : ""}${d.toFixed(3)}</td>`;
             }
-            return `<td class="ref-col-td mono" title="${esc(ref.label)} · ${esc(t)}: ${v.toFixed(4)}">${v.toFixed(3)}</td>`;
+            return `<td class="ref-col-td mono" title="${esc(ref.label)} (${esc(coreLbl)}) · ${esc(t)}: ${v.toFixed(4)}">${v.toFixed(3)}</td>`;
           }).join("");
           return `<tr>
             <td class="sticky-col ref-col-td" style="white-space:nowrap;"><strong>◆ ${esc(ref.label)}</strong> <span class="sub mono">(OpenAI)</span></td>
-            <td class="ref-col-td mono">${refOverall}</td>
+            <td class="ref-col-td mono">${refV2Cell}</td>
+            <td class="ref-col-td mono">${refNcCell}</td>
             <td class="ref-col-td mono">${refCleanCell}</td>
             ${cells}
           </tr>`;
@@ -5750,8 +7034,9 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         tbl.innerHTML = `<thead><tr>
           <th class="sticky-col">Run / Reference Model</th>
-          <th>CORE Mean</th>
-          <th title="Clean 20-Task Mean (ex-BoolQ, ex-CSQA)">Clean 20 (ex-BQ/CSQA)</th>
+          <th title="COREv2: Corrected 22-Task Semantic Mean (25% 4-choice baseline)">COREv2 Mean${v2Mode ? " ★" : ""}</th>
+          <th title="COREnc: Upstream nanochat Parity 22-Task Mean">COREnc Mean${!v2Mode ? " ★" : ""}</th>
+          <th title="Clean 20-Task Mean (ex-BoolQ, ex-CSQA) in active ${esc(coreLbl)} mode">Clean 20 (ex-BQ/CSQA)</th>
           ${taskThs}
         </tr></thead><tbody>${runRowsHtml}${refRowsHtml}</tbody>`;
         bindCoreStepSelects(tbl);
@@ -5770,33 +7055,40 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const refHdrs = showRefs ? gpt2Refs.map(ref => `
         <th class="ref-col-hdr" style="min-width:104px;">
           <div>◆ ${esc(ref.label)}</div>
-          <div class="sub mono" style="font-weight:400;">OpenAI ref</div>
+          <div class="sub mono" style="font-weight:400;">OpenAI ${esc(coreLbl)}</div>
         </th>`).join("") : "";
 
-      const overallRunTds = activeRunCols.map(({ r, ev }) => {
-        const cm = ev && ev.coreMetric != null ? ev.coreMetric : null;
-        if (cm == null) return `<td class="sub mono">—</td>`;
-        const isStar = Boolean(anchor && r.name === anchor.name);
-        if (isDelta && !isStar && anchorEv && anchorEv.coreMetric != null) {
-          const d = cm - anchorEv.coreMetric;
-          const cls = d >= 0 ? "delta-good" : "delta-bad";
-          return `<td class="mono ${cls}"><strong>${d >= 0 ? "+" : ""}${d.toFixed(4)}</strong></td>`;
-        }
-        const beat = cm >= DATA.gpt2CoreRef ? "heat-beat-gpt2" : "";
-        return `<td class="mono ${beat}"><strong>${cm.toFixed(4)}</strong></td>`;
-      }).join("");
-
-      const overallRefTds = showRefs ? gpt2Refs.map(ref => {
-        if (isDelta && anchorEv && anchorEv.coreMetric != null) {
-          const d = ref.coreMetric - anchorEv.coreMetric;
+      const v2RunTds = activeRunCols.map(({ r, ev }) => buildRunV2Td(r, ev, Boolean(anchor && r.name === anchor.name))).join("");
+      const v2RefTds = showRefs ? gpt2Refs.map(ref => {
+        const rv2 = getRefCoreV2Metric(ref);
+        if (rv2 == null) return `<td class="ref-col-td sub mono">—</td>`;
+        if (isDelta && anchorV2Metric != null) {
+          const d = rv2 - anchorV2Metric;
           return `<td class="ref-col-td mono sub"><strong>${d >= 0 ? "+" : ""}${d.toFixed(4)}</strong></td>`;
         }
-        return `<td class="ref-col-td mono"><strong>${ref.coreMetric.toFixed(4)}</strong></td>`;
+        return `<td class="ref-col-td mono"><strong>${rv2.toFixed(4)}</strong></td>`;
+      }).join("") : "";
+
+      const ncRunTds = activeRunCols.map(({ r, ev }) => buildRunNcTd(r, ev, Boolean(anchor && r.name === anchor.name))).join("");
+      const ncRefTds = showRefs ? gpt2Refs.map(ref => {
+        const rnc = getRefCoreNcMetric(ref);
+        if (rnc == null) return `<td class="ref-col-td sub mono">—</td>`;
+        if (isDelta && anchorNcMetric != null) {
+          const d = rnc - anchorNcMetric;
+          return `<td class="ref-col-td mono sub"><strong>${d >= 0 ? "+" : ""}${d.toFixed(4)}</strong></td>`;
+        }
+        return `<td class="ref-col-td mono"><strong>${rnc.toFixed(4)}</strong></td>`;
       }).join("") : "";
 
       const clean20RunTds = activeRunCols.map(({ r, ev }) => {
-        const c20 = ev && ev.coreCentered ? computeClean20CoreMean(ev.coreCentered) : null;
-        if (c20 == null) return `<td class="sub mono">—</td>`;
+        const activeMap = getEvalActiveTaskMap(ev);
+        const c20 = activeMap ? computeClean20CoreMean(activeMap) : null;
+        if (c20 == null) {
+          const unbackTip = (v2Mode && ((ev ? getEvalCoreNcMetric(ev) : null) ?? getRunBestCoreNc(r)) != null)
+            ? ` title="${esc(UNBACKFILLED_CORE_V2_TIP)}"`
+            : "";
+          return `<td class="sub mono"${unbackTip}>—</td>`;
+        }
         const isStar = Boolean(anchor && r.name === anchor.name);
         if (isDelta && !isStar && anchorClean20 != null) {
           const d = c20 - anchorClean20;
@@ -5808,7 +7100,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       }).join("");
 
       const clean20RefTds = showRefs ? gpt2Refs.map(ref => {
-        const refC20 = computeClean20CoreMean(ref.tasks);
+        const refC20 = computeClean20CoreMean(getRefActiveTaskMap(ref));
         if (refC20 == null) return `<td class="ref-col-td sub mono">—</td>`;
         if (isDelta && anchorClean20 != null) {
           const d = refC20 - anchorClean20;
@@ -5817,13 +7109,45 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         return `<td class="ref-col-td mono">${refC20.toFixed(4)}</td>`;
       }).join("") : "";
 
-      const beatCountTds = activeRunCols.map(({ ev }) => {
-        if (!ev || !ev.coreCentered) return `<td class="sub mono">—</td>`;
+      const clean19RunTds = activeRunCols.map(({ r, ev }) => {
+        const sharedSrc = (ev && ev.coreV2Centered && Object.keys(ev.coreV2Centered).length)
+          ? ev.coreV2Centered
+          : (ev && !ev.isChatCore ? ev.coreCentered : null);
+        const c19 = sharedSrc ? computeClean19SharedMean(sharedSrc) : null;
+        if (c19 == null) return `<td class="sub mono">—</td>`;
+        const isStar = Boolean(anchor && r.name === anchor.name);
+        if (isDelta && !isStar && anchorClean19 != null) {
+          const d = c19 - anchorClean19;
+          const cls = d >= 0 ? "delta-good" : "delta-bad";
+          return `<td class="mono ${cls}">${d >= 0 ? "+" : ""}${d.toFixed(4)}</td>`;
+        }
+        const beat = (gpt2SmallClean19 != null && c19 >= gpt2SmallClean19) ? "heat-beat-gpt2" : "";
+        return `<td class="mono ${beat}">${c19.toFixed(4)}</td>`;
+      }).join("");
+
+      const clean19RefTds = showRefs ? gpt2Refs.map(ref => {
+        const refC19 = computeClean19SharedMean(getRefActiveTaskMap(ref));
+        if (refC19 == null) return `<td class="ref-col-td sub mono">—</td>`;
+        if (isDelta && anchorClean19 != null) {
+          const d = refC19 - anchorClean19;
+          return `<td class="ref-col-td mono sub">${d >= 0 ? "+" : ""}${d.toFixed(4)}</td>`;
+        }
+        return `<td class="ref-col-td mono">${refC19.toFixed(4)}</td>`;
+      }).join("") : "";
+
+      const beatCountTds = activeRunCols.map(({ r, ev }) => {
+        const activeMap = getEvalActiveTaskMap(ev);
+        if (!activeMap) {
+          const unbackTip = (v2Mode && ((ev ? getEvalCoreNcMetric(ev) : null) ?? getRunBestCoreNc(r)) != null)
+            ? ` title="${esc(UNBACKFILLED_CORE_V2_TIP)}"`
+            : "";
+          return `<td class="sub mono"${unbackTip}>—</td>`;
+        }
         let wins = 0, tot = 0;
         sortedTasks.forEach(t => {
-          if (ev.coreCentered[t] != null && gpt2Small.tasks && gpt2Small.tasks[t] != null) {
+          if (activeMap[t] != null && gpt2SmallActiveTasks && gpt2SmallActiveTasks[t] != null) {
             tot += 1;
-            if (ev.coreCentered[t] >= gpt2Small.tasks[t]) wins += 1;
+            if (activeMap[t] >= gpt2SmallActiveTasks[t]) wins += 1;
           }
         });
         return `<td class="mono sub">${tot ? `${wins}/${tot} tasks` : "—"}</td>`;
@@ -5834,14 +7158,22 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       ).join("") : "";
 
       const taskRows = sortedTasks.map(task => {
-        const vals = activeRunCols.map(({ ev }) => (ev && ev.coreCentered && ev.coreCentered[task] != null) ? ev.coreCentered[task] : null);
+        const vals = activeRunCols.map(({ ev }) => {
+          const tm = getEvalActiveTaskMap(ev);
+          return (tm && tm[task] != null) ? tm[task] : null;
+        });
         const finite = vals.filter(v => v != null);
         const topRunVal = finite.length > 1 ? Math.max(...finite) : null;
-        const ref124 = gpt2Small.tasks ? gpt2Small.tasks[task] : null;
+        const ref124 = gpt2SmallActiveTasks ? gpt2SmallActiveTasks[task] : null;
 
-        const runTds = activeRunCols.map(({ r }, idx) => {
+        const runTds = activeRunCols.map(({ r, ev }, idx) => {
           const v = vals[idx];
-          if (v == null) return `<td class="sub mono">—</td>`;
+          if (v == null) {
+            const unbackTip = (v2Mode && ((ev ? getEvalCoreNcMetric(ev) : null) ?? getRunBestCoreNc(r)) != null)
+              ? ` title="${esc(UNBACKFILLED_CORE_V2_TIP)}"`
+              : "";
+            return `<td class="sub mono"${unbackTip}>—</td>`;
+          }
           const isStar = Boolean(anchor && r.name === anchor.name);
           if (isDelta && !isStar) {
             const av = anchorMap[task];
@@ -5856,7 +7188,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         }).join("");
 
         const refTds = showRefs ? gpt2Refs.map(ref => {
-          const rv = ref.tasks ? ref.tasks[task] : null;
+          const refMap = getRefActiveTaskMap(ref);
+          const rv = refMap ? refMap[task] : null;
           if (rv == null) return `<td class="ref-col-td sub mono">—</td>`;
           if (isDelta && anchorMap[task] != null) {
             const d = rv - anchorMap[task];
@@ -5865,20 +7198,28 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           return `<td class="ref-col-td mono">${rv.toFixed(4)}</td>`;
         }).join("") : "";
 
+        const v2TaskTag = (v2Mode && CORE_V2_SEMANTIC_TASKS.has(task))
+          ? ' <span class="scale-tag mono" title="COREv2 semantic answer extraction at true 25.0% (1/4) baseline">v2 25%</span>'
+          : "";
         return `<tr>
-          <td class="sticky-col mono" style="white-space:nowrap;font-weight:550;">${esc(task)}</td>
+          <td class="sticky-col mono" style="white-space:nowrap;font-weight:550;">${esc(task)}${v2TaskTag}</td>
           ${runTds}${refTds}
         </tr>`;
       }).join("");
 
+      const v2SummaryRow = `<tr><td class="sticky-col ${v2Mode ? "" : "sub"}" title="COREv2: Corrected 22-task DCLM CORE mean scoring extracted semantic answer strings at the true 25.0% (1/4) random baseline on commonsense_qa, bigbench_language_identification, and agi_eval_lsat_ar"><strong>COREv2 Mean (22-Task Semantic)</strong>${v2Mode ? ' <span class="pr-badge mono">ACTIVE</span>' : ""}</td>${v2RunTds}${v2RefTds}</tr>`;
+      const ncSummaryRow = `<tr><td class="sticky-col ${!v2Mode ? "" : "sub"}" title="COREnc: Unmodified upstream karpathy/nanochat 22-task CORE mean (0% letter baseline on A/B/C/D tasks) for 1:1 external comparison"><strong>COREnc Mean (nanochat Upstream)</strong>${!v2Mode ? ' <span class="pr-badge mono">ACTIVE</span>' : ""}</td>${ncRunTds}${ncRefTds}</tr>`;
+      const orderedSummaryRows = v2Mode ? `${v2SummaryRow}${ncSummaryRow}` : `${ncSummaryRow}${v2SummaryRow}`;
+
       tbl.innerHTML = `<thead><tr>
-        <th class="sticky-col">DCLM Benchmark Task (${sortedTasks.length})</th>
+        <th class="sticky-col">DCLM Benchmark Task (${sortedTasks.length} · ${esc(coreLbl)})</th>
         ${runHdrs}${refHdrs}
       </tr></thead>
       <tbody>
-        <tr><td class="sticky-col"><strong>Overall CORE Centered Mean</strong></td>${overallRunTds}${overallRefTds}</tr>
-        <tr class="clean20-row"><td class="sticky-col sub" title="Mean across the 20 DCLM CORE tasks excluding prior-sensitive boolq and commonsense_qa"><strong>Clean 20-Task Mean (ex-BoolQ, ex-CSQA)</strong></td>${clean20RunTds}${clean20RefTds}</tr>
-        <tr><td class="sticky-col sub">Tasks ≥ OpenAI GPT-2 124M</td>${beatCountTds}${beatCountRefTds}</tr>
+        ${orderedSummaryRows}
+        <tr class="clean20-row"><td class="sticky-col sub" title="Mean across the 20 DCLM CORE tasks excluding prior-sensitive boolq and commonsense_qa (under active ${esc(coreLbl)} mode)"><strong>Clean 20-Task Mean (ex-BoolQ, ex-CSQA)</strong></td>${clean20RunTds}${clean20RefTds}</tr>
+        <tr class="clean20-row"><td class="sticky-col sub" title="Shared 19-task mean excluding the 3 A/B/C/D tasks (commonsense_qa, bigbench_language_identification, agi_eval_lsat_ar) — invariant across COREv2 and COREnc"><strong>Clean 19-Task Shared Mean (ex-ABCD)</strong></td>${clean19RunTds}${clean19RefTds}</tr>
+        <tr><td class="sticky-col sub">Tasks ≥ OpenAI GPT-2 124M (${esc(coreLbl)})</td>${beatCountTds}${beatCountRefTds}</tr>
         ${taskRows}
       </tbody>`;
       bindCoreStepSelects(tbl);
@@ -6433,7 +7774,12 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (!ev) return `<span><span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span>${pBadge}<strong>${esc(r.name)}</strong>: <span class="sub">no eval</span></span>`;
         const bits = [`@${ev.step.toLocaleString()}`];
         if (ev.valBpb != null) bits.push(`bpb=${ev.valBpb.toFixed(4)}`);
-        if (ev.coreMetric != null) bits.push(`CORE=${ev.coreMetric.toFixed(4)}`);
+        const snapCoreVal = getEvalActiveCoreMetric(ev);
+        if (snapCoreVal != null) {
+          bits.push(`${activeCoreModeLabel()}=${snapCoreVal.toFixed(4)}`);
+        } else if (isCoreV2Mode() && getEvalCoreNcMetric(ev) != null) {
+          bits.push(`COREnc=${getEvalCoreNcMetric(ev).toFixed(4)}`);
+        }
         if (ev.canaryPct != null) bits.push(`Can=${ev.canaryPct.toFixed(0)}%`);
         return `<span><span class="run-dot" style="background:${runColor(r)};margin-right:4px;"></span>${pBadge}<strong>${isStar ? "★ " : ""}${esc(r.name)}</strong>: ${bits.join(" · ")}</span>`;
       }).join(" &middot; ");
@@ -6477,6 +7823,9 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         b.classList.toggle("active", b.dataset.ycap === state.yCap)
       );
       document.getElementById("wheel-zoom-btn").classList.toggle("active", Boolean(state.wheelZoom));
+      document.querySelectorAll("button[data-coremode]").forEach(b =>
+        b.classList.toggle("active", b.dataset.coremode === state.coreMetricMode)
+      );
       document.querySelectorAll("#cap-btns button[data-cap]").forEach(b =>
         b.classList.toggle("active", b.dataset.cap === state.capMode)
       );
@@ -6688,6 +8037,10 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         }, 90);
       });
 
+      document.querySelectorAll("button[data-coremode]").forEach(btn => {
+        btn.addEventListener("click", () => setCoreMetricMode(btn.dataset.coremode, true));
+      });
+
       document.querySelectorAll("#cap-btns button[data-cap]").forEach(btn => {
         btn.addEventListener("click", () => {
           state.capMode = btn.dataset.cap;
@@ -6832,10 +8185,26 @@ def generate_llm_reports(
     html_path: str | Path | None = "reports/llm_comparison.html",
     markdown_path: str | Path | None = "reports/llm_comparison.md",
     research_log_path: str | Path | None = None,
+    backfill_core: bool = False,
+    backfill_archived_steps: bool = False,
+    device: str = "cpu",
+    core_max_per_task: int = 250,
+    archive_dir: str | Path | None = None,
+    eval_bundle_dir: str | Path | None = None,
+    include_sft_backfill: bool = False,
 ) -> LLMComparisonBundle:
     """Build `LLMComparisonBundle` and write standalone HTML and Markdown comparison reports."""
     bundle = build_llm_comparison_bundle(
-        run_dirs, root=root, research_log_path=research_log_path
+        run_dirs,
+        root=root,
+        research_log_path=research_log_path,
+        backfill_core=backfill_core,
+        backfill_archived_steps=backfill_archived_steps,
+        device=device,
+        core_max_per_task=core_max_per_task,
+        archive_dir=archive_dir,
+        eval_bundle_dir=eval_bundle_dir,
+        include_sft_backfill=include_sft_backfill,
     )
     if html_path is not None:
         out_html = Path(html_path)
