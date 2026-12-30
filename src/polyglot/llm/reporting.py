@@ -1656,7 +1656,7 @@ def backfill_llm_core_for_runs(
                 include_optimizer=False,
             )
             if use_default_loader and isinstance(ckpt_cfg, PolyglotLLMConfig):
-                arch_key = json.dumps(ckpt_cfg.model.to_dict(), sort_keys=True)
+                arch_key = json.dumps(ckpt_cfg.to_dict().get("model", {}), sort_keys=True)
                 cached_model = reusable_models.get(arch_key)
                 if cached_model is None:
                     loaded_model.to(dev)
