@@ -7,8 +7,11 @@
 # 2. Check B (~36m): Full 4,000-step replay `step_056000.pt -> 60,000` comparing
 #    `val_bpb`, `val_loss`, `COREnc`, `COREv2`, and post-fusion `tok/s` & `MFU%`
 #    against the original pre-fusion PR-107 run (`metrics.jsonl`).
-# All temporary outputs live on `/run/media/th/Library/scratch/polyglot/val_replays`
-# so 0 bytes are consumed on local NVMe `/`.
+# All active `output_dir` checkpoints (`latest.pt` + same-FS `best.pt` hardlinks)
+# run on fast silent local NVMe (`.cache/polyglot/val_replays`) so the GPU never
+# blocks on synchronous USB magnetic-disk writes or contends with `tmux %3` reads;
+# temporary `.pt` files are cleaned up automatically once `validation_summary.json`
+# is recorded.
 # ==============================================================================
 set -euo pipefail
 
@@ -17,14 +20,19 @@ export CUDA_DEVICE_ORDER=PCI_BUS_ID
 export CUDA_VISIBLE_DEVICES=0
 export PYTHONDONTWRITEBYTECODE=1
 
-SRC_CKPT="/run/media/th/Library/scratch/polyglot/checkpoints_llm/llm_235m_d16_k2_equimuon_chefs_torch_60k/step_056000.pt"
-REPLAY_ROOT="/run/media/th/Library/scratch/polyglot/val_replays"
+ARCHIVE_SRC_CKPT="/run/media/th/Library/scratch/polyglot/checkpoints_llm/llm_235m_d16_k2_equimuon_chefs_torch_60k/step_056000.pt"
+REPLAY_ROOT="/home/th/src/polyglot/.cache/polyglot/val_replays"
+SRC_CKPT="${REPLAY_ROOT}/step_056000_nvme.pt"
 DIR_FULL="${REPLAY_ROOT}/pr107_56000_56020_full"
 DIR_SPLIT="${REPLAY_ROOT}/pr107_56000_56020_split"
 DIR_60K="${REPLAY_ROOT}/pr107_56k_60k_fused"
 
-rm -rf "${DIR_FULL}" "${DIR_SPLIT}" "${DIR_60K}"
+rm -rf "${DIR_FULL}" "${DIR_SPLIT}" "${DIR_60K}" /run/media/th/Library/scratch/polyglot/val_replays
 mkdir -p "${REPLAY_ROOT}"
+if [[ ! -f "${SRC_CKPT}" ]]; then
+  echo "[Staging] Copying step_056000.pt once sequentially to local NVMe scratch..."
+  cp -f "${ARCHIVE_SRC_CKPT}" "${SRC_CKPT}"
+fi
 
 echo "======================================================================"
 echo "[Check A] 0-ULP Fused Stop/Resume Bit-Parity on 235M PR-107 (56000->56020)"
@@ -73,7 +81,7 @@ echo "======================================================================"
 from pathlib import Path
 import torch
 
-root = Path("/run/media/th/Library/scratch/polyglot/val_replays")
+root = Path("/home/th/src/polyglot/.cache/polyglot/val_replays")
 a = torch.load(root / "pr107_56000_56020_full" / "latest.pt", map_location="cpu", weights_only=False)
 b = torch.load(root / "pr107_56000_56020_split" / "latest.pt", map_location="cpu", weights_only=False)
 assert a["step"] == b["step"] == 56020, (a["step"], b["step"])
@@ -106,7 +114,7 @@ import json
 from pathlib import Path
 
 orig_p = Path("checkpoints_llm/llm_235m_d16_k2_equimuon_chefs_torch_60k/metrics.jsonl")
-rep_p = Path("/run/media/th/Library/scratch/polyglot/val_replays/pr107_56k_60k_fused/metrics.jsonl")
+rep_p = Path("/home/th/src/polyglot/.cache/polyglot/val_replays/pr107_56k_60k_fused/metrics.jsonl")
 
 def load_evals(p: Path):
     ev = {}
@@ -158,5 +166,11 @@ for s in sorted(set(orig_ev) & set(rep_ev)):
 
 out_json = rep_p.parent / "validation_summary.json"
 out_json.write_text(json.dumps(summary, indent=2) + "\n")
-print(f"[DONE] Saved validation summary to {out_json}")
+rep_report_dir = Path("reports/pr107_fused_replay")
+rep_report_dir.mkdir(parents=True, exist_ok=True)
+(rep_report_dir / "validation_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+print(f"[DONE] Saved validation summary to {rep_report_dir / 'validation_summary.json'}")
 PYEOF
+
+rm -f "${SRC_CKPT}" "${DIR_60K}/best.pt" "${DIR_60K}/best_core.pt" "${DIR_60K}/latest.pt"
+echo "[CLEANUP] Removed temporary NVMe .pt weights; metrics.jsonl & validation_summary.json preserved."
