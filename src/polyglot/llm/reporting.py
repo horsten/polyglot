@@ -321,6 +321,7 @@ class LLMEvalPoint:
     adamw_frob: float | None = None
     core_metric: float | None = None
     core_centered: dict[str, float] = field(default_factory=dict)
+    has_core_eval: bool = False
     canary_mastery_pct: float | None = None
     canary_category_scores: dict[str, float] = field(default_factory=dict)
     completions: dict[str, str] = field(default_factory=dict)
@@ -1140,15 +1141,43 @@ def _parse_single_llm_run(
                             if fv is not None:
                                 cat_scores[str(ck)] = fv
 
+                raw_core_metric = _opt_float(row.get("core_metric"))
                 raw_core_centered = row.get("core_centered")
-                core_centered: dict[str, float] = (
-                    dict(prev_ev.core_centered) if prev_ev is not None else {}
-                )
+                fresh_core_centered: dict[str, float] = {}
                 if isinstance(raw_core_centered, dict):
                     for tk, tv in raw_core_centered.items():
                         fv = _opt_float(tv)
                         if fv is not None:
-                            core_centered[str(tk)] = fv
+                            fresh_core_centered[str(tk)] = fv
+
+                row_has_core = bool(fresh_core_centered) and raw_core_metric is not None
+                if not row_has_core and bool(fresh_core_centered) and "core_metric" not in row:
+                    raw_core_metric = round(
+                        sum(fresh_core_centered.values()) / len(fresh_core_centered), 5
+                    )
+                    row_has_core = True
+
+                if row_has_core:
+                    core_centered = (
+                        {**prev_ev.core_centered, **fresh_core_centered}
+                        if (prev_ev is not None and prev_ev.has_core_eval)
+                        else fresh_core_centered
+                    )
+                    merged_core_metric = raw_core_metric
+                    has_core_eval = True
+                elif prev_ev is not None and prev_ev.has_core_eval:
+                    core_centered = dict(prev_ev.core_centered)
+                    merged_core_metric = prev_ev.core_metric
+                    has_core_eval = True
+                else:
+                    # Ignore forward-filled core_centered dicts on non-CORE eval rows
+                    core_centered = {}
+                    merged_core_metric = (
+                        raw_core_metric
+                        if raw_core_metric is not None
+                        else (prev_ev.core_metric if prev_ev is not None else None)
+                    )
+                    has_core_eval = False
 
                 raw_gains = row.get("loop_gains")
                 loop_gains = (
@@ -1225,11 +1254,9 @@ def _parse_single_llm_run(
                     lr_adamw=_pick(lr_a, prev_ev.lr_adamw if prev_ev else None),
                     muon_frob=_pick(m_frob, prev_ev.muon_frob if prev_ev else None),
                     adamw_frob=_pick(a_frob, prev_ev.adamw_frob if prev_ev else None),
-                    core_metric=_pick(
-                        _opt_float(row.get("core_metric")),
-                        prev_ev.core_metric if prev_ev else None,
-                    ),
+                    core_metric=merged_core_metric,
                     core_centered=core_centered,
+                    has_core_eval=has_core_eval,
                     canary_mastery_pct=mastery_pct,
                     canary_category_scores=cat_scores,
                     completions=merged_comp,
@@ -2340,8 +2367,17 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
             }
             for pt in r.train_points.values()
         ]
+        any_flagged_core = any(ev.has_core_eval for ev in r.evals.values())
         evals_dict: dict[str, Any] = {}
+        core_snapshots: list[dict[str, Any]] = []
+        prev_fallback_sig: tuple[float, tuple[tuple[str, float], ...]] | None = None
         for step, ev in r.evals.items():
+            is_true_core = bool(ev.has_core_eval and ev.core_centered)
+            if not any_flagged_core and ev.core_metric is not None and ev.core_centered:
+                sig = (round(float(ev.core_metric), 6), tuple(sorted(ev.core_centered.items())))
+                if sig != prev_fallback_sig:
+                    is_true_core = True
+                    prev_fallback_sig = sig
             evals_dict[str(step)] = {
                 "step": ev.step,
                 "epoch": ev.epoch,
@@ -2359,13 +2395,25 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
                 "muonFrob": ev.muon_frob,
                 "adamwFrob": ev.adamw_frob,
                 "coreMetric": ev.core_metric,
-                "coreCentered": ev.core_centered,
+                "coreCentered": ev.core_centered if is_true_core else {},
+                "hasCore": is_true_core,
                 "canaryPct": ev.canary_mastery_pct,
                 "canaryCatScores": ev.canary_category_scores,
                 "completions": ev.completions,
                 "hits": ev.completion_hits,
                 "loopGains": ev.loop_gains,
             }
+            if is_true_core:
+                core_snapshots.append(
+                    {
+                        "step": ev.step,
+                        "tokens": ev.tokens_seen,
+                        "flops": ev.flops_so_far,
+                        "valBpb": ev.val_bpb,
+                        "valLoss": ev.val_loss,
+                        "coreMetric": ev.core_metric,
+                    }
+                )
         runs_json.append(
             {
                 "name": r.name,
@@ -2402,6 +2450,7 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
                 "parentRun": r.parent_run,
                 "lineageChain": r.lineage_chain,
                 "featureTags": r.feature_tags,
+                "coreSnapshots": core_snapshots,
                 "trainPoints": train_list,
                 "evals": evals_dict,
             }
@@ -2948,6 +2997,26 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
     }
     .heat-beat-gpt2 { background: rgba(16, 185, 129, 0.09); }
     .heat-top-task { background: rgba(16, 185, 129, 0.18); font-weight: 700; color: var(--good-fg); }
+    .core-step-select {
+      padding: 2px 5px; font-size: 11px; border-radius: 5px;
+      background: var(--code-bg); color: var(--text); border: 1px solid var(--border);
+      max-width: 215px; cursor: pointer;
+    }
+    .core-step-select.is-custom-step {
+      border-color: var(--accent); color: var(--info-fg); background: var(--info-bg); font-weight: 600;
+    }
+    .core-approx-badge {
+      display: inline-block; font-size: 10px; font-weight: 650; padding: 0 4.5px; border-radius: 4px;
+      background: var(--warn-bg); color: var(--warn-fg); border: 1px solid rgba(251, 191, 36, 0.3);
+      white-space: nowrap;
+    }
+    .clean20-row td {
+      background: rgba(56, 189, 248, 0.045);
+      font-size: 11.8px;
+    }
+    .clean20-row td.sticky-col {
+      background: var(--surface);
+    }
   </style>
 </head>
 <body>
@@ -3152,6 +3221,11 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
               <button type="button" data-clayout="top" class="mini-btn active" title="Show ★ reference + live runs + top CORE runs (fits without horizontal scroll)">Top / Pinned Runs</button>
               <button type="button" data-clayout="all_cols" class="mini-btn" title="Show all currently visible runs as columns">All Selected</button>
               <button type="button" data-clayout="transposed" class="mini-btn" title="Flip Runs & GPT-2 References as rows × 22 compact task columns">Transposed (Runs as Rows)</button>
+            </div>
+            <div class="btn-group" id="core-step-align-group">
+              <label class="sub" for="core-align-select" style="font-weight:600;">Align Steps:</label>
+              <select id="core-align-select" class="mono" title="Align all visible runs to Best CORE, Latest CORE, or a shared milestone step"></select>
+              <button type="button" id="core-reset-best-btn" class="mini-btn" style="display:none;" title="Reset every run in the CORE matrix back to ★ Best CORE">Reset All → Best</button>
             </div>
             <button type="button" id="core-gpt2-btn" class="mini-btn active" title="Show/hide OpenAI GPT-2 124M / 355M / 774M / 1.5B reference benchmarks">GPT-2 Tiers (4)</button>
             <div class="btn-group" id="core-valmode-btns">
@@ -3369,6 +3443,9 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         showGpt2CoreRefs: true,
         coreValMode: "raw",
         coreTaskSort: "default",
+        coreStepByRun: {},
+        coreApproxTargetByRun: {},
+        coreAlignMode: "best",
         canaryLayout: "cards",
         catFilter: "all",
         statusFilter: "all",
@@ -3441,6 +3518,38 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (["default", "star_desc", "star_asc", "vs_gpt2", "spread_desc"].includes(s.coreTaskSort)) {
           state.coreTaskSort = s.coreTaskSort;
         }
+        if (s.coreStepByRun && typeof s.coreStepByRun === "object") {
+          const restoredSteps = {};
+          Object.keys(s.coreStepByRun).forEach(rName => {
+            const runObj = RUN_BY_NAME[rName];
+            if (!runObj) return;
+            const rawChoice = String(s.coreStepByRun[rName] || "best");
+            if (rawChoice === "best") return;
+            const coreEvs = getRunCoreEvals(runObj);
+            if (!coreEvs.length) return;
+            if (rawChoice === "latest") {
+              restoredSteps[rName] = "latest";
+            } else if (/^\d+$/.test(rawChoice) && coreEvs.some(e => String(e.step) === rawChoice)) {
+              restoredSteps[rName] = rawChoice;
+            }
+            // Non-existent saved step numbers gracefully fall back to "best" (omitted)
+          });
+          state.coreStepByRun = restoredSteps;
+          state.coreApproxTargetByRun = {};
+          if (typeof s.coreAlignMode === "string" && (s.coreAlignMode === "best" || s.coreAlignMode === "latest" || s.coreAlignMode === "custom" || /^step:\d+$/.test(s.coreAlignMode))) {
+            state.coreAlignMode = Object.keys(restoredSteps).length === 0 ? "best" : s.coreAlignMode;
+          } else {
+            state.coreAlignMode = Object.keys(restoredSteps).length === 0 ? "best" : "custom";
+          }
+          if (state.coreAlignMode.startsWith("step:")) {
+            const alignedTarget = Number(state.coreAlignMode.slice(5));
+            Object.keys(restoredSteps).forEach(rName => {
+              if (Number(restoredSteps[rName]) !== alignedTarget) {
+                state.coreApproxTargetByRun[rName] = alignedTarget;
+              }
+            });
+          }
+        }
         if (["cards", "table"].includes(s.canaryLayout)) state.canaryLayout = s.canaryLayout;
         if (typeof s.catFilter === "string") state.catFilter = s.catFilter;
         if (["all", "differs", "pass", "fail"].includes(s.statusFilter)) state.statusFilter = s.statusFilter;
@@ -3501,6 +3610,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           showGpt2CoreRefs: state.showGpt2CoreRefs,
           coreValMode: state.coreValMode,
           coreTaskSort: state.coreTaskSort,
+          coreStepByRun: state.coreStepByRun,
+          coreAlignMode: state.coreAlignMode,
           canaryLayout: state.canaryLayout,
           catFilter: state.catFilter,
           statusFilter: state.statusFilter,
@@ -5181,11 +5292,213 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       });
     }
 
-    /* TAB 2: 22-Task DCLM CORE Matrix with 4 GPT-2 Tiers, Sticky Column & Transposed Mode */
+    /* TAB 2: 22-Task DCLM CORE Matrix with Per-Run Step Selector, Clean-20 Row, 4 GPT-2 Tiers & Transposed Mode */
+    const CORE_NOISY_PRIOR_TASKS = new Set(["boolq", "commonsense_qa"]);
+
+    function getRunCoreEvals(run) {
+      if (!run || !run.evals) return [];
+      const allEvs = Object.values(run.evals);
+      const flagged = allEvs.filter(
+        e => e.hasCore === true && e.coreCentered && Object.keys(e.coreCentered).length > 0
+      );
+      if (flagged.length) {
+        return flagged.sort((a, b) => a.step - b.step);
+      }
+      // Fallback safety for legacy payloads without explicit hasCore flags (deduplicating forward-fills)
+      const candidates = allEvs
+        .filter(e => e.coreMetric != null && e.coreCentered && Object.keys(e.coreCentered).length > 0)
+        .sort((a, b) => a.step - b.step);
+      if (candidates.length <= 1) return candidates;
+      const deduped = [candidates[0]];
+      for (let i = 1; i < candidates.length; i++) {
+        const prev = deduped[deduped.length - 1];
+        const cur = candidates[i];
+        const sameMetric = Math.abs((cur.coreMetric ?? 0) - (prev.coreMetric ?? 0)) < 1e-9;
+        const sameTasks = sameMetric && JSON.stringify(cur.coreCentered) === JSON.stringify(prev.coreCentered);
+        if (!sameTasks) deduped.push(cur);
+      }
+      return deduped;
+    }
+
     function getBestCoreEval(run) {
-      const evs = Object.values(run.evals || {}).filter(e => e.coreCentered && Object.keys(e.coreCentered).length);
+      const evs = getRunCoreEvals(run);
       if (!evs.length) return null;
-      return [...evs].sort((a, b) => (b.coreMetric ?? -9) - (a.coreMetric ?? -9))[0];
+      return [...evs].sort((a, b) => ((b.coreMetric ?? -9) - (a.coreMetric ?? -9)) || (b.step - a.step))[0];
+    }
+
+    function resolveRunCoreSelection(run) {
+      const evs = getRunCoreEvals(run);
+      if (!evs.length) {
+        return { selValue: "best", ev: null, bestEv: null, latestEv: null, evs: [], approxTarget: null };
+      }
+      const bestEv = [...evs].sort((a, b) => ((b.coreMetric ?? -9) - (a.coreMetric ?? -9)) || (b.step - a.step))[0];
+      const latestEv = evs[evs.length - 1];
+      const rawChoice = (state.coreStepByRun && state.coreStepByRun[run.name]) || "best";
+      const approxTarget = (state.coreApproxTargetByRun && state.coreApproxTargetByRun[run.name]) || null;
+
+      if (rawChoice === "latest") {
+        return { selValue: "latest", ev: latestEv, bestEv, latestEv, evs, approxTarget: null };
+      }
+      if (rawChoice !== "best" && /^\d+$/.test(String(rawChoice))) {
+        const targetStep = Number(rawChoice);
+        const exact = evs.find(e => e.step === targetStep);
+        if (exact) {
+          return { selValue: String(exact.step), ev: exact, bestEv, latestEv, evs, approxTarget };
+        }
+      }
+      return { selValue: "best", ev: bestEv, bestEv, latestEv, evs, approxTarget: null };
+    }
+
+    function computeClean20CoreMean(taskMap) {
+      if (!taskMap || typeof taskMap !== "object") return null;
+      let sum = 0.0, cnt = 0;
+      Object.keys(taskMap).forEach(k => {
+        if (CORE_NOISY_PRIOR_TASKS.has(k)) return;
+        const v = taskMap[k];
+        if (typeof v === "number" && Number.isFinite(v)) {
+          sum += v;
+          cnt += 1;
+        }
+      });
+      return cnt > 0 ? (sum / cnt) : null;
+    }
+
+    function renderRunCoreStepSelectHtml(run, sel, compact = false) {
+      if (!sel || !sel.evs || !sel.evs.length) {
+        return `<div class="sub mono" style="font-weight:400;font-size:11px;">no CORE eval · ${esc(fmtParamsBadge(run))}</div>`;
+      }
+      const isCustom = sel.selValue !== "best";
+      const bestScore = sel.bestEv && sel.bestEv.coreMetric != null ? sel.bestEv.coreMetric.toFixed(4) : "—";
+      const latestScore = sel.latestEv && sel.latestEv.coreMetric != null ? sel.latestEv.coreMetric.toFixed(4) : "—";
+      const bestOpt = `<option value="best" ${sel.selValue === "best" ? "selected" : ""}>★ Best CORE (@${sel.bestEv.step.toLocaleString()} · ${bestScore})</option>`;
+      const latestOpt = `<option value="latest" ${sel.selValue === "latest" ? "selected" : ""}>Latest CORE (@${sel.latestEv.step.toLocaleString()} · ${latestScore})</option>`;
+      const stepOpts = sel.evs.map(e => {
+        const sc = e.coreMetric != null ? e.coreMetric.toFixed(4) : "—";
+        const starMark = (sel.bestEv && e.step === sel.bestEv.step) ? " ★" : "";
+        return `<option value="${e.step}" ${sel.selValue === String(e.step) ? "selected" : ""}>@${e.step.toLocaleString()} · ${sc}${starMark}</option>`;
+      }).join("");
+      const approxHtml = sel.approxTarget != null && sel.ev && sel.ev.step !== sel.approxTarget
+        ? ` <span class="core-approx-badge mono" title="Exact @${Number(sel.approxTarget).toLocaleString()} was not a CORE eval on ${esc(run.name)}; snapped to nearest CORE step @${sel.ev.step.toLocaleString()}">≈@${(sel.ev.step / 1000).toFixed(sel.ev.step % 1000 === 0 ? 0 : 1)}k</span>`
+        : "";
+      const pBadge = fmtParamsBadge(run);
+      const bpbMeta = sel.ev && sel.ev.valBpb != null ? ` · ${sel.ev.valBpb.toFixed(4)} bpb` : "";
+      if (compact) {
+        return `<span style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;">
+          <select class="core-step-select mono ${isCustom ? "is-custom-step" : ""}" data-core-run-step="${esc(run.name)}" title="Choose CORE evaluation step for ${esc(run.name)} (${sel.evs.length} CORE checkpoints)">
+            ${bestOpt}${latestOpt}<optgroup label="Evaluated CORE Steps (${sel.evs.length})">${stepOpts}</optgroup>
+          </select>${approxHtml}
+        </span>`;
+      }
+      return `<div style="margin-top:3px;display:flex;flex-direction:column;gap:2px;align-items:flex-start;">
+        <div style="display:flex;align-items:center;gap:3px;flex-wrap:wrap;max-width:100%;">
+          <select class="core-step-select mono ${isCustom ? "is-custom-step" : ""}" data-core-run-step="${esc(run.name)}" title="Choose CORE evaluation step for ${esc(run.name)} (${sel.evs.length} CORE checkpoints)">
+            ${bestOpt}${latestOpt}<optgroup label="Evaluated CORE Steps (${sel.evs.length})">${stepOpts}</optgroup>
+          </select>${approxHtml}
+        </div>
+        <div class="sub mono" style="font-weight:400;font-size:10.8px;">${esc(pBadge + bpbMeta)}</div>
+      </div>`;
+    }
+
+    function applyGlobalCoreStepAlignment(mode) {
+      if (mode === "best") {
+        state.coreStepByRun = {};
+        state.coreApproxTargetByRun = {};
+        state.coreAlignMode = "best";
+      } else if (mode === "latest") {
+        const vis = visibleRuns();
+        vis.forEach(r => {
+          if (getRunCoreEvals(r).length) state.coreStepByRun[r.name] = "latest";
+        });
+        state.coreApproxTargetByRun = {};
+        state.coreAlignMode = "latest";
+      } else if (typeof mode === "string" && mode.startsWith("step:")) {
+        const target = Number(mode.slice(5));
+        if (!Number.isFinite(target) || target <= 0) return;
+        const vis = visibleRuns();
+        vis.forEach(r => {
+          const evs = getRunCoreEvals(r);
+          if (!evs.length) return;
+          const exact = evs.find(e => e.step === target);
+          if (exact) {
+            state.coreStepByRun[r.name] = String(exact.step);
+            delete state.coreApproxTargetByRun[r.name];
+          } else {
+            const le = evs.filter(e => e.step <= target);
+            const chosen = le.length ? le[le.length - 1] : evs[0];
+            state.coreStepByRun[r.name] = String(chosen.step);
+            state.coreApproxTargetByRun[r.name] = target;
+          }
+        });
+        state.coreAlignMode = mode;
+      } else {
+        state.coreAlignMode = "custom";
+      }
+      savePersistedState();
+      renderCoreTable();
+    }
+
+    function syncCoreAlignmentControls(visOrdered, selByRun) {
+      const alignSel = document.getElementById("core-align-select");
+      const resetBtn = document.getElementById("core-reset-best-btn");
+      const stepCounts = new Map();
+      let visWithCore = 0;
+      visOrdered.forEach(r => {
+        const s = selByRun.get(r.name);
+        if (!s || !s.evs.length) return;
+        visWithCore += 1;
+        s.evs.forEach(e => {
+          stepCounts.set(e.step, (stepCounts.get(e.step) || 0) + 1);
+        });
+      });
+
+      const anyCustom = Object.keys(state.coreStepByRun || {}).some(k => state.coreStepByRun[k] && state.coreStepByRun[k] !== "best");
+      resetBtn.style.display = anyCustom ? "inline-flex" : "none";
+
+      let milestoneSteps = Array.from(stepCounts.keys()).sort((a, b) => a - b);
+      if (milestoneSteps.length > 42) {
+        milestoneSteps = milestoneSteps.filter(
+          st => (stepCounts.get(st) || 0) >= 2 || st % 4000 === 0 || st % 5000 === 0 || st % 6000 === 0
+        );
+      }
+
+      let activeMode = anyCustom ? (state.coreAlignMode || "custom") : "best";
+      if (activeMode.startsWith("step:")) {
+        const tStep = Number(activeMode.slice(5));
+        if (!stepCounts.has(tStep)) activeMode = "custom";
+      }
+
+      const stepOptionsHtml = milestoneSteps.map(st => {
+        const val = `step:${st}`;
+        const cnt = stepCounts.get(st) || 0;
+        const suffix = visWithCore > 1 ? ` (${cnt}/${visWithCore} runs)` : "";
+        return `<option value="${val}" ${activeMode === val ? "selected" : ""}>@${st.toLocaleString()}${suffix}</option>`;
+      }).join("");
+
+      alignSel.innerHTML =
+        `<option value="best" ${activeMode === "best" ? "selected" : ""}>Per-Run: ★ Best CORE (Default)</option>` +
+        (activeMode === "custom" ? `<option value="custom" selected>Per-Run: Custom Steps</option>` : "") +
+        `<option value="latest" ${activeMode === "latest" ? "selected" : ""}>All → Latest CORE</option>` +
+        (stepOptionsHtml ? `<optgroup label="Align Visible Runs to Step">${stepOptionsHtml}</optgroup>` : "");
+    }
+
+    function bindCoreStepSelects(tbl) {
+      tbl.querySelectorAll("select[data-core-run-step]").forEach(selEl => {
+        selEl.addEventListener("change", () => {
+          const rName = selEl.dataset.coreRunStep;
+          const val = selEl.value;
+          if (!rName) return;
+          if (val === "best") {
+            delete state.coreStepByRun[rName];
+          } else {
+            state.coreStepByRun[rName] = val;
+          }
+          delete state.coreApproxTargetByRun[rName];
+          const stillCustom = Object.keys(state.coreStepByRun).some(k => state.coreStepByRun[k] && state.coreStepByRun[k] !== "best");
+          state.coreAlignMode = stillCustom ? "custom" : "best";
+          savePersistedState();
+          renderCoreTable();
+        });
+      });
     }
 
     function shortTaskLabel(t) {
@@ -5202,9 +5515,28 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const banner = document.getElementById("core-ref-banner");
       const gpt2Refs = Array.isArray(DATA.gpt2CoreRefs) ? DATA.gpt2CoreRefs : [];
       const gpt2Small = gpt2Refs[0] || { label: "GPT-2 124M", coreMetric: DATA.gpt2CoreRef, tasks: {} };
+      const gpt2SmallClean20 = computeClean20CoreMean(gpt2Small.tasks);
 
       const visOrdered = orderedVisibleRuns();
-      const beat124Count = visOrdered.filter(r => (r.bestCoreMetric ?? -9) >= DATA.gpt2CoreRef).length;
+      const selByRun = new Map();
+      visOrdered.forEach(r => selByRun.set(r.name, resolveRunCoreSelection(r)));
+      const anchor = getAnchorRun();
+      if (anchor && !selByRun.has(anchor.name)) {
+        selByRun.set(anchor.name, resolveRunCoreSelection(anchor));
+      }
+
+      syncCoreAlignmentControls(visOrdered, selByRun);
+
+      const beat124Count = visOrdered.filter(r => {
+        const ev = selByRun.get(r.name)?.ev;
+        const cm = ev && ev.coreMetric != null ? ev.coreMetric : (r.bestCoreMetric ?? -9);
+        return cm >= DATA.gpt2CoreRef;
+      }).length;
+      const customVisCount = visOrdered.filter(r => (selByRun.get(r.name)?.selValue || "best") !== "best").length;
+      const customNoteHtml = customVisCount > 0
+        ? ` <span class="badge-warn-pill">${customVisCount} custom step${customVisCount === 1 ? "" : "s"} active</span>`
+        : "";
+
       banner.innerHTML = `
         <div>
           <strong>OpenAI GPT-2 Reference Ladder:</strong>
@@ -5214,7 +5546,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           XL 1.5B = <strong>${DATA.gpt2XlCoreRef.toFixed(4)}</strong>
         </div>
         <div>
-          <span class="badge-hit">${beat124Count}/${visOrdered.length} visible runs ≥ GPT-2 124M</span>
+          <span class="badge-hit">${beat124Count}/${visOrdered.length} visible runs ≥ GPT-2 124M</span>${customNoteHtml}
         </div>`;
 
       const allTasks = (DATA.coreTasks && DATA.coreTasks.length)
@@ -5226,11 +5558,15 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         return;
       }
 
-      const anchor = getAnchorRun();
-      const anchorEv = anchor ? getBestCoreEval(anchor) : null;
+      const anchorSel = anchor ? selByRun.get(anchor.name) : null;
+      const anchorEv = anchorSel ? anchorSel.ev : null;
       const anchorMap = (anchorEv && anchorEv.coreCentered) ? anchorEv.coreCentered : {};
+      const anchorClean20 = computeClean20CoreMean(anchorMap);
 
-      let activeRunCols = visOrdered.map(r => ({ r, ev: getBestCoreEval(r) }));
+      let activeRunCols = visOrdered.map(r => {
+        const sel = selByRun.get(r.name);
+        return { r, ev: sel ? sel.ev : null, sel };
+      });
       if (state.coreLayout === "top" && activeRunCols.length > 8) {
         const pinned = [];
         const seen = new Set();
@@ -5239,14 +5575,17 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         };
         pushUnique(activeRunCols.find(x => anchor && x.r.name === anchor.name));
         activeRunCols.filter(x => x.r.isActive).forEach(pushUnique);
+        activeRunCols.filter(x => x.sel && x.sel.selValue !== "best").forEach(item => {
+          if (pinned.length < 10) pushUnique(item);
+        });
         [...activeRunCols]
-          .sort((a, b) => ((b.ev && b.ev.coreMetric) ?? -9) - ((a.ev && a.ev.coreMetric) ?? -9))
+          .sort((a, b) => ((b.ev && b.ev.coreMetric) ?? b.r.bestCoreMetric ?? -9) - ((a.ev && a.ev.coreMetric) ?? a.r.bestCoreMetric ?? -9))
           .slice(0, 8)
           .forEach(item => { if (pinned.length < 8) pushUnique(item); });
         activeRunCols = pinned;
       }
 
-      // Sort tasks
+      // Sort tasks based on active per-run selected CORE evaluations
       const sortedTasks = [...allTasks].sort((ta, tb) => {
         if (state.coreTaskSort === "star_desc") {
           return (anchorMap[tb] ?? -9) - (anchorMap[ta] ?? -9);
@@ -5261,7 +5600,9 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         }
         if (state.coreTaskSort === "spread_desc") {
           const spread = t => {
-            const vs = visOrdered.map(r => { const e = getBestCoreEval(r); return e && e.coreCentered ? e.coreCentered[t] : null; }).filter(v => v != null);
+            const vs = visOrdered
+              .map(r => { const e = selByRun.get(r.name)?.ev; return e && e.coreCentered ? e.coreCentered[t] : null; })
+              .filter(v => v != null);
             return vs.length > 1 ? (Math.max(...vs) - Math.min(...vs)) : 0;
           };
           return spread(tb) - spread(ta);
@@ -5273,20 +5614,28 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const showRefs = state.showGpt2CoreRefs;
 
       if (state.coreLayout === "transposed") {
-        // Runs (and optional GPT-2 refs) as rows × Overall CORE + 22 compact task columns
+        // Runs (and optional GPT-2 refs) as rows × Overall CORE + Clean 20-Task Mean + 22 compact task columns
         const taskThs = sortedTasks.map(t =>
           `<th class="mono" title="${esc(t)}" style="font-size:10.5px;white-space:nowrap;">${esc(shortTaskLabel(t))}</th>`
         ).join("");
 
         const runRowsHtml = visOrdered.map(r => {
-          const ev = getBestCoreEval(r);
+          const sel = selByRun.get(r.name);
+          const ev = sel ? sel.ev : null;
           const isStar = Boolean(anchor && r.name === anchor.name);
           const cm = ev && ev.coreMetric != null ? ev.coreMetric : null;
+          const c20 = ev && ev.coreCentered ? computeClean20CoreMean(ev.coreCentered) : null;
           const overallCell = cm != null
             ? (isDelta && anchorEv && anchorEv.coreMetric != null && !isStar
                 ? `<span class="${cm - anchorEv.coreMetric >= 0 ? "delta-good" : "delta-bad"}">${cm - anchorEv.coreMetric >= 0 ? "+" : ""}${(cm - anchorEv.coreMetric).toFixed(4)}</span>`
                 : `<strong>${cm.toFixed(4)}</strong>`)
             : "—";
+          const clean20Cell = c20 != null
+            ? (isDelta && anchorClean20 != null && !isStar
+                ? `<span class="${c20 - anchorClean20 >= 0 ? "delta-good" : "delta-bad"}">${c20 - anchorClean20 >= 0 ? "+" : ""}${(c20 - anchorClean20).toFixed(4)}</span>`
+                : c20.toFixed(4))
+            : "—";
+          const stepLbl = ev ? `@${ev.step.toLocaleString()}` : "";
           const cells = sortedTasks.map(t => {
             const v = ev && ev.coreCentered ? ev.coreCentered[t] : null;
             if (v == null) return `<td class="sub mono">—</td>`;
@@ -5296,10 +5645,10 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
               if (av == null) return `<td class="sub mono">—</td>`;
               const d = v - av;
               const cls = d > 0.005 ? "delta-good" : (d < -0.005 ? "delta-bad" : "sub");
-              return `<td class="mono ${cls}" title="${esc(r.name)} · ${esc(t)}: ${v.toFixed(4)} (Δ=${d >= 0 ? "+" : ""}${d.toFixed(4)})">${d >= 0 ? "+" : ""}${d.toFixed(3)}</td>`;
+              return `<td class="mono ${cls}" title="${esc(r.name)} (${stepLbl}) · ${esc(t)}: ${v.toFixed(4)} (Δ=${d >= 0 ? "+" : ""}${d.toFixed(4)})">${d >= 0 ? "+" : ""}${d.toFixed(3)}</td>`;
             }
             const beatCls = (ref124 != null && v >= ref124) ? "heat-beat-gpt2" : "";
-            return `<td class="mono ${beatCls}" title="${esc(r.name)} · ${esc(t)}: ${v.toFixed(4)}">${v.toFixed(3)}</td>`;
+            return `<td class="mono ${beatCls}" title="${esc(r.name)} (${stepLbl}) · ${esc(t)}: ${v.toFixed(4)}">${v.toFixed(3)}</td>`;
           }).join("");
 
           return `<tr>
@@ -5307,14 +5656,24 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
               <span class="run-dot" style="background:${runColor(r)};margin-right:5px;"></span>
               ${prBadgeHtml(r)}
               <strong style="margin-left:3px;">${isStar ? '<span style="color:var(--run-star)">★ </span>' : ""}${esc(r.name)}</strong>
-              ${ev ? `<span class="sub mono">@${ev.step}</span>` : ""}
+              ${renderRunCoreStepSelectHtml(r, sel, true)}
             </td>
             <td class="mono ${cm != null && cm >= DATA.gpt2CoreRef ? "heat-beat-gpt2" : ""}">${overallCell}</td>
+            <td class="mono ${c20 != null && gpt2SmallClean20 != null && c20 >= gpt2SmallClean20 ? "heat-beat-gpt2" : ""}">${clean20Cell}</td>
             ${cells}
           </tr>`;
         }).join("");
 
         const refRowsHtml = showRefs ? gpt2Refs.map(ref => {
+          const refC20 = computeClean20CoreMean(ref.tasks);
+          const refOverall = (isDelta && anchorEv && anchorEv.coreMetric != null)
+            ? `${ref.coreMetric - anchorEv.coreMetric >= 0 ? "+" : ""}${(ref.coreMetric - anchorEv.coreMetric).toFixed(4)}`
+            : `<strong>${ref.coreMetric.toFixed(4)}</strong>`;
+          const refCleanCell = refC20 == null
+            ? "—"
+            : ((isDelta && anchorClean20 != null)
+                ? `${refC20 - anchorClean20 >= 0 ? "+" : ""}${(refC20 - anchorClean20).toFixed(4)}`
+                : refC20.toFixed(4));
           const cells = sortedTasks.map(t => {
             const v = ref.tasks ? ref.tasks[t] : null;
             if (v == null) return `<td class="ref-col-td sub mono">—</td>`;
@@ -5326,7 +5685,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           }).join("");
           return `<tr>
             <td class="sticky-col ref-col-td" style="white-space:nowrap;"><strong>◆ ${esc(ref.label)}</strong> <span class="sub mono">(OpenAI)</span></td>
-            <td class="ref-col-td mono"><strong>${ref.coreMetric.toFixed(4)}</strong></td>
+            <td class="ref-col-td mono">${refOverall}</td>
+            <td class="ref-col-td mono">${refCleanCell}</td>
             ${cells}
           </tr>`;
         }).join("") : "";
@@ -5334,17 +5694,19 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         tbl.innerHTML = `<thead><tr>
           <th class="sticky-col">Run / Reference Model</th>
           <th>CORE Mean</th>
+          <th title="Clean 20-Task Mean (ex-BoolQ, ex-CSQA)">Clean 20 (ex-BQ/CSQA)</th>
           ${taskThs}
         </tr></thead><tbody>${runRowsHtml}${refRowsHtml}</tbody>`;
+        bindCoreStepSelects(tbl);
         return;
       }
 
       // Standard Orientation: Tasks as Rows (sticky Col 1) × Selected/Top Runs + 4 GPT-2 Reference Tiers
-      const runHdrs = activeRunCols.map(({ r, ev }) => {
+      const runHdrs = activeRunCols.map(({ r, sel }) => {
         const isStar = Boolean(anchor && r.name === anchor.name);
-        return `<th style="min-width:120px;">
+        return `<th style="min-width:148px;">
           <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;"><span class="run-dot" style="background:${runColor(r)};"></span>${isStar ? '<span style="color:var(--run-star)">★</span>' : ""}${prBadgeHtml(r)}<span>${esc(r.name)}</span></div>
-          <div class="sub mono" style="font-weight:400;">${ev ? `@${ev.step.toLocaleString()} · ${fmtParamsBadge(r)}` : fmtParamsBadge(r)}</div>
+          ${renderRunCoreStepSelectHtml(r, sel, false)}
         </th>`;
       }).join("");
 
@@ -5373,6 +5735,29 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           return `<td class="ref-col-td mono sub"><strong>${d >= 0 ? "+" : ""}${d.toFixed(4)}</strong></td>`;
         }
         return `<td class="ref-col-td mono"><strong>${ref.coreMetric.toFixed(4)}</strong></td>`;
+      }).join("") : "";
+
+      const clean20RunTds = activeRunCols.map(({ r, ev }) => {
+        const c20 = ev && ev.coreCentered ? computeClean20CoreMean(ev.coreCentered) : null;
+        if (c20 == null) return `<td class="sub mono">—</td>`;
+        const isStar = Boolean(anchor && r.name === anchor.name);
+        if (isDelta && !isStar && anchorClean20 != null) {
+          const d = c20 - anchorClean20;
+          const cls = d >= 0 ? "delta-good" : "delta-bad";
+          return `<td class="mono ${cls}">${d >= 0 ? "+" : ""}${d.toFixed(4)}</td>`;
+        }
+        const beat = (gpt2SmallClean20 != null && c20 >= gpt2SmallClean20) ? "heat-beat-gpt2" : "";
+        return `<td class="mono ${beat}">${c20.toFixed(4)}</td>`;
+      }).join("");
+
+      const clean20RefTds = showRefs ? gpt2Refs.map(ref => {
+        const refC20 = computeClean20CoreMean(ref.tasks);
+        if (refC20 == null) return `<td class="ref-col-td sub mono">—</td>`;
+        if (isDelta && anchorClean20 != null) {
+          const d = refC20 - anchorClean20;
+          return `<td class="ref-col-td mono sub">${d >= 0 ? "+" : ""}${d.toFixed(4)}</td>`;
+        }
+        return `<td class="ref-col-td mono">${refC20.toFixed(4)}</td>`;
       }).join("") : "";
 
       const beatCountTds = activeRunCols.map(({ ev }) => {
@@ -5435,9 +5820,11 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       </tr></thead>
       <tbody>
         <tr><td class="sticky-col"><strong>Overall CORE Centered Mean</strong></td>${overallRunTds}${overallRefTds}</tr>
+        <tr class="clean20-row"><td class="sticky-col sub" title="Mean across the 20 DCLM CORE tasks excluding prior-sensitive boolq and commonsense_qa"><strong>Clean 20-Task Mean (ex-BoolQ, ex-CSQA)</strong></td>${clean20RunTds}${clean20RefTds}</tr>
         <tr><td class="sticky-col sub">Tasks ≥ OpenAI GPT-2 124M</td>${beatCountTds}${beatCountRefTds}</tr>
         ${taskRows}
       </tbody>`;
+      bindCoreStepSelects(tbl);
     }
 
     /* TABS 3, 4, 5: Zero-Horizontal-Scroll Canary Completion Cards & Timelines */
@@ -6296,6 +6683,12 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         state.coreTaskSort = ev.target.value;
         savePersistedState();
         renderCoreTable();
+      });
+      document.getElementById("core-align-select").addEventListener("change", ev => {
+        applyGlobalCoreStepAlignment(ev.target.value);
+      });
+      document.getElementById("core-reset-best-btn").addEventListener("click", () => {
+        applyGlobalCoreStepAlignment("best");
       });
 
       document.querySelectorAll("#canary-status-btns button[data-cstatus]").forEach(btn => {

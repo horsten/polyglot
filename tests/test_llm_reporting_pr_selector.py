@@ -15,6 +15,8 @@ import pytest
 from polyglot.config import OptimConfig
 from polyglot.llm.config import LLMModelConfig, LLMTrainingConfig, PolyglotLLMConfig
 from polyglot.llm.reporting import (
+    LLMComparisonBundle,
+    LLMEvalPoint,
     _bundle_to_json_dict,
     _discover_pr_metadata_from_research_log,
     _expand_shell_braces,
@@ -580,3 +582,391 @@ def test_real_workspace_checkpoints_llm_pr_coverage_and_flagship_lineage(
     ]
     assert html_out.is_file() and html_out.stat().st_size > 100_000
     assert md_out.is_file() and md_out.stat().st_size > 10_000
+
+
+def test_core_matrix_per_run_step_selector_clean20_alignment_and_persistence(
+    tmp_path: Path,
+) -> None:
+    """Verify true CORE step tracking (no val_bpb-only forward-fills), per-run selector, Clean-20 row, global alignment, and persistence."""
+    runs_root = tmp_path / "checkpoints_llm"
+
+    def _write_mixed_eval_run(name: str, eval_rows: list[dict[str, object]]) -> Path:
+        rdir = runs_root / name
+        rdir.mkdir(parents=True, exist_ok=True)
+        PolyglotLLMConfig(
+            model=LLMModelConfig(
+                d_model=512,
+                n_heads=8,
+                n_layers=8,
+                n_loops=2,
+                d_ff=1536,
+                ffn_type="relu_sq",
+            ),
+            optim=OptimConfig(scheduler="constant"),
+            training=LLMTrainingConfig(output_dir=str(rdir), max_steps=12_000),
+        ).save_yaml(rdir / "config.yaml")
+        lines = [
+            json.dumps(
+                {
+                    "type": "train",
+                    "step": 12_000,
+                    "tokens_seen": 12_000 * 32_768,
+                    "flops_so_far": 12_000 * 2.0e13,
+                    "loss": 2.95,
+                    "lr_muon": 3.0e-4,
+                }
+            )
+        ]
+        for row in eval_rows:
+            lines.append(json.dumps({"type": "eval", **row}))
+        mpath = rdir / "metrics.jsonl"
+        mpath.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        stale_ts = time.time() - 3600.0
+        os.utime(mpath, (stale_ts, stale_ts))
+        return rdir
+
+    # run_alpha_12k:
+    # - val_bpb-only steps at 1000, 2000, 3000 (no core), plus 5000, 6000, 10000 with stale forward-filled core_centered & core_metric=None
+    # - true CORE steps at 4000 (0.0805), 8000 (Best = 0.1650, split across two same-step eval rows!), and 12000 (Latest = 0.1450)
+    stale_cc = {
+        "arc_easy": 0.1200,
+        "hellaswag_zeroshot": 0.1000,
+        "boolq": -0.0500,
+        "commonsense_qa": 0.1520,
+    }
+    _write_mixed_eval_run(
+        "run_alpha_12k",
+        [
+            {"step": 1000, "val_bpb": 1.2500, "val_loss": 4.10},
+            {"step": 2000, "val_bpb": 1.1800, "val_loss": 3.87, "core_metric": None},
+            {"step": 3000, "val_bpb": 1.1200, "val_loss": 3.68, "core_metric": None, "core_centered": None},
+            {
+                "step": 4000,
+                "val_bpb": 1.0800,
+                "val_loss": 3.55,
+                "core_metric": 0.0805,
+                "core_centered": stale_cc,
+            },
+            # Intermediate val_bpb-only steps that must NOT register as CORE evals even if core_centered was forward-filled
+            {"step": 5000, "val_bpb": 1.0550, "val_loss": 3.46, "core_metric": None, "core_centered": stale_cc},
+            {"step": 6000, "val_bpb": 1.0350, "val_loss": 3.40, "core_metric": None, "core_centered": stale_cc},
+            # Step 8000 (Best CORE = 0.1650, Clean-20 = (0.2400 + 0.2000)/2 = 0.2200) followed by duplicate-step canary row
+            {
+                "step": 8000,
+                "val_bpb": 1.0050,
+                "val_loss": 3.30,
+                "core_metric": 0.1650,
+                "core_centered": {
+                    "arc_easy": 0.2400,
+                    "hellaswag_zeroshot": 0.2000,
+                    "boolq": 0.0400,
+                    "commonsense_qa": 0.1800,
+                },
+            },
+            {
+                "step": 8000,
+                "val_bpb": 1.0050,
+                "core_metric": None,
+                "samples": [
+                    {
+                        "id": "fact_paris",
+                        "category": "Factual",
+                        "prompt": "The capital of France is",
+                        "completion": "Paris.",
+                        "expected": ["Paris"],
+                    }
+                ],
+            },
+            {"step": 10000, "val_bpb": 0.9920, "val_loss": 3.26, "core_metric": None},
+            # Step 12000 (Latest CORE = 0.1450 < Best 0.1650, Clean-20 = (0.2000 + 0.1800)/2 = 0.1900)
+            {
+                "step": 12000,
+                "val_bpb": 0.9800,
+                "val_loss": 3.22,
+                "core_metric": 0.1450,
+                "core_centered": {
+                    "arc_easy": 0.2000,
+                    "hellaswag_zeroshot": 0.1800,
+                    "boolq": 0.0200,
+                    "commonsense_qa": 0.1800,
+                },
+            },
+        ],
+    )
+
+    # run_beta_12k: CORE evaluated on a 6k cadence (steps 6000 and 12000 only; step 8000 is val_bpb-only!)
+    _write_mixed_eval_run(
+        "run_beta_12k",
+        [
+            {"step": 2000, "val_bpb": 1.1900, "val_loss": 3.91},
+            {"step": 4000, "val_bpb": 1.0950, "val_loss": 3.59},
+            {
+                "step": 6000,
+                "val_bpb": 1.0400,
+                "val_loss": 3.41,
+                "core_metric": 0.1100,
+                "core_centered": {
+                    "arc_easy": 0.1500,
+                    "hellaswag_zeroshot": 0.1300,
+                    "boolq": 0.0100,
+                    "commonsense_qa": 0.1500,
+                },
+            },
+            {"step": 8000, "val_bpb": 1.0120, "val_loss": 3.32},
+            {"step": 10000, "val_bpb": 0.9980, "val_loss": 3.27},
+            {
+                "step": 12000,
+                "val_bpb": 0.9850,
+                "val_loss": 3.23,
+                "core_metric": 0.1500,
+                "core_centered": {
+                    "arc_easy": 0.1900,
+                    "hellaswag_zeroshot": 0.1600,
+                    "boolq": 0.0900,
+                    "commonsense_qa": 0.1600,
+                },
+            },
+        ],
+    )
+
+    html_out = tmp_path / "out" / "core_step_selector.html"
+    bundle = generate_llm_reports(
+        root=runs_root,
+        html_path=html_out,
+        markdown_path=None,
+    )
+    by_name = {r.name: r for r in bundle.runs}
+    alpha = by_name["run_alpha_12k"]
+    beta = by_name["run_beta_12k"]
+
+    # 1. Verify has_core_eval flags ONLY genuine CORE steps (and preserves merged step 8000)
+    alpha_core_steps = [s for s, ev in alpha.evals.items() if ev.has_core_eval]
+    beta_core_steps = [s for s, ev in beta.evals.items() if ev.has_core_eval]
+    assert alpha_core_steps == [4000, 8000, 12000]
+    assert beta_core_steps == [6000, 12000]
+    assert alpha.evals[5000].has_core_eval is False
+    assert alpha.evals[5000].core_centered == {}
+
+    payload = _bundle_to_json_dict(bundle)
+    p_alpha = next(r for r in payload["runs"] if r["name"] == "run_alpha_12k")
+    p_beta = next(r for r in payload["runs"] if r["name"] == "run_beta_12k")
+    assert [snap["step"] for snap in p_alpha["coreSnapshots"]] == [4000, 8000, 12000]
+    assert [snap["step"] for snap in p_beta["coreSnapshots"]] == [6000, 12000]
+    assert p_alpha["evals"]["5000"]["hasCore"] is False
+    assert p_alpha["evals"]["5000"]["coreCentered"] == {}
+    assert p_alpha["evals"]["8000"]["hasCore"] is True
+
+    # 1b. Verify legacy unflagged fallback deduplicates forward-filled CORE dicts cleanly
+    legacy_run = by_name["run_beta_12k"]
+    legacy_evals = {
+        4000: LLMEvalPoint(
+            step=4000,
+            core_metric=0.0900,
+            core_centered={"arc_easy": 0.0900},
+            has_core_eval=False,
+        ),
+        5000: LLMEvalPoint(
+            step=5000,
+            core_metric=0.0900,
+            core_centered={"arc_easy": 0.0900},
+            has_core_eval=False,
+        ),
+        6000: LLMEvalPoint(
+            step=6000,
+            core_metric=0.0900,
+            core_centered={"arc_easy": 0.0900},
+            has_core_eval=False,
+        ),
+        8000: LLMEvalPoint(
+            step=8000,
+            core_metric=0.1250,
+            core_centered={"arc_easy": 0.1250},
+            has_core_eval=False,
+        ),
+        9000: LLMEvalPoint(
+            step=9000,
+            core_metric=0.1250,
+            core_centered={"arc_easy": 0.1250},
+            has_core_eval=False,
+        ),
+    }
+    saved_evals = legacy_run.evals
+    try:
+        legacy_run.evals = legacy_evals
+        legacy_payload = _bundle_to_json_dict(
+            LLMComparisonBundle(
+                generated_at="2026-12-30",
+                runs=[legacy_run],
+                prompts=[],
+                all_eval_steps=sorted(legacy_evals.keys()),
+                core_tasks=["arc_easy"],
+            )
+        )
+        assert [s["step"] for s in legacy_payload["runs"][0]["coreSnapshots"]] == [4000, 8000]
+    finally:
+        legacy_run.evals = saved_evals
+
+    # 2. Verify HTML elements & Node.js behavioral checks
+    html_text = html_out.read_text(encoding="utf-8")
+    assert 'id="core-align-select"' in html_text
+    assert 'id="core-reset-best-btn"' in html_text
+    assert "Clean 20-Task Mean (ex-BoolQ, ex-CSQA)" in html_text
+    assert "Clean 20 (ex-BQ/CSQA)" in html_text
+    assert "data-core-run-step=" in html_text
+    assert "coreStepByRun" in html_text
+
+    if shutil.which("node") is None:
+        return
+
+    m_script = re.search(r"<script>([\s\S]*?)</script>", html_text)
+    assert m_script is not None
+    script_src = m_script.group(1)
+
+    js_syntax = tmp_path / "core_step_syntax.js"
+    js_syntax.write_text(script_src, encoding="utf-8")
+    proc_chk = subprocess.run(
+        ["node", "--check", str(js_syntax)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_chk.returncode == 0, proc_chk.stderr
+
+    harness = tmp_path / "core_step_behavior.js"
+    harness.write_text(
+        r"""
+const assert = require("assert");
+let savedStore = null;
+global.localStorage = {
+  getItem: () => savedStore,
+  setItem: (_k, v) => { savedStore = v; },
+  removeItem: () => { savedStore = null; }
+};
+const els = {};
+function makeEl(id = "") {
+  return {
+    id, _html: "", textContent: "", value: "", max: "0", disabled: false, scrollTop: 0,
+    style: {}, dataset: {},
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = String(v); },
+    get offsetHeight() { return 44; },
+    get scrollHeight() { return 44; },
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    addEventListener() {}, setAttribute() {},
+    querySelector: () => makeEl(), querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 258 })
+  };
+}
+global.document = {
+  documentElement: makeEl("html"), body: makeEl("body"), activeElement: null,
+  getElementById(id) { if (!els[id]) els[id] = makeEl(id); return els[id]; },
+  querySelectorAll: () => []
+};
+global.window = { addEventListener() {}, removeEventListener() {}, scrollTo() {} };
+"""
+        + script_src
+        + r"""
+const alpha = RUN_BY_NAME["run_alpha_12k"];
+const beta = RUN_BY_NAME["run_beta_12k"];
+
+// 1. getRunCoreEvals returns ONLY true CORE evaluation steps (no val_bpb-only steps)
+assert.deepStrictEqual(getRunCoreEvals(alpha).map(e => e.step), [4000, 8000, 12000]);
+assert.deepStrictEqual(getRunCoreEvals(beta).map(e => e.step), [6000, 12000]);
+
+// 2. Default "best" selection renders Peak CORE (@8,000 -> 0.1650, Clean-20 -> 0.2200) for alpha
+state.anchorRun = "run_alpha_12k";
+state.coreLayout = "all_cols";
+renderCoreTable();
+let tblHtml = document.getElementById("core-table").innerHTML;
+assert(tblHtml.includes('data-core-run-step="run_alpha_12k"'), "Missing per-run <select> for run_alpha_12k");
+assert(tblHtml.includes('data-core-run-step="run_beta_12k"'), "Missing per-run <select> for run_beta_12k");
+assert(tblHtml.includes("★ Best CORE (@8,000 · 0.1650)"));
+assert(tblHtml.includes("Latest CORE (@12,000 · 0.1450)"));
+assert(tblHtml.includes("@4,000 · 0.0805"));
+assert(!tblHtml.includes("@5,000"), "Forward-filled val_bpb step @5,000 must not appear in CORE dropdown");
+assert(tblHtml.includes("Clean 20-Task Mean (ex-BoolQ, ex-CSQA)"));
+assert(tblHtml.includes("0.2200"), "Expected Clean-20 mean 0.2200 for alpha @8,000");
+assert(tblHtml.includes("0.1750"), "Expected Clean-20 mean 0.1750 for beta @12,000");
+assert.strictEqual(document.getElementById("core-reset-best-btn").style.display, "none");
+
+// 3. Selecting custom step "4000" on run_alpha_12k updates Overall CORE (0.0805), Clean-20 (0.1100), tasks, and reset button
+state.coreStepByRun["run_alpha_12k"] = "4000";
+state.coreAlignMode = "custom";
+renderCoreTable();
+tblHtml = document.getElementById("core-table").innerHTML;
+assert(tblHtml.includes("<strong>0.0805</strong>"), "Expected Overall CORE 0.0805 at @4,000");
+assert(tblHtml.includes("0.1100"), "Expected Clean-20 0.1100 at @4,000");
+assert(tblHtml.includes("0.1200"), "Expected arc_easy 0.1200 at @4,000");
+assert(document.getElementById("core-ref-banner").innerHTML.includes("1 custom step active"));
+assert.strictEqual(document.getElementById("core-reset-best-btn").style.display, "inline-flex");
+
+// 4. Transposed layout ("Runs as Rows") renders per-run <select> and Clean 20 (ex-BQ/CSQA) column accurately
+state.coreLayout = "transposed";
+renderCoreTable();
+const transHtml = document.getElementById("core-table").innerHTML;
+assert(transHtml.includes('data-core-run-step="run_alpha_12k"'));
+assert(transHtml.includes('data-core-run-step="run_beta_12k"'));
+assert(transHtml.includes("Clean 20 (ex-BQ/CSQA)"));
+assert(transHtml.includes("0.1100"));
+assert(transHtml.includes("0.1750"));
+
+// 5. Δ vs ★ mode dynamically computes deltas against ★'s currently selected step!
+state.coreLayout = "all_cols";
+state.coreValMode = "delta";
+renderCoreTable();
+const deltaAt4k = document.getElementById("core-table").innerHTML;
+// beta @12,000 (0.1500, Clean-20 0.1750, arc_easy 0.1900) minus ★ alpha @4,000 (0.0805, Clean-20 0.1100, arc_easy 0.1200)
+assert(deltaAt4k.includes("+0.0695"), "Expected Overall CORE delta +0.0695 vs ★ @4,000");
+assert(deltaAt4k.includes("+0.0650"), "Expected Clean-20 delta +0.0650 vs ★ @4,000");
+assert(deltaAt4k.includes("+0.0700"), "Expected arc_easy delta +0.0700 vs ★ @4,000");
+
+// Switching ★ alpha to "latest" (@12,000: Overall 0.1450) updates beta's delta to +0.0050!
+state.coreStepByRun["run_alpha_12k"] = "latest";
+renderCoreTable();
+assert(document.getElementById("core-table").innerHTML.includes("+0.0050"));
+state.coreValMode = "raw";
+
+// 6. Global step alignment ("step:8000") aligns alpha to exact @8,000 and snaps beta to nearest <= 8,000 (@6,000 with ≈@6k badge)
+applyGlobalCoreStepAlignment("step:8000");
+assert.strictEqual(state.coreStepByRun["run_alpha_12k"], "8000");
+assert.strictEqual(state.coreStepByRun["run_beta_12k"], "6000");
+assert.strictEqual(state.coreApproxTargetByRun["run_beta_12k"], 8000);
+assert(document.getElementById("core-table").innerHTML.includes("≈@6k"), "Expected ≈@6k snap badge on beta");
+
+applyGlobalCoreStepAlignment("latest");
+assert.strictEqual(state.coreStepByRun["run_alpha_12k"], "latest");
+assert.strictEqual(state.coreStepByRun["run_beta_12k"], "latest");
+
+applyGlobalCoreStepAlignment("best");
+assert.deepStrictEqual(state.coreStepByRun, {});
+assert.strictEqual(document.getElementById("core-reset-best-btn").style.display, "none");
+
+// 7. localStorage persistence & graceful fallback to "best" for nonexistent saved step numbers
+state.coreStepByRun = { run_alpha_12k: "4000", run_beta_12k: "latest" };
+state.coreAlignMode = "custom";
+savePersistedState();
+state.coreStepByRun = {};
+state.coreAlignMode = "best";
+loadPersistedState();
+assert.strictEqual(state.coreStepByRun["run_alpha_12k"], "4000");
+assert.strictEqual(state.coreStepByRun["run_beta_12k"], "latest");
+
+// Corrupt / retired step number ("999999") falls back cleanly to "best"
+const parsedPayload = JSON.parse(savedStore);
+parsedPayload.coreStepByRun = { run_alpha_12k: "999999" };
+savedStore = JSON.stringify(parsedPayload);
+loadPersistedState();
+assert.strictEqual(state.coreStepByRun["run_alpha_12k"], undefined);
+assert.strictEqual(resolveRunCoreSelection(alpha).selValue, "best");
+assert.strictEqual(resolveRunCoreSelection(alpha).ev.step, 8000);
+""",
+        encoding="utf-8",
+    )
+    proc_run = subprocess.run(
+        ["node", str(harness)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_run.returncode == 0, f"STDOUT:\n{proc_run.stdout}\nSTDERR:\n{proc_run.stderr}"
+
