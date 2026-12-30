@@ -3,6 +3,7 @@
 Subcommands:
     - `polyglot-llm train`         : Pretrain or resume a Causal LLM with `HybridMuonAdamW` + Carnot.
     - `polyglot-llm sft`           : Supervised Fine-Tuning (SFT) from a pretrained `.pt` checkpoint.
+    - `polyglot-llm profile`       : Microsecond GPU/CPU pipeline & 13-sub-phase optimizer profiler.
     - `polyglot-llm evaluate`      : Head-to-head checkpoint evaluation (`val_bpb`, `CORE`, canaries, `T*`).
     - `polyglot-llm chat-eval`     : Head-to-head `ChatCORE` benchmark (`ARC`, `MMLU`, `GSM8K`, `SpellingBee`, `HumanEval`).
     - `polyglot-llm chat`          : Interactive Rich terminal chat or standalone HTTP/SSE `--web` UI.
@@ -42,6 +43,11 @@ from polyglot.llm.eval import (
     evaluate_canary_completions,
     evaluate_core_benchmark,
     evaluate_nll_and_bpb,
+)
+from polyglot.llm.profiler import (
+    render_profile_tables,
+    run_profile_suite,
+    save_profile_outputs,
 )
 from polyglot.llm.reporting import generate_llm_reports, score_canary_completion
 from polyglot.llm.sft_trainer import LLMSFTTrainer, load_llm_sft_config
@@ -109,6 +115,138 @@ def train_cmd(
         raise typer.Exit(code=1) from None
 
     trainer.train()
+
+
+@app.command("profile")
+def profile_cmd(
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Path to Polyglot-LLM YAML config file."),
+    ] = None,
+    device: Annotated[
+        str | None,
+        typer.Option("--device", "-d", help="Target device ('auto', '5090', '4090', 'cuda:0', 'cpu')."),
+    ] = None,
+    set_overrides: Annotated[
+        list[str] | None,
+        typer.Option("--set", "-s", help="Repeatable 'section.key=value' config overrides."),
+    ] = None,
+    no_compile: Annotated[
+        bool,
+        typer.Option("--no-compile", help="Disable torch.compile."),
+    ] = False,
+    synthetic_data: Annotated[
+        bool,
+        typer.Option(
+            "--synthetic-data/--real-data",
+            help="Use pre-staged synthetic random token batches instead of real BOSBestFitStream.",
+        ),
+    ] = False,
+    warmup_steps: Annotated[
+        int | None,
+        typer.Option(
+            "--warmup-steps",
+            help="Compile & warmup steps before timing (default: 10 on CUDA, 2 on CPU).",
+        ),
+    ] = None,
+    baseline_steps: Annotated[
+        int,
+        typer.Option(
+            "--baseline-steps",
+            help="Un-instrumented wall-clock baseline steps (0 skips baseline block).",
+        ),
+    ] = 10,
+    profile_steps: Annotated[
+        int,
+        typer.Option(
+            "--profile-steps",
+            help="Steady-state steps for 13-sub-phase hierarchical timing.",
+        ),
+    ] = 25,
+    trace_steps: Annotated[
+        int,
+        typer.Option(
+            "--trace-steps",
+            help="Steps for torch.profiler Top-20 kernel & launch-count capture (0 disables).",
+        ),
+    ] = 5,
+    loss_chunk_tokens: Annotated[
+        int,
+        typer.Option(
+            "--loss-chunk-tokens",
+            help="Token chunk size for CausalTransformer chunked FP32 LM-head & CE loss.",
+        ),
+    ] = 2048,
+    ablate: Annotated[
+        bool,
+        typer.Option(
+            "--ablate",
+            help="Run multi-variant A/B ablation sweep alongside base config.",
+        ),
+    ] = False,
+    variants: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--variant",
+            "-v",
+            help="Repeatable custom A/B variant 'label:section.key=val,section2.key2=val2'.",
+        ),
+    ] = None,
+    chrome_trace: Annotated[
+        Path | None,
+        typer.Option(
+            "--chrome-trace",
+            help="Export Chrome/Perfetto trace (.json or .json.gz) for the base run.",
+        ),
+    ] = None,
+    json_out: Annotated[
+        Path | None,
+        typer.Option("--json-out", help="Write full structured JSON profile report to path."),
+    ] = None,
+    markdown_out: Annotated[
+        Path | None,
+        typer.Option("--markdown-out", help="Write GitHub-Flavored Markdown profile report to path."),
+    ] = None,
+) -> None:
+    """Profile isolated Causal LLM training throughput, 13 optimizer/pipeline sub-phases, and Top-20 kernels."""
+    cfg = load_llm_config(config, overrides=set_overrides)
+    if device is not None:
+        cfg.training.device = device
+    if no_compile:
+        cfg.training.compile = False
+
+    try:
+        report = run_profile_suite(
+            cfg,
+            config_path=config,
+            device=device,
+            synthetic_data=synthetic_data,
+            warmup_steps=warmup_steps,
+            baseline_steps=baseline_steps,
+            profile_steps=profile_steps,
+            trace_steps=trace_steps,
+            loss_chunk_tokens=loss_chunk_tokens,
+            ablate=ablate,
+            variant_specs=variants,
+            chrome_trace_path=chrome_trace,
+            console=console,
+        )
+    except (FileNotFoundError, ValueError, KeyError) as exc:
+        console.print(f"[bold red]Profile error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    render_profile_tables(report, console=console)
+    save_profile_outputs(
+        report,
+        json_path=json_out,
+        markdown_path=markdown_out,
+    )
+    if json_out is not None:
+        console.print(f"[green]✓ JSON Profile Report:[/green] {json_out}")
+    if markdown_out is not None:
+        console.print(f"[green]✓ Markdown Profile Report:[/green] {markdown_out}")
+    if chrome_trace is not None and report.base.trace is not None:
+        console.print(f"[green]✓ Chrome Trace:[/green] {chrome_trace}")
 
 
 @app.command("evaluate")
