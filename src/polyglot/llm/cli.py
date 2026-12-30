@@ -399,6 +399,8 @@ def evaluate_cmd(
                 rec["core_metric"] = c_dict.get(
                     "core_metric", c_dict.get("centered_mean", c_dict.get("score"))
                 )
+                rec["core_v2_metric"] = c_dict.get("core_v2_metric")
+                rec["core_nc_metric"] = c_dict.get("core_nc_metric", rec["core_metric"])
                 rec["core_centered"] = dict(
                     c_dict.get(
                         "centered_results",
@@ -446,7 +448,8 @@ def evaluate_cmd(
         if fit_temperature:
             summary.add_column("T* (Cal NLL)", justify="right")
     if "core" in requested:
-        summary.add_column("DCLM CORE", justify="right")
+        summary.add_column("COREv2", justify="right")
+        summary.add_column("COREnc", justify="right")
     if "sample" in requested:
         summary.add_column("Canary %", justify="right")
 
@@ -478,9 +481,10 @@ def evaluate_cmd(
                 else:
                     row.append("—")
         if "core" in requested:
-            row.append(
-                f"{r['core_metric']:.4f}" if r["core_metric"] is not None else "—"
-            )
+            v2_val = r.get("core_v2_metric")
+            nc_val = r.get("core_nc_metric", r.get("core_metric"))
+            row.append(f"{v2_val:.4f}" if v2_val is not None else "—")
+            row.append(f"{nc_val:.4f}" if nc_val is not None else "—")
         if "sample" in requested:
             row.append(
                 f"{r['canary_pct']:.1f}%" if r["canary_pct"] is not None else "—"
@@ -572,6 +576,53 @@ def report_cmd(
         Path,
         typer.Option("--markdown", help="Output path for GitHub-Flavored Markdown report."),
     ] = Path("reports/llm_comparison.md"),
+    backfill_core: Annotated[
+        bool,
+        typer.Option(
+            "--backfill-core/--no-backfill-core",
+            help="Evaluate & cache missing COREv2 + COREnc scores on saved best.pt / latest.pt checkpoints.",
+        ),
+    ] = False,
+    backfill_archived_steps: Annotated[
+        bool,
+        typer.Option(
+            "--backfill-archived-steps/--no-backfill-archived-steps",
+            help="When --backfill-core is set, also backfill local & archived step_XXXXXX.pt checkpoints.",
+        ),
+    ] = False,
+    include_sft_backfill: Annotated[
+        bool,
+        typer.Option(
+            "--include-sft-backfill/--no-include-sft-backfill",
+            help="When --backfill-core is set, also evaluate Base COREv2/COREnc on sft_* checkpoints.",
+        ),
+    ] = False,
+    device: Annotated[
+        str,
+        typer.Option(
+            "--device",
+            "-d",
+            help="Device for --backfill-core checkpoint evaluations ('cpu', '4090', '5090', 'cuda:0', etc.).",
+        ),
+    ] = "cpu",
+    core_max_per_task: Annotated[
+        int,
+        typer.Option("--core-max-per-task", help="Max items per DCLM CORE task during --backfill-core."),
+    ] = 250,
+    archive_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--archive-dir",
+            help="Override external archived step_XXXXXX.pt root (defaults to storage.library_dir/checkpoints_llm).",
+        ),
+    ] = None,
+    eval_bundle_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--eval-bundle-dir",
+            help="Override DCLM 22-task eval_bundle directory (defaults to storage.eval_bundle_dir).",
+        ),
+    ] = None,
 ) -> None:
     """Generate standalone interactive HTML/SVG and Markdown comparison reports across LLM runs."""
     bundle = generate_llm_reports(
@@ -579,6 +630,14 @@ def report_cmd(
         root=root,
         html_path=html,
         markdown_path=markdown,
+        backfill_core=backfill_core,
+        backfill_archived_steps=backfill_archived_steps,
+        device=device,
+        core_max_per_task=core_max_per_task,
+        archive_dir=archive_dir,
+        eval_bundle_dir=eval_bundle_dir,
+        include_sft_backfill=include_sft_backfill,
+        progress_log=(lambda msg: console.print(msg)) if backfill_core else None,
     )
     tbl = Table(
         title=f"Polyglot-LLM Report Summary ({len(bundle.runs)} run(s), {len(bundle.prompts)} canaries)",
@@ -588,7 +647,8 @@ def report_cmd(
     tbl.add_column("Progress", justify="right")
     tbl.add_column("Best val_bpb", justify="right")
     tbl.add_column("Best val_loss", justify="right")
-    tbl.add_column("Best CORE", justify="right")
+    tbl.add_column("Best COREv2", justify="right")
+    tbl.add_column("Best COREnc", justify="right")
     tbl.add_column("Best Canary %", justify="right")
     for r in bundle.runs:
         tbl.add_row(
@@ -596,6 +656,7 @@ def report_cmd(
             f"{r.latest_step:,}/{r.max_steps:,}",
             f"{r.best_val_bpb:.4f}" if r.best_val_bpb is not None else "—",
             f"{r.best_val_loss:.4f}" if r.best_val_loss is not None else "—",
+            f"{r.best_core_v2_metric:.4f}" if r.best_core_v2_metric is not None else "—",
             f"{r.best_core_metric:.4f}" if r.best_core_metric is not None else "—",
             f"{r.best_canary_pct:.1f}%" if r.best_canary_pct is not None else "—",
         )

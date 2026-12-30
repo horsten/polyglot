@@ -45,7 +45,11 @@ from polyglot.quantize import (
     parse_quantize_mode,
     quantize_seq2seq_model,
 )
-from polyglot.reporting import DEFAULT_ARCHIVE_DIR, discover_run_dirs, write_comparison_reports
+from polyglot.reporting import (
+    discover_run_dirs,
+    resolve_default_seq2seq_archive_dir,
+    write_comparison_reports,
+)
 from polyglot.tokenizer import PolyglotTokenizer
 from polyglot.training import Trainer, compute_corpus_metrics, compute_paired_significance
 
@@ -1018,9 +1022,9 @@ def report_cmd(
         Path | None,
         typer.Option(
             "--archive-dir",
-            help="External directory containing archived step_XXXXXX.pt checkpoints for backfilling.",
+            help="External directory containing archived step_XXXXXX.pt checkpoints for backfilling (defaults to storage.library_dir/checkpoints).",
         ),
-    ] = DEFAULT_ARCHIVE_DIR,
+    ] = None,
     active_only: Annotated[
         bool,
         typer.Option(
@@ -1059,7 +1063,7 @@ def report_cmd(
         backfill=backfill,
         beams=beams,
         device=device,
-        archive_dir=archive_dir,
+        archive_dir=archive_dir if archive_dir is not None else resolve_default_seq2seq_archive_dir(),
         verbose_log=(lambda msg: console.print(msg)) if verbose else None,
     )
 

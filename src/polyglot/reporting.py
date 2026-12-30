@@ -29,9 +29,16 @@ from polyglot.checkpoint import load_checkpoint
 from polyglot.config import InferenceConfig, PolyglotConfig, default_canary_prompts
 from polyglot.hardware import configure_cuda_performance, resolve_device
 from polyglot.inference import Translator
+from polyglot.storage import default_seq2seq_archive_dir
 
-DEFAULT_ARCHIVE_DIR = Path("/run/media/th/Library/scratch/polyglot/checkpoints")
+_UNSET_ARCHIVE_DIR: Any = object()
 _STEP_CKPT_RE = re.compile(r"^step_(\d+)\.pt$")
+
+
+def resolve_default_seq2seq_archive_dir() -> Path | None:
+    """Resolve the default Seq2Seq checkpoint archive root via `<repo_root>/config.yaml` / `storage.py`."""
+    raw = default_seq2seq_archive_dir()
+    return Path(raw) if raw else None
 
 
 CAPABILITY_AXES: tuple[str, ...] = (
@@ -1792,10 +1799,12 @@ def _evaluate_saved_checkpoints_for_run(
     backfill: bool = False,
     beams: int,
     device_spec: str,
-    archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
+    archive_dir: Path | None = _UNSET_ARCHIVE_DIR,
     verbose_log: Callable[[str], None] | None = None,
 ) -> None:
     """Evaluate `best.pt` / `latest.pt` (if `eval_saved`) and optionally backfill `step_*.pt` (if `backfill`)."""
+    if archive_dir is _UNSET_ARCHIVE_DIR:
+        archive_dir = resolve_default_seq2seq_archive_dir()
     if not prompts or (not eval_saved and not backfill):
         return
 
@@ -2166,10 +2175,12 @@ def build_comparison_bundle(
     backfill: bool = False,
     beams: int = 4,
     device: str = "cpu",
-    archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
+    archive_dir: Path | None = _UNSET_ARCHIVE_DIR,
     verbose_log: Callable[[str], None] | None = None,
 ) -> ComparisonBundle:
     """Load run logs, unify canary prompts, optionally evaluate saved `.pt` files, and bundle."""
+    if archive_dir is _UNSET_ARCHIVE_DIR:
+        archive_dir = resolve_default_seq2seq_archive_dir()
     runs: list[RunSummary] = []
     configs: list[PolyglotConfig | None] = []
     ordered_pairs: list[tuple[str, str]] = []
@@ -6096,10 +6107,12 @@ def write_comparison_reports(
     backfill: bool = False,
     beams: int = 4,
     device: str = "cpu",
-    archive_dir: Path | None = DEFAULT_ARCHIVE_DIR,
+    archive_dir: Path | None = _UNSET_ARCHIVE_DIR,
     verbose_log: Callable[[str], None] | None = None,
 ) -> ComparisonBundle:
     """Build the comparison bundle and write Markdown and/or HTML reports to disk."""
+    if archive_dir is _UNSET_ARCHIVE_DIR:
+        archive_dir = resolve_default_seq2seq_archive_dir()
     bundle = build_comparison_bundle(
         run_dirs,
         eval_saved=eval_saved,

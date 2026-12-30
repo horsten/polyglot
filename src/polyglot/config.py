@@ -1056,7 +1056,14 @@ class PolyglotConfig:
                     f"Unknown field {field_name!r} in section {section_name!r}. "
                     f"Valid fields: {', '.join(sorted(valid_fields))}"
                 )
-            data[section_name][field_name] = _parse_override_value(raw_val)
+            parsed_val = _parse_override_value(raw_val)
+            if (
+                section_name == "storage"
+                and field_name in ("library_dir", "climbmix_data_dir", "tokenizer_dir", "eval_bundle_dir")
+                and (parsed_val is None or parsed_val is False)
+            ):
+                parsed_val = "none"
+            data[section_name][field_name] = parsed_val
         return PolyglotConfig.from_dict(data)
 
 

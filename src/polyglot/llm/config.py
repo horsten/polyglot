@@ -1626,6 +1626,12 @@ class PolyglotLLMConfig:
                             f"Unknown field {field_name!r} in section {section_name!r}. "
                             f"Valid fields: {', '.join(sorted(valid_fields))}"
                         )
+                    if (
+                        section_name == "storage"
+                        and field_name in ("library_dir", "climbmix_data_dir", "tokenizer_dir", "eval_bundle_dir")
+                        and (parsed_val is None or parsed_val is False)
+                    ):
+                        parsed_val = "none"
                     data[section_name][field_name] = parsed_val
             elif len(parts) == 3:
                 section_name, sub_name, field_name = parts

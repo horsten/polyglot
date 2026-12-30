@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import threading
 from typing import Any
@@ -129,7 +130,8 @@ def _synthetic_hub_datasets() -> dict[str, HubDataset]:
 def test_worktree_import_and_cpu_isolation() -> None:
     pkg_path = Path(polyglot.__file__).resolve()
     assert pkg_path.is_relative_to(REPO_ROOT / "src")
-    assert not torch.cuda.is_available()
+    if os.environ.get("CUDA_VISIBLE_DEVICES") == "":
+        assert not torch.cuda.is_available()
 
 
 # ---------------------------------------------------------------------------

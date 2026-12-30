@@ -65,9 +65,12 @@ def test_repo_root_template_gitignore_and_no_hardcoded_paths() -> None:
     # Verify zero hardcoded workstation `/run/media/th/Library` or `huggingface.co` URLs remain
     # in refactored data/config/SFT/CLI modules (all encapsulated inside `polyglot/storage.py`).
     audited_modules = [
+        REPO_ROOT / "src/polyglot/cli.py",
+        REPO_ROOT / "src/polyglot/reporting.py",
         REPO_ROOT / "src/polyglot/data/datasets.py",
         REPO_ROOT / "src/polyglot/llm/config.py",
         REPO_ROOT / "src/polyglot/llm/data.py",
+        REPO_ROOT / "src/polyglot/llm/reporting.py",
         REPO_ROOT / "src/polyglot/llm/sft.py",
         REPO_ROOT / "src/polyglot/llm/sft_trainer.py",
         REPO_ROOT / "src/polyglot/llm/cli.py",

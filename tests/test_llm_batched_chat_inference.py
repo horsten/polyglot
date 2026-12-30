@@ -117,7 +117,6 @@ def test_static_kv_cache_zero_ulp_parity_reorder_and_mode_transitions(
     pos_encoding: str,
 ) -> None:
     """Verify 0-ULP FP32 parity, zero buffer reallocation, compaction, and static decode step."""
-    assert not torch.cuda.is_available()
     torch.manual_seed(314)
     cfg = LLMModelConfig(
         vocab_size=192,

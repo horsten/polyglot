@@ -29,6 +29,7 @@ import time
 from typing import Any
 
 from polyglot.llm.config import PolyglotLLMConfig, default_llm_canaries
+from polyglot.storage import default_eval_bundle_dir, default_llm_archive_dir
 
 # Official DCLM 22-task centered CORE scores for OpenAI GPT-2 family:
 #   - `COREnc` (`GPT2_*_CORE_REF`): unmodified upstream `karpathy/nanochat` parity
@@ -53,8 +54,15 @@ CORE_V2_SEMANTIC_ABCD_TASKS: frozenset[str] = frozenset(
     }
 )
 
-DEFAULT_EVAL_BUNDLE_DIR = Path("/home/th/m/trio/triowork/eval_bundle")
-DEFAULT_LLM_ARCHIVE_DIR = Path("/run/media/th/Library/scratch/polyglot/checkpoints_llm")
+def _resolve_default_eval_bundle_dir() -> Path:
+    return Path(default_eval_bundle_dir())
+
+
+def _resolve_default_llm_archive_dir() -> Path | None:
+    raw = default_llm_archive_dir()
+    return Path(raw) if raw else None
+
+
 _CORE_BACKFILL_CACHE_FILENAME = "core_backfill_cache.json"
 _STEP_CKPT_RE = re.compile(r"^step_(\d+)\.pt$")
 
@@ -239,8 +247,8 @@ def load_gpt2_core_references(
 ) -> list[dict[str, Any]]:
     """Load 22-task centered DCLM `COREnc` & `COREv2` benchmarks for GPT-2 (124M..1.5B).
 
-    Reads `openai-community-gpt2*.csv` from `eval_bundle_dirs` (or
-    `/home/th/m/trio/triowork/eval_bundle`) when present on disk, and falls back
+    Reads `openai-community-gpt2*.csv` from `eval_bundle_dirs` (or the configured
+    `storage.eval_bundle_dir`) when present on disk, and falls back
     seamlessly to `_EMBEDDED_GPT2_CORE_REFS` so `reporting.py` remains 100% standalone.
     """
     candidates: list[Path] = []
@@ -250,8 +258,9 @@ def load_gpt2_core_references(
                 p = Path(d)
                 if p not in candidates:
                     candidates.append(p)
-    if include_default_dir and DEFAULT_EVAL_BUNDLE_DIR not in candidates:
-        candidates.append(DEFAULT_EVAL_BUNDLE_DIR)
+    default_eval_dir = _resolve_default_eval_bundle_dir()
+    if include_default_dir and default_eval_dir not in candidates:
+        candidates.append(default_eval_dir)
 
     refs: list[dict[str, Any]] = []
     for base_spec in _EMBEDDED_GPT2_CORE_REFS:
@@ -1501,6 +1510,7 @@ def backfill_llm_core_for_runs(
     archive_dir: str | Path | None = None,
     eval_bundle_dir: str | Path | None = None,
     include_sft: bool = False,
+    progress_log: Callable[[str], None] | None = None,
 ) -> dict[str, int]:
     """Evaluate uncached `best.pt` / `latest.pt` (and optional archived `step_*.pt`) for `COREv2` + `COREnc`.
 
@@ -1560,21 +1570,22 @@ def backfill_llm_core_for_runs(
 
         if backfill_archived_steps:
             if archive_dir is not None:
-                arch_root = Path(archive_dir)
+                arch_root: Path | None = Path(archive_dir)
             elif run.config is not None and run.config.training.archive_dir:
                 arch_root = Path(run.config.training.archive_dir)
             else:
-                arch_root = DEFAULT_LLM_ARCHIVE_DIR
+                arch_root = _resolve_default_llm_archive_dir()
 
             step_ckpt_by_name: dict[str, Path] = {}
-            arch_run_dir = arch_root / run.name
-            try:
-                if arch_run_dir.is_dir():
-                    for sp in sorted(arch_run_dir.glob("step_*.pt")):
-                        if sp.is_file():
-                            step_ckpt_by_name[sp.name] = sp
-            except OSError:
-                pass
+            if arch_root is not None:
+                arch_run_dir = arch_root / run.name
+                try:
+                    if arch_run_dir.is_dir():
+                        for sp in sorted(arch_run_dir.glob("step_*.pt")):
+                            if sp.is_file():
+                                step_ckpt_by_name[sp.name] = sp
+                except OSError:
+                    pass
             try:
                 for sp in sorted(run.run_dir.glob("step_*.pt")):
                     if sp.is_file():
@@ -1635,12 +1646,22 @@ def backfill_llm_core_for_runs(
                     cache_dirty = True
                     continue
 
+            t0_eval = time.perf_counter()
             dev = _get_dev()
             model, ckpt_cfg, meta = loader_fn(
                 ckpt_path,
                 device=dev,
                 include_optimizer=False,
             )
+            if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+                try:
+                    fd = os.open(ckpt_path, os.O_RDONLY)
+                    try:
+                        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+                    finally:
+                        os.close(fd)
+                except OSError:
+                    pass
             try:
                 meta_dict = meta if isinstance(meta, Mapping) else {}
                 raw_step = int(meta_dict.get("step", 0) or 0)
@@ -1666,17 +1687,18 @@ def backfill_llm_core_for_runs(
                     continue
 
                 eff_cfg = ckpt_cfg if isinstance(ckpt_cfg, PolyglotLLMConfig) else run.config
+                default_eval_dir = _resolve_default_eval_bundle_dir()
                 if eval_bundle_dir is not None:
                     bundle_path = Path(eval_bundle_dir)
                 elif eff_cfg is not None and eff_cfg.data.eval_bundle_dir:
                     cand_b = Path(eff_cfg.data.eval_bundle_dir)
                     bundle_path = (
                         cand_b
-                        if (cand_b.exists() or not DEFAULT_EVAL_BUNDLE_DIR.exists())
-                        else DEFAULT_EVAL_BUNDLE_DIR
+                        if (cand_b.exists() or not default_eval_dir.exists())
+                        else default_eval_dir
                     )
                 else:
-                    bundle_path = DEFAULT_EVAL_BUNDLE_DIR
+                    bundle_path = default_eval_dir
 
                 tokenizer = _resolve_backfill_tokenizer(eff_cfg, meta_dict, tokenizer_cache)
                 dev_type = getattr(dev, "type", str(dev))
@@ -1709,8 +1731,20 @@ def backfill_llm_core_for_runs(
                 ckpts_cache[ckpt_key] = record_entry
                 steps_cache[str(ckpt_step)] = record_entry
                 inode_results[inode_sig] = record_entry
-                cache_dirty = True
+                _save_core_backfill_cache(run.run_dir, cache)
+                cache_dirty = False
                 stats["evaluated"] += 1
+                if progress_log is not None:
+                    dt_eval = time.perf_counter() - t0_eval
+                    v2_f = dual_payload.get("core_v2_metric")
+                    nc_f = dual_payload.get("core_nc_metric")
+                    v2_s = f"{float(v2_f):.4f}" if v2_f is not None else "—"
+                    nc_s = f"{float(nc_f):.4f}" if nc_f is not None else "—"
+                    progress_log(
+                        f"[cyan]\\[CORE backfill #{stats['evaluated']}][/cyan] "
+                        f"[bold]{run.name}[/bold]/{ckpt_path.name} (step={ckpt_step:,}) -> "
+                        f"[green]COREv2={v2_s}[/green] | COREnc={nc_s} [dim]({dt_eval:.1f}s)[/dim]"
+                    )
             finally:
                 del model
                 gc.collect()
@@ -2911,6 +2945,7 @@ def build_llm_comparison_bundle(
     archive_dir: str | Path | None = None,
     eval_bundle_dir: str | Path | None = None,
     include_sft_backfill: bool = False,
+    progress_log: Callable[[str], None] | None = None,
 ) -> LLMComparisonBundle:
     """Parse `config.yaml`, `metrics.jsonl`, and `core_backfill_cache.json` across LLM runs."""
     resolved_dirs = (
@@ -2946,6 +2981,7 @@ def build_llm_comparison_bundle(
             archive_dir=archive_dir,
             eval_bundle_dir=eval_bundle_dir,
             include_sft=include_sft_backfill,
+            progress_log=progress_log,
         )
 
     best_flagship_name, best_flagship_lineage = _resolve_run_lineages(runs)
@@ -8192,6 +8228,7 @@ def generate_llm_reports(
     archive_dir: str | Path | None = None,
     eval_bundle_dir: str | Path | None = None,
     include_sft_backfill: bool = False,
+    progress_log: Callable[[str], None] | None = None,
 ) -> LLMComparisonBundle:
     """Build `LLMComparisonBundle` and write standalone HTML and Markdown comparison reports."""
     bundle = build_llm_comparison_bundle(
@@ -8205,6 +8242,7 @@ def generate_llm_reports(
         archive_dir=archive_dir,
         eval_bundle_dir=eval_bundle_dir,
         include_sft_backfill=include_sft_backfill,
+        progress_log=progress_log,
     )
     if html_path is not None:
         out_html = Path(html_path)

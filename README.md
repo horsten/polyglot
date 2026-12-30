@@ -27,6 +27,46 @@ When we tested these laws on **open-domain causal LLM pretraining (`polyglot-llm
 
 ---
 
+## Repository & Project Structure
+
+```text
+polyglot/
+├── config.yaml-template     # Committed template for workstation storage & dataset roots
+├── config.yaml              # Local machine storage config (git-ignored; copy from config.yaml-template)
+├── ARCHITECTURE.md          # Scaling analysis, parameter budget audits, & looped depth trade-offs
+├── configs/                 # Declarative YAML presets (model, data, optim, training)
+│   ├── llm_*.yaml           # Causal LLM pretraining presets (47M d8, 110M d12, 235M d16)
+│   ├── sft_*.yaml           # Supervised Fine-Tuning presets (Seamless Horizon-Free & WSD controls)
+│   ├── llm_canaries.yaml    # 16-probe distractor-guarded base-model completion canary suite
+│   ├── *60m*.yaml, ...      # Bidirectional da <-> en Seq2Seq NMT presets (26M .. 119M)
+│   └── canary_prompts.yaml  # 5-axis contrastive Danish-English translation canary suite
+├── docs/                    # Living research monograph, scoreboards, & experimental records
+│   ├── LEADERBOARD.md                 # Central Causal LLM, SFT/ChatCORE & Seq2Seq/Edge-CPU scoreboard
+│   ├── EXECUTIVE_SUMMARY.md           # High-level synthesis of laws, recipes, & qualitative milestones
+│   ├── OPTIMIZER_LAWS_AND_DYNAMICS.md # Canonical mathematical monograph (Laws 1–16, SVD & logit x-rays)
+│   ├── RESEARCH_LOG.md                # Append-only Zero-HARKing [PRE-REG] & [OUTCOME] ledger
+│   ├── TIEBREAKER_SUITE.md            # 56-probe corpus-audited Seq2Seq compositional reasoning benchmark
+│   └── IDEAS_BACKLOG.md               # Exploratory architectural & optimizer hypotheses queue
+├── src/polyglot/            # Unified Python package (zero hardcoded machine paths)
+│   ├── storage.py           # Cold-Library routing, config.yaml loader & offline-safe Hub fetcher
+│   ├── model/               # CausalTransformer, Seq2Seq Transformer, RoPE, RMSNorm & static KVCache
+│   ├── optim/muon.py        # HybridMuonAdamW (Polar Express, NorMuon, EquiMuon & Fused 3D Chef's Torch)
+│   ├── llm/                 # Unified Causal LLM Pretrain + SFT trainer, COREv2/COREnc, ChatCORE, Web UI & HTML reports
+│   ├── data/, training/     # Seq2Seq corpus preparation, trainer, beam-search Translator & coverage audit
+│   ├── quantize.py          # Zero-dependency INT8 (W8A32/W8A8) & packed 4-bit (W4g64) edge-CPU exporter
+│   └── reporting.py         # Standalone interactive HTML/SVG & Markdown Seq2Seq canary dashboard generator
+├── checkpoints_llm/         # Active Causal LLM & SFT run directories (config.yaml, metrics.jsonl, best.pt)
+├── checkpoints/             # Active Seq2Seq NMT run directories (older step_*.pt auto-retired to library_dir)
+├── reports/                 # Generated HTML & Markdown dashboards (llm_comparison.html, canary_comparison.html)
+├── scripts/                 # Reproducible pre-registered benchmark, quantization & GPT-2 reference scripts
+└── tests/                   # 300+ deterministic CPU & GPU parity, resume (0-ULP), quantization & UI tests
+```
+
+- **Top-Level [`config.yaml-template`](config.yaml-template) → Local `config.yaml`**: Keeps machine-specific paths out of Git and Python source. When `storage.library_dir` points to a bulk secondary volume (e.g. an external or secondary disk), `polyglot` automatically routes retired `step_XXXXXX.pt` checkpoints, `ClimbMix-400B` shards, SFT task caches, and HuggingFace downloads there so the primary NVMe SSD stays lean; if omitted or `null`, everything falls back portably to `.cache/polyglot/`.
+- **Unified Hierarchical Presets (`configs/llm_*.yaml` & `configs/sft_*.yaml`)**: Both pretraining (`polyglot-llm train`) and SFT (`polyglot-llm sft`) share one `PolyglotLLMConfig` schema (`model`, `data.{pretrain,sft}`, `optim`, `training.{pretrain,sft}`, `storage`), one pinned-staging Best-Fit token packer (`BaseBestFitTokenStream`), and one `LLMTrainer` loop (`0`-ULP deterministic `--resume` across both phases).
+
+---
+
 ## Two Unified Research & Production Lanes
 
 ### Lane A: Open-Domain Causal Decoder-Only LLM (`polyglot-llm`)
@@ -105,24 +145,75 @@ By default (`rope_in_cross_attention=false`), Polyglot applies RoPE strictly ins
 
 ---
 
-## Seq2Seq Quickstart (`da <-> en`)
+## How-To: Open-Domain Causal LLM & Seamless SFT (`polyglot-llm`)
 
 ```bash
-# 1. Install dependencies
+# 1. Install dependencies & configure local workstation storage (optional)
 uv sync --extra dev
+cp config.yaml-template config.yaml   # edit storage.library_dir / shard paths for your machine
 
-# 2. Inspect hardware, architecture & Muon/AdamW routing
+# 2. Download ClimbMix-400B parquet shards (routes to storage.climbmix_data_dir or library_dir)
+uv run polyglot-llm download-data --num-train-shards 40
+
+# 3. Pretrain a Causal LLM preset (or bit-exactly resume from latest.pt / any archived step_XXXXXX.pt)
+uv run polyglot-llm train --config configs/llm_235m_d16_k2_equimuon_chefs_torch_60k.yaml --device 5090
+uv run polyglot-llm train --resume checkpoints_llm/llm_235m_d16_k2_equimuon_chefs_torch_60k/latest.pt --device 5090
+
+# 4. Evaluate a base checkpoint on ClimbMix val_bpb, dual COREv2 + COREnc (22 tasks), & 16 canaries
+uv run polyglot-llm evaluate \
+  --checkpoint checkpoints_llm/llm_235m_d16_k2_equimuon_chefs_torch_60k/best.pt \
+  --eval bpb,core,sample \
+  --device 4090
+
+# 5. Seamless Horizon-Free Continuous SFT on a pretrained base model (inherits W_live, W_EMA & Carnot)
+uv run polyglot-llm sft \
+  --base checkpoints_llm/llm_235m_d16_k2_equimuon_chefs_torch_60k/best.pt \
+  --config configs/sft_full_nanochat_mix_seamless.yaml \
+  --device 5090
+
+# 6. Chat with an SFT checkpoint in the terminal or browser UI (with live AST Python calculator tool-use)
+uv run polyglot-llm chat \
+  --checkpoint checkpoints_llm/sft_llm_235m_d16_k2_equimuon_chefs_torch_60k_full_nanochat_mix_seamless/best.pt \
+  --web --port 8000 --device 4090
+
+# 7. Generate / refresh the standalone HTML & Markdown comparison dashboard (safe during live training!)
+#    Writes reports/llm_comparison.html & reports/llm_comparison.md with zero GPU usage:
+CUDA_VISIBLE_DEVICES="" uv run polyglot-llm report
+
+#    Optional: backfill & cache missing COREv2 + COREnc scores across saved & archived checkpoints:
+uv run polyglot-llm report --backfill-core --backfill-archived-steps --device 4090
+```
+
+---
+
+## How-To: Bidirectional `da <-> en` Seq2Seq NMT & Edge-CPU Deployment (`polyglot`)
+
+```bash
+# 1. Inspect hardware, architecture & Muon/AdamW parameter routing
 uv run polyglot inspect --config configs/default_60m.yaml
 
-# 3. Prepare Danish-English corpus & Byte-Level BPE tokenizer
+# 2. Prepare leak-free Danish-English corpus & shared 16,384-token Byte-Level BPE tokenizer
 uv run polyglot prepare --config configs/default_60m.yaml
 
-# 4. Train, evaluate, quantize to INT8/INT4, & translate
-uv run polyglot train --config configs/default_60m.yaml
-uv run polyglot evaluate --checkpoint checkpoints/default_60m/best.pt --split test --beams 4
-uv run polyglot quantize -k checkpoints/edge_26m/best.pt -o edge_26m_int8.pt --bits 8
-uv run polyglot translate -k edge_26m_int8.pt --device cpu "Rødgrød med fløde er en klassisk dansk sommerdessert."
+# 3. Audit corpus lexical & BPE subword coverage (separating OOV guessing from reasoning)
+uv run polyglot coverage --config configs/default_60m.yaml --compare configs/augmented_60m.yaml
 
-# 5. Run the test suite
-uv run pytest -q
+# 4. Train & evaluate on the disjoint 1,951-pair OPUS-100 Held-Out TEST split (Beam-4)
+uv run polyglot train --config configs/flagship_looped_nodrop_carnot_v42_solidified_270k.yaml --device 5090
+uv run polyglot evaluate \
+  --checkpoint checkpoints/flagship_looped_nodrop_carnot_v42_solidified_270k/best.pt \
+  --split test --beams 4 --device 4090
+
+# 5. Export standalone INT8 (8-bit) or W4g64 (4-bit) edge-CPU checkpoints & translate on CPU
+uv run polyglot quantize -k checkpoints/edge_26m/best.pt -o edge_26m_int8.pt --bits 8
+uv run polyglot quantize -k checkpoints/edge_26m/best.pt -o edge_26m_int4.pt --bits 4
+uv run polyglot translate -k edge_26m_int8.pt --device cpu \
+  "Rødgrød med fløde er en klassisk dansk sommerdessert."
+
+# 6. Generate / refresh the standalone Seq2Seq HTML & Markdown canary dashboard during/after training
+#    Writes reports/canary_comparison.html & reports/canary_comparison.md (add --backfill for archived steps):
+uv run polyglot report --device 4090 --beams 4
+
+# 7. Run the automated test suite
+CUDA_VISIBLE_DEVICES="" uv run pytest -q
 ```
