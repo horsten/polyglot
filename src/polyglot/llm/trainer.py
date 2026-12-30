@@ -52,9 +52,11 @@ from polyglot.llm.data import (
 )
 from polyglot.llm.epistemic import EpistemicScoreboard
 from polyglot.llm.eval import (
+    PreparedCoreBenchmark,
     evaluate_canary_completions,
     evaluate_core_benchmark,
     evaluate_nll_and_bpb,
+    prepare_core_benchmark,
 )
 from polyglot.llm.reporting import score_canary_completion
 from polyglot.llm.tokenizer import LLMTokenizer
@@ -750,6 +752,8 @@ class LLMTrainer:
         self._focus_win_calls: int = 0
         self._focus_win_knife_sum: float = 0.0
         self._focus_win_w_max: float = 0.0
+        self._prepared_core_benchmark: PreparedCoreBenchmark | None = None
+        self._prepared_core_key: tuple[str, int, int] | None = None
 
         self.archive_run_dir: Path | None = self._resolve_archive_run_dir()
         self._prev_latest_step: int | None = (
@@ -1833,6 +1837,91 @@ class LLMTrainer:
         )
         return nll, bpb, ppl
 
+    def _get_prepared_core_benchmark(self, bundle_path: Path) -> PreparedCoreBenchmark:
+        max_per_task = int(self.cfg.training.core_max_per_task)
+        max_seq_len = int(self.cfg.model.max_seq_len)
+        key = (str(bundle_path.resolve()), max_per_task, max_seq_len)
+        if self._prepared_core_benchmark is None or self._prepared_core_key != key:
+            self._prepared_core_benchmark = prepare_core_benchmark(
+                self.tokenizer,
+                bundle_path,
+                max_per_task=max_per_task,
+                max_seq_len=max_seq_len,
+            )
+            self._prepared_core_key = key
+        return self._prepared_core_benchmark
+
+    def _run_core_benchmark(self, bundle_path: Path) -> Any:
+        prepared_core = self._get_prepared_core_benchmark(bundle_path)
+        core_batch_size = 64 if self.device.type == "cuda" else 32
+        return evaluate_core_benchmark(
+            self.raw_model,
+            self.tokenizer,
+            bundle_path,
+            device=self.device,
+            precision=self.precision,  # type: ignore[arg-type]
+            max_per_task=self.cfg.training.core_max_per_task,
+            batch_size=core_batch_size,
+            prepared=prepared_core,
+        )
+
+    def _record_core_eval_metrics(
+        self,
+        eval_rec: dict[str, Any],
+        core_res: Any,
+    ) -> float:
+        cm_nc, cm_centered = self._extract_core_result(core_res)
+        raw_tasks = (
+            core_res.get("results", core_res.get("core_tasks", {}))
+            if isinstance(core_res, dict)
+            else getattr(core_res, "results", {})
+        )
+        cm_nc_explicit = (
+            core_res.get("core_nc_metric")
+            if isinstance(core_res, dict)
+            else getattr(core_res, "core_nc_metric", None)
+        )
+        cm_v2 = (
+            core_res.get("core_v2_metric")
+            if isinstance(core_res, dict)
+            else getattr(core_res, "core_v2_metric", None)
+        )
+        v2_tasks = (
+            core_res.get("v2_results", core_res.get("core_v2_tasks", {}))
+            if isinstance(core_res, dict)
+            else getattr(core_res, "v2_results", {})
+        )
+        v2_centered = (
+            core_res.get("v2_centered_results", core_res.get("core_v2_centered", {}))
+            if isinstance(core_res, dict)
+            else getattr(core_res, "v2_centered_results", {})
+        )
+
+        nc_metric_val = float(cm_nc_explicit) if cm_nc_explicit is not None else cm_nc
+        eval_rec["core_metric"] = round(cm_nc, 5)
+        eval_rec["core_nc_metric"] = round(nc_metric_val, 5)
+        if isinstance(raw_tasks, dict) and raw_tasks:
+            eval_rec["core_tasks"] = {
+                str(k): round(float(v), 5) for k, v in raw_tasks.items()
+            }
+        eval_rec["core_centered"] = cm_centered
+
+        v2_metric_val = float(cm_v2) if cm_v2 is not None else nc_metric_val
+        eval_rec["core_v2_metric"] = round(v2_metric_val, 5)
+        if isinstance(v2_tasks, dict) and v2_tasks:
+            eval_rec["core_v2_tasks"] = {
+                str(k): round(float(v), 5) for k, v in v2_tasks.items()
+            }
+        elif "core_tasks" in eval_rec:
+            eval_rec["core_v2_tasks"] = dict(eval_rec["core_tasks"])
+        if isinstance(v2_centered, dict) and v2_centered:
+            eval_rec["core_v2_centered"] = {
+                str(k): round(float(v), 5) for k, v in v2_centered.items()
+            }
+        else:
+            eval_rec["core_v2_centered"] = dict(cm_centered)
+        return cm_nc
+
     @staticmethod
     def _extract_core_result(res: Any) -> tuple[float, dict[str, float]]:
         if isinstance(res, dict):
@@ -2065,17 +2154,8 @@ class LLMTrainer:
                 bundle_path = Path(self.cfg.data.eval_bundle_dir)
                 if bundle_path.exists():
                     self.raw_model.eval()
-                    core_res = evaluate_core_benchmark(
-                        self.raw_model,
-                        self.tokenizer,
-                        bundle_path,
-                        device=self.device,
-                        precision=self.precision,  # type: ignore[arg-type]
-                        max_per_task=tcfg.core_max_per_task,
-                    )
-                    cm_val, cm_centered = self._extract_core_result(core_res)
-                    eval_rec["core_metric"] = round(cm_val, 5)
-                    eval_rec["core_centered"] = cm_centered
+                    core_res = self._run_core_benchmark(bundle_path)
+                    self._record_core_eval_metrics(eval_rec, core_res)
 
             if run_sample:
                 self.raw_model.eval()
@@ -2521,19 +2601,10 @@ class LLMTrainer:
                             bundle_path = Path(self.cfg.data.eval_bundle_dir)
                             if bundle_path.exists():
                                 self.raw_model.eval()
-                                core_res = evaluate_core_benchmark(
-                                    self.raw_model,
-                                    self.tokenizer,
-                                    bundle_path,
-                                    device=self.device,
-                                    precision=self.precision,  # type: ignore[arg-type]
-                                    max_per_task=tcfg.core_max_per_task,
+                                core_res = self._run_core_benchmark(bundle_path)
+                                cm_val = self._record_core_eval_metrics(
+                                    eval_rec, core_res
                                 )
-                                cm_val, cm_centered = self._extract_core_result(
-                                    core_res
-                                )
-                                eval_rec["core_metric"] = round(cm_val, 5)
-                                eval_rec["core_centered"] = cm_centered
                                 if cm_val > self.best_core_metric:
                                     self.best_core_metric = cm_val
                                     is_new_best_core = True
@@ -2753,7 +2824,14 @@ class LLMTrainer:
             parts.append(
                 f"val_bpb=[bold]{rec['val_bpb']:.4f}[/bold] | val_nll={rec['val_loss']:.4f} (ppl={rec.get('val_ppl', 0.0):.2f})"
             )
-        if "core_metric" in rec:
+        if "core_v2_metric" in rec and "core_metric" in rec:
+            nc_val = float(rec.get("core_nc_metric", rec["core_metric"]))
+            v2_val = float(rec["core_v2_metric"])
+            parts.append(
+                f"COREv2=[bold cyan]{v2_val:.4f}[/bold cyan] "
+                f"(COREnc=[cyan]{nc_val:.4f}[/cyan])"
+            )
+        elif "core_metric" in rec:
             parts.append(f"CORE=[bold cyan]{rec['core_metric']:.4f}[/bold cyan]")
         if "canary_mastery_pct" in rec:
             parts.append(
