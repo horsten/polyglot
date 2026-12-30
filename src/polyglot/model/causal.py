@@ -20,6 +20,7 @@ import torch.nn.functional as F
 from polyglot.llm.config import LLMModelConfig
 from polyglot.model.attention import KVCache, MultiHeadAttention
 from polyglot.model.ffn import StandardFFN, SwiGLUFFN, build_ffn
+from polyglot.model.linear import convert_to_explicit_linear
 from polyglot.model.norm import build_norm
 from polyglot.model.positional import RotaryEmbedding, build_input_positional_encoding
 
@@ -230,9 +231,23 @@ class CausalTransformer(nn.Module):
         self.lm_head = nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)
         if cfg.tie_embeddings:
             self.lm_head.weight = self.token_embedding.weight
+        self.compute_dtype: torch.dtype | None = None
 
         if not _skip_init:
             self._init_weights()
+
+    def configure_compute_dtype(
+        self,
+        dtype: torch.dtype | None,
+        *,
+        wrap_fp32_linears: bool = False,
+    ) -> None:
+        """Configure explicit activation/RoPE compute dtype (`None` = legacy `torch.amp.autocast`)."""
+        self.compute_dtype = dtype
+        if self.rope is not None:
+            self.rope.set_cache_dtype(torch.float32 if dtype is None else dtype)
+        if wrap_fp32_linears and dtype is not None:
+            convert_to_explicit_linear(self)
 
     def _init_weights(self) -> None:
         """Initialize weights with `1/sqrt(d_model)` std and residual depth scaling."""
@@ -322,6 +337,8 @@ class CausalTransformer(nn.Module):
         x = self.token_embedding(input_ids) * self.embed_scale
         if self.input_pos is not None:
             x = self.input_pos(x, offset=offset, position_ids=position_ids)
+        if self.compute_dtype is not None and x.dtype != self.compute_dtype:
+            x = x.to(dtype=self.compute_dtype)
         x = self.embed_dropout(x)
 
         n_eff = self.cfg.effective_layers
@@ -652,6 +669,8 @@ class CausalTransformer(nn.Module):
             elif hasattr(self.input_pos, "embedding"):
                 emb_mod: nn.Embedding = self.input_pos.embedding  # type: ignore[assignment]
                 x = x + emb_mod(pos_vec).unsqueeze(0)
+        if self.compute_dtype is not None and x.dtype != self.compute_dtype:
+            x = x.to(dtype=self.compute_dtype)
 
         cos: torch.Tensor | None = None
         sin: torch.Tensor | None = None

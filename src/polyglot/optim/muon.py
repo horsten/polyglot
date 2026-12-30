@@ -2394,9 +2394,61 @@ class HybridMuonAdamW:
         cfg: OptimConfig,
         *,
         compile_muon: bool = True,
+        fp32_master_weights: bool = False,
+        model_param_dtype: torch.dtype | None = None,
     ) -> None:
         self.cfg = cfg
-        self.routing = partition_parameters(model)
+        raw_routing = partition_parameters(model)
+        unique_model_params: list[nn.Parameter] = [
+            p for p in model.parameters() if p.requires_grad
+        ]
+        need_master = bool(
+            fp32_master_weights
+            and (
+                model_param_dtype in (torch.bfloat16, torch.float16)
+                or any(
+                    p.dtype in (torch.bfloat16, torch.float16)
+                    for p in unique_model_params
+                )
+            )
+        )
+        self.uses_fp32_master: bool = need_master
+        self.model_params: list[nn.Parameter] = unique_model_params
+        if need_master:
+            master_params = [
+                nn.Parameter(
+                    p.detach().to(dtype=torch.float32).clone(),
+                    requires_grad=True,
+                )
+                for p in unique_model_params
+            ]
+            self.master_params: list[nn.Parameter] = master_params
+            self._model_to_master: dict[int, nn.Parameter] = {
+                id(p): m_p
+                for p, m_p in zip(unique_model_params, master_params, strict=True)
+            }
+            for p, m_p in zip(unique_model_params, master_params, strict=True):
+                target_dt = model_param_dtype if model_param_dtype is not None else p.dtype
+                if p.dtype != target_dt:
+                    p.data = m_p.detach().to(dtype=target_dt)
+                else:
+                    p.data.copy_(m_p.detach())
+            self.routing = ParameterRouting(
+                muon_params=[self._model_to_master[id(p)] for p in raw_routing.muon_params],
+                muon_names=list(raw_routing.muon_names),
+                adamw_decay_params=[
+                    self._model_to_master[id(p)] for p in raw_routing.adamw_decay_params
+                ],
+                adamw_decay_names=list(raw_routing.adamw_decay_names),
+                adamw_nodecay_params=[
+                    self._model_to_master[id(p)] for p in raw_routing.adamw_nodecay_params
+                ],
+                adamw_nodecay_names=list(raw_routing.adamw_nodecay_names),
+            )
+        else:
+            self.master_params = unique_model_params
+            self._model_to_master = {}
+            self.routing = raw_routing
         self.optimizers: list[torch.optim.Optimizer] = []
 
         # 1. Muon optimizer for all 2D hidden Transformer matrices
@@ -2520,10 +2572,61 @@ class HybridMuonAdamW:
     def zero_grad(self, set_to_none: bool = True) -> None:
         for opt in self.optimizers:
             opt.zero_grad(set_to_none=set_to_none)
+        if self.uses_fp32_master:
+            for p in self.model_params:
+                if p.grad is not None:
+                    if set_to_none:
+                        p.grad = None
+                    else:
+                        p.grad.zero_()
 
-    def step(self) -> None:
+    @torch.no_grad()
+    def sync_grads_to_master(self) -> None:
+        """Copy reduced-precision `model_params[*].grad` into FP32 `master_params[*].grad`."""
+        if not self.uses_fp32_master:
+            return
+        src_grads: list[torch.Tensor] = []
+        dst_grads: list[torch.Tensor] = []
+        active_model_ps: list[nn.Parameter] = []
+        for p, m_p in zip(self.model_params, self.master_params, strict=True):
+            if p.grad is None:
+                continue
+            if m_p.grad is None:
+                m_p.grad = torch.empty_like(m_p)
+            src_grads.append(p.grad)
+            dst_grads.append(m_p.grad)
+            active_model_ps.append(p)
+        if src_grads:
+            _foreach_copy_(dst_grads, src_grads)
+            for p in active_model_ps:
+                p.grad = None
+
+    @torch.no_grad()
+    def sync_master_to_model(self) -> None:
+        """Project updated FP32 `master_params` down into reduced-precision `model_params`."""
+        if not self.uses_fp32_master or not self.model_params:
+            return
+        _foreach_copy_(self.model_params, self.master_params)
+
+    @torch.no_grad()
+    def export_fp32_state_dict(self, model: nn.Module) -> dict[str, torch.Tensor]:
+        """Export a clean FP32 `state_dict` for `model` backed by `master_params` when active."""
+        raw = getattr(model, "_orig_mod", model)
+        out: dict[str, torch.Tensor] = {}
+        for k, v in raw.state_dict(keep_vars=True).items():
+            clean_k = k[len("_orig_mod.") :] if k.startswith("_orig_mod.") else k
+            if self.uses_fp32_master and id(v) in self._model_to_master:
+                out[clean_k] = self._model_to_master[id(v)].detach().clone()
+            else:
+                out[clean_k] = v.detach().clone()
+        return out
+
+    def step(self, *, sync_model: bool = True) -> None:
+        self.sync_grads_to_master()
         for opt in self.optimizers:
             opt.step()
+        if sync_model:
+            self.sync_master_to_model()
 
     def warmup_compile(self) -> None:
         """Pre-compile static Muon 3D bucket kernels before step 1 without mutating state."""

@@ -92,6 +92,12 @@ def save_llm_checkpoint(
     target.parent.mkdir(parents=True, exist_ok=True)
     raw_model = unwrap_causal_model(model)
 
+    export_fp32_fn = getattr(optimizer, "export_fp32_state_dict", None)
+    if callable(export_fp32_fn) and bool(getattr(optimizer, "uses_fp32_master", False)):
+        saved_model_sd: dict[str, torch.Tensor] = export_fp32_fn(raw_model)
+    else:
+        saved_model_sd = clean_state_dict(raw_model.state_dict())
+
     now_ts = round(time.time(), 3)
     iso_utc = dt.datetime.fromtimestamp(now_ts, tz=dt.timezone.utc).isoformat()
     prov = get_git_provenance()
@@ -99,7 +105,7 @@ def save_llm_checkpoint(
         "format": "polyglot_llm_v1",
         "config": cfg.to_dict(),
         "tokenizer_meta": _sanitize_for_weights_only(tokenizer_meta or {}),
-        "model_state_dict": clean_state_dict(raw_model.state_dict()),
+        "model_state_dict": saved_model_sd,
         "live_model_state_dict": (
             clean_state_dict(live_model_state_dict)
             if live_model_state_dict is not None

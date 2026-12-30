@@ -271,6 +271,18 @@ def _sample_next_tokens(
     return [int(x) for x in sampled.tolist()]
 
 
+def _model_uses_explicit_dtype(model: Any, precision: str) -> bool:
+    raw_m = getattr(model, "_orig_mod", model)
+    if getattr(raw_m, "compute_dtype", None) is not None:
+        return True
+    params_fn = getattr(raw_m, "parameters", None)
+    if precision == "bf16" and callable(params_fn):
+        first_p = next(iter(params_fn()), None)
+        if isinstance(first_p, torch.Tensor) and first_p.dtype == torch.bfloat16:
+            return True
+    return False
+
+
 class _RowGenerationState:
     """Per-sample state machine tracking forced tool-output tokens and `<|python_start|>` spans."""
 
@@ -559,7 +571,11 @@ class LLMChatEngine:
             else None
         )
 
-        amp_ctx = get_autocast_context(self.device, self.precision)
+        amp_ctx = get_autocast_context(
+            self.device,
+            self.precision,
+            enabled=not _model_uses_explicit_dtype(self.model, self.precision),
+        )
         try:
             prefill_inp = torch.tensor([eff_prompt], dtype=torch.long, device=self.device)
             logits, cache = self._prefill_model(
@@ -719,7 +735,11 @@ class LLMChatEngine:
             else None
         )
 
-        amp_ctx = get_autocast_context(self.device, self.precision)
+        amp_ctx = get_autocast_context(
+            self.device,
+            self.precision,
+            enabled=not _model_uses_explicit_dtype(self.model, self.precision),
+        )
         try:
             for chunk_start in range(0, total_rows, eff_bsz):
                 chunk_indices = ordered_flat[chunk_start : chunk_start + eff_bsz]
@@ -1224,7 +1244,11 @@ def run_categorical_eval(
     if was_training:
         eval_model.eval()
 
-    amp_ctx = get_autocast_context(dev, eff_prec)
+    amp_ctx = get_autocast_context(
+        dev,
+        eff_prec,
+        enabled=not _model_uses_explicit_dtype(eval_model, eff_prec),
+    )
     try:
         for batch_i in range(num_batches):
             i0 = batch_i * eff_bsz

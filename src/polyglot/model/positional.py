@@ -50,8 +50,8 @@ def apply_rotary_pos_emb(
         cos: Cosine table broadcastable to `(1, 1, seq_len, head_dim)`.
         sin: Sine table broadcastable to `(1, 1, seq_len, head_dim)`.
     """
-    cos_cast = cos.to(dtype=x.dtype)
-    sin_cast = sin.to(dtype=x.dtype)
+    cos_cast = cos if cos.dtype == x.dtype else cos.to(dtype=x.dtype)
+    sin_cast = sin if sin.dtype == x.dtype else sin.to(dtype=x.dtype)
     return (x * cos_cast) + (rotate_half(x) * sin_cast)
 
 
@@ -74,6 +74,7 @@ class RotaryEmbedding(nn.Module):
         self.head_dim = head_dim
         self.max_seq_len = max_seq_len
         self.theta = theta
+        self._cache_dtype: torch.dtype = torch.float32
 
         inv_freq = 1.0 / (
             theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim)
@@ -81,20 +82,24 @@ class RotaryEmbedding(nn.Module):
         self.register_buffer("inv_freq", inv_freq, persistent=False)
         self._build_cache(max_seq_len)
 
+    def set_cache_dtype(self, dtype: torch.dtype) -> None:
+        """Store precomputed `(cos_cached, sin_cached)` in `dtype` while keeping `inv_freq` in FP32."""
+        if self._cache_dtype != dtype or self.cos_cached.dtype != dtype:
+            self._cache_dtype = dtype
+            self._build_cache(self.max_seq_len)
+
     def _build_cache(self, seq_len: int) -> None:
         # Ensure dynamically grown buffers are never marked as inference-mode tensors
         # when evaluation decoding exceeds training `max_seq_len` mid-run.
         with torch.inference_mode(False):
-            inv_freq = self.inv_freq.clone()
+            inv_freq = self.inv_freq.float().clone()
             positions = torch.arange(seq_len, device=inv_freq.device, dtype=torch.float32)
             freqs = torch.outer(positions, inv_freq)  # (seq_len, head_dim // 2)
             emb = torch.cat((freqs, freqs), dim=-1)  # (seq_len, head_dim)
-            self.register_buffer(
-                "cos_cached", emb.cos()[None, None, :, :], persistent=False
-            )
-            self.register_buffer(
-                "sin_cached", emb.sin()[None, None, :, :], persistent=False
-            )
+            cos_tbl = emb.cos()[None, None, :, :].to(dtype=self._cache_dtype)
+            sin_tbl = emb.sin()[None, None, :, :].to(dtype=self._cache_dtype)
+            self.register_buffer("cos_cached", cos_tbl, persistent=False)
+            self.register_buffer("sin_cached", sin_tbl, persistent=False)
         self.max_seq_len = seq_len
 
     def forward(

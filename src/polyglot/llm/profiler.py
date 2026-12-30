@@ -752,7 +752,8 @@ def _apply_ema_belay_only(
             )
             torch._foreach_lerp_(trainer._ema_shadow_fp32, live_fp32, 1.0 - beta)
 
-    trainer._apply_punctuated_belay_condensation(done_step)
+    if not trainer._apply_punctuated_belay_condensation(done_step):
+        trainer.optimizer.sync_master_to_model()
 
 
 def _run_uninstrumented_step(
@@ -794,12 +795,12 @@ def _run_uninstrumented_step(
             trainer.raw_model,
             step=done_step,
             max_sequences=min(8, int(tcfg.device_batch_size)),
-            autocast_ctx=get_autocast_context(trainer.device, trainer.precision),  # type: ignore[arg-type]
+            autocast_ctx=trainer._amp_ctx(),
         )
 
     x_mb, y_mb = trainer._next_microbatch(stream_iter)
     for mb_idx in range(accum_steps):
-        with get_autocast_context(trainer.device, trainer.precision):  # type: ignore[arg-type]
+        with trainer._amp_ctx():
             if trainer.epistemic_board is not None:
                 out = trainer.model(x_mb, labels=y_mb, loss_reduction="none")
                 assert out.loss is not None
@@ -859,12 +860,20 @@ def _run_uninstrumented_step(
     elif is_log_step:
         _ = trainer._compute_current_grad_norm()
 
+    has_post_hooks = bool(
+        trainer._ema_live_params
+        or trainer.homeo_muon_cap > 0.0
+        or trainer.homeo_adamw_cap > 0.0
+    )
     if trainer.grad_scaler.is_enabled():
+        trainer.optimizer.sync_grads_to_master()
         for sub_opt in trainer.optimizer.optimizers:
             trainer.grad_scaler.step(sub_opt)
         trainer.grad_scaler.update()
+        if not has_post_hooks:
+            trainer.optimizer.sync_master_to_model()
     else:
-        trainer.optimizer.step()
+        trainer.optimizer.step(sync_model=not has_post_hooks)
 
     if (trainer.homeo_muon_cap > 0.0 or trainer.homeo_adamw_cap > 0.0) and (
         done_step % homeo_refresh_interval == 0 or done_step == 1
@@ -924,16 +933,14 @@ def _run_instrumented_step(
                     trainer.raw_model,
                     step=done_step,
                     max_sequences=min(8, int(tcfg.device_batch_size)),
-                    autocast_ctx=get_autocast_context(
-                        trainer.device, trainer.precision  # type: ignore[arg-type]
-                    ),
+                    autocast_ctx=trainer._amp_ctx(),
                 )
 
         for _ in range(accum_steps):
             with timer.span("data_h2d"):
                 x_mb, y_mb = trainer._next_microbatch(stream_iter)
 
-            with get_autocast_context(trainer.device, trainer.precision):  # type: ignore[arg-type]
+            with trainer._amp_ctx():
                 with timer.span("forward_backbone"):
                     x_pre = backbone_fn(x_mb)
 
@@ -1003,6 +1010,9 @@ def _run_instrumented_step(
 
         muon_opt = trainer.optimizer.muon_opt
         adamw_opt = trainer.optimizer.adamw_opt
+        if trainer.optimizer.uses_fp32_master:
+            with timer.span("muon_stack_momentum" if muon_opt is not None else "adamw_step"):
+                trainer.optimizer.sync_grads_to_master()
         if trainer.grad_scaler.is_enabled():
             if muon_opt is not None:
                 if isinstance(muon_opt, Muon):
@@ -1495,7 +1505,7 @@ def profile_llm_training(
                     vocab = trainer.cfg.model.vocab_size
                     w_x = torch.randint(0, vocab, (bsz, seq_l), device=trainer.device)
                     w_y = torch.randint(0, vocab, (bsz, seq_l), device=trainer.device)
-                    with get_autocast_context(trainer.device, trainer.precision):  # type: ignore[arg-type]
+                    with trainer._amp_ctx():
                         w_pre = backbone_fn(w_x)
                         w_l = chunked_loss_fn(w_pre, w_y)
                     w_l.backward()
@@ -2007,6 +2017,9 @@ def run_profile_suite(
             console=console,
         )
         runs.append(res)
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     return ProfileSuiteReport(
         schema_version="1.0",

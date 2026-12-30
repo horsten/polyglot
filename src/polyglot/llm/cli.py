@@ -123,6 +123,20 @@ def train_cmd(
         bool,
         typer.Option("--no-compile", help="Disable torch.compile."),
     ] = False,
+    bf16_weights: Annotated[
+        bool | None,
+        typer.Option(
+            "--bf16-weights/--no-bf16-weights",
+            help="Store all live model parameters in BF16 (no autocast) while keeping FP32 optimizer master weights & states.",
+        ),
+    ] = None,
+    explicit_dtype: Annotated[
+        bool | None,
+        typer.Option(
+            "--explicit-dtype/--no-explicit-dtype",
+            help="Disable torch.amp.autocast and cast FP32 Linear/RMSNorm weights explicitly to BF16 in forward.",
+        ),
+    ] = None,
     overwrite: Annotated[
         bool,
         typer.Option("--overwrite", help="Wipe and overwrite output_dir if an existing run is present."),
@@ -154,6 +168,10 @@ def train_cmd(
             cfg.training.max_tokens = 0
     if no_compile:
         cfg.training.compile = False
+    if bf16_weights is not None:
+        cfg.training.bf16_weights = bool(bf16_weights)
+    if explicit_dtype is not None:
+        cfg.training.explicit_dtype = bool(explicit_dtype)
 
     try:
         cfg.sync_batch_geometry()
@@ -204,6 +222,20 @@ def profile_cmd(
         bool,
         typer.Option("--no-compile", help="Disable torch.compile."),
     ] = False,
+    bf16_weights: Annotated[
+        bool | None,
+        typer.Option(
+            "--bf16-weights/--no-bf16-weights",
+            help="Store all live model parameters in BF16 (no autocast) while keeping FP32 optimizer master weights & states.",
+        ),
+    ] = None,
+    explicit_dtype: Annotated[
+        bool | None,
+        typer.Option(
+            "--explicit-dtype/--no-explicit-dtype",
+            help="Disable torch.amp.autocast and cast FP32 Linear/RMSNorm weights explicitly to BF16 in forward.",
+        ),
+    ] = None,
     synthetic_data: Annotated[
         bool,
         typer.Option(
@@ -293,6 +325,10 @@ def profile_cmd(
         )
     if no_compile:
         cfg.training.compile = False
+    if bf16_weights is not None:
+        cfg.training.bf16_weights = bool(bf16_weights)
+    if explicit_dtype is not None:
+        cfg.training.explicit_dtype = bool(explicit_dtype)
 
     try:
         cfg.sync_batch_geometry()
@@ -921,6 +957,20 @@ def sft_cmd(
         bool,
         typer.Option("--no-compile", help="Disable torch.compile."),
     ] = False,
+    bf16_weights: Annotated[
+        bool | None,
+        typer.Option(
+            "--bf16-weights/--no-bf16-weights",
+            help="Store all live model parameters in BF16 (no autocast) while keeping FP32 optimizer master weights & states.",
+        ),
+    ] = None,
+    explicit_dtype: Annotated[
+        bool | None,
+        typer.Option(
+            "--explicit-dtype/--no-explicit-dtype",
+            help="Disable torch.amp.autocast and cast FP32 Linear/RMSNorm weights explicitly to BF16 in forward.",
+        ),
+    ] = None,
     overwrite: Annotated[
         bool,
         typer.Option("--overwrite", help="Wipe and overwrite output_dir if an existing run is present."),

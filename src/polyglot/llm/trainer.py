@@ -570,6 +570,16 @@ class LLMTrainer:
         self.use_compile = bool(
             self.cfg.training.compile and self.device.type == "cuda"
         )
+        self.bf16_weights: bool = bool(
+            self.cfg.training.bf16_weights
+            and self.device.type == "cuda"
+            and self.precision == "bf16"
+        )
+        self.explicit_dtype: bool = bool(
+            (self.cfg.training.explicit_dtype or self.bf16_weights)
+            and self.device.type == "cuda"
+            and self.precision == "bf16"
+        )
         self._eff_muon_lr: float = self.cfg.effective_muon_lr
         self._eff_adamw_lr: float = self.cfg.effective_adamw_lr
         self._eff_torch_beta: float = self.cfg.effective_muon_torch_beta
@@ -584,7 +594,14 @@ class LLMTrainer:
             self.raw_model,
             self._eff_optim_cfg,
             compile_muon=self.use_compile,
+            fp32_master_weights=self.bf16_weights,
+            model_param_dtype=(torch.bfloat16 if self.bf16_weights else None),
         )
+        if self.explicit_dtype:
+            self.raw_model.configure_compute_dtype(
+                torch.bfloat16,
+                wrap_fp32_linears=not self.bf16_weights,
+            )
         if resume_opt_state is not None:
             self.optimizer.load_state_dict(resume_opt_state)
 
@@ -876,7 +893,7 @@ class LLMTrainer:
             muon_ids = {id(p) for p in self.optimizer.routing.muon_params}
             adamw_decay_ids = {id(p) for p in self.optimizer.routing.adamw_decay_params}
             ema_idx = 0
-            for p in self.raw_model.parameters():
+            for p in self.optimizer.master_params:
                 if not p.requires_grad:
                     continue
                 self._ema_live_params.append(p)
@@ -1565,9 +1582,18 @@ class LLMTrainer:
             )
             dev_label = f"{self.device} ({torch.cuda.get_device_name(idx)}{peak_str})"
 
+        dtype_mode = (
+            "bf16 (BF16 params + FP32 opt master, no autocast)"
+            if self.bf16_weights
+            else (
+                "bf16 (explicit dtype, no autocast)"
+                if self.explicit_dtype
+                else self.precision
+            )
+        )
         table.add_row(
             "Device & Precision",
-            f"{dev_label} | {self.precision} | compile={self.use_compile} (static [B, T])",
+            f"{dev_label} | {dtype_mode} | compile={self.use_compile} (static [B, T])",
         )
         if self.is_sft:
             mode_label = (
@@ -1741,6 +1767,14 @@ class LLMTrainer:
         table.add_row("Belay & Carnot Control", f"{ema_desc} | Carnot: {carnot_desc}")
         self.console.print(table)
 
+    def _amp_ctx(self) -> Any:
+        """Return `autocast` context manager, or `nullcontext` when explicit BF16 compute is active."""
+        return get_autocast_context(
+            self.device,
+            self.precision,  # type: ignore[arg-type]
+            enabled=not self.explicit_dtype,
+        )
+
     def _warmup_compiled_kernels(self) -> None:
         """Pre-compile fixed-shape `[B, T]` CausalTransformer & batched 3D Muon Triton kernels."""
         if not self.use_compile:
@@ -1755,7 +1789,7 @@ class LLMTrainer:
             w_in = torch.randint(0, vocab, (bsz, seq_len), device=self.device)
             w_lbl = torch.randint(0, vocab, (bsz, seq_len), device=self.device)
             self.model.train()
-            with get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
+            with self._amp_ctx():
                 if self.is_sft:
                     out = self.model(
                         w_in,
@@ -1792,7 +1826,7 @@ class LLMTrainer:
             self.raw_model.zero_grad(set_to_none=True)
 
             self.model.eval()
-            with torch.no_grad(), get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
+            with torch.no_grad(), self._amp_ctx():
                 _ = self.model(w_in)
             self.model.train()
             del w_in, w_lbl
@@ -2263,6 +2297,7 @@ class LLMTrainer:
                     self._post_pull_a_t,
                     self._post_omb_t,
                 )
+                self.optimizer.sync_master_to_model()
             return
 
         with torch.no_grad():
@@ -2377,6 +2412,7 @@ class LLMTrainer:
                     ]
                 )
                 torch._foreach_lerp_(self._ema_shadow_fp32, live_fp32, 1.0 - beta)
+            self.optimizer.sync_master_to_model()
 
     @torch.no_grad()
     def _apply_punctuated_belay_condensation(self, done_step: int) -> bool:
@@ -2428,8 +2464,10 @@ class LLMTrainer:
                 torch._foreach_lerp_(live_list, shad_cast, alpha)
             did_snap = True
 
-        if did_snap and (self.homeo_muon_cap > 0.0 or self.homeo_adamw_cap > 0.0):
-            self._refresh_homeostatic_norms(sync=False)
+        if did_snap:
+            self.optimizer.sync_master_to_model()
+            if self.homeo_muon_cap > 0.0 or self.homeo_adamw_cap > 0.0:
+                self._refresh_homeostatic_norms(sync=False)
         return did_snap
 
     @contextmanager
@@ -2449,6 +2487,7 @@ class LLMTrainer:
                 ]
             )
             torch._foreach_copy_(self._ema_live_params, shadow_cast)
+            self.optimizer.sync_master_to_model()
             self._shadow_live_backup = backup
         try:
             yield
@@ -2456,18 +2495,25 @@ class LLMTrainer:
             self._shadow_live_backup = None
             with torch.no_grad():
                 torch._foreach_copy_(self._ema_live_params, backup)
+                self.optimizer.sync_master_to_model()
 
     @torch.no_grad()
     def _export_live_model_state_dict(self) -> dict[str, torch.Tensor] | None:
         """Snapshot exact live plastic weights even while `_shadow_weights_context` is active."""
         if not self._ema_live_params:
+            if self.optimizer.uses_fp32_master:
+                return self.optimizer.export_fp32_state_dict(self.raw_model)
             return None
         backup = self._shadow_live_backup
         if backup is None:
+            if self.optimizer.uses_fp32_master:
+                return self.optimizer.export_fp32_state_dict(self.raw_model)
             return clean_state_dict(self.raw_model.state_dict())
         cur_shadow = [p.detach().clone() for p in self._ema_live_params]
         torch._foreach_copy_(self._ema_live_params, backup)
         try:
+            if self.optimizer.uses_fp32_master:
+                return self.optimizer.export_fp32_state_dict(self.raw_model)
             return {
                 k: t.clone()
                 for k, t in clean_state_dict(self.raw_model.state_dict()).items()
@@ -3328,12 +3374,12 @@ class LLMTrainer:
                             self.raw_model,
                             step=done_step,
                             max_sequences=min(8, int(tcfg.device_batch_size)),
-                            autocast_ctx=get_autocast_context(self.device, self.precision),  # type: ignore[arg-type]
+                            autocast_ctx=self._amp_ctx(),
                         )
 
                     x_mb, y_mb = self._next_microbatch(stream_iter)
                     for mb_idx in range(accum_steps):
-                        with get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
+                        with self._amp_ctx():
                             if self.epistemic_board is not None:
                                 out = self.model(x_mb, labels=y_mb, loss_reduction="none")
                                 assert out.loss is not None
@@ -3405,7 +3451,7 @@ class LLMTrainer:
                         window_tokens += micro_tokens
                         if mb_valid == 0:
                             continue
-                        with get_autocast_context(self.device, self.precision):  # type: ignore[arg-type]
+                        with self._amp_ctx():
                             out = self.model(
                                 x_mb,
                                 labels=y_mb,
@@ -3475,12 +3521,20 @@ class LLMTrainer:
                 elif is_log_step:
                     grad_norm_val = self._compute_current_grad_norm()
 
+                has_post_step_hooks = bool(
+                    self._ema_live_params
+                    or self.homeo_muon_cap > 0.0
+                    or self.homeo_adamw_cap > 0.0
+                )
                 if self.grad_scaler.is_enabled():
+                    self.optimizer.sync_grads_to_master()
                     for sub_opt in self.optimizer.optimizers:
                         self.grad_scaler.step(sub_opt)
                     self.grad_scaler.update()
+                    if not has_post_step_hooks:
+                        self.optimizer.sync_master_to_model()
                 else:
-                    self.optimizer.step()
+                    self.optimizer.step(sync_model=not has_post_step_hooks)
 
                 if (
                     self.homeo_muon_cap > 0.0 or self.homeo_adamw_cap > 0.0

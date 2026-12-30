@@ -834,6 +834,8 @@ class LLMTrainingConfig:
     seed: int
     device: str
     precision: PrecisionType
+    explicit_dtype: bool
+    bf16_weights: bool
     compile: bool
     deterministic: bool
     fused_post_step: bool
@@ -893,6 +895,8 @@ class LLMTrainingConfig:
         seed: int = 42,
         device: str = "auto",
         precision: PrecisionType = "bf16",
+        explicit_dtype: bool = False,
+        bf16_weights: bool = False,
         compile: bool = True,
         deterministic: bool = True,
         fused_post_step: bool = True,
@@ -955,6 +959,8 @@ class LLMTrainingConfig:
         self.seed = int(seed)
         self.device = str(device)
         self.precision = precision
+        self.explicit_dtype = explicit_dtype
+        self.bf16_weights = bf16_weights
         self.compile = bool(compile)
         self.deterministic = bool(deterministic)
         self.fused_post_step = fused_post_step
@@ -1043,6 +1049,10 @@ class LLMTrainingConfig:
     def _validate(self) -> None:
         if self.precision not in ("bf16", "fp16", "fp32"):
             raise ValueError(f"Unsupported precision: {self.precision!r}")
+        if not isinstance(self.explicit_dtype, bool):
+            raise ValueError(f"explicit_dtype must be a bool, got {self.explicit_dtype!r}")
+        if not isinstance(self.bf16_weights, bool):
+            raise ValueError(f"bf16_weights must be a bool, got {self.bf16_weights!r}")
         if not isinstance(self.fused_post_step, bool):
             raise ValueError(
                 f"fused_post_step must be a bool, got {self.fused_post_step!r}"

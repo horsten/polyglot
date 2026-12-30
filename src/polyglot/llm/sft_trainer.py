@@ -110,6 +110,8 @@ class LLMSFTTrainingConfig:
     seed: int = 42
     device: str = "auto"
     precision: PrecisionType = "bf16"
+    explicit_dtype: bool = False
+    bf16_weights: bool = False
     compile: bool = True
     deterministic: bool = True
     fused_post_step: bool = True
@@ -167,11 +169,11 @@ _TRAINING_FIELD_NAMES = frozenset(f.name for f in fields(LLMSFTTrainingConfig))
 _WSD_OPTIM_FIELDS = frozenset({"warmstart_optimizer", "init_lr_frac", "warmup_ratio", "warmdown_ratio", "final_lr_frac"})
 _OPTIONAL_OPTIM_ATTRS = tuple(sorted(_OPTIM_FIELD_NAMES - _WSD_OPTIM_FIELDS - {"muon_weight_decay", "adamw_weight_decay"}))
 _SHARED_TRAIN_KWARGS = (
-    "output_dir", "archive_dir", "seed", "device", "precision", "compile", "deterministic",
-    "fused_post_step", "loss_chunk_tokens", "max_steps", "max_tokens", "device_batch_size",
-    "grad_accum_steps", "total_batch_size", "batch_scale_ref_tokens", "batch_lr_scale_power",
-    "batch_ema_scale_power", "max_grad_norm", "log_every", "eval_every", "save_every",
-    "core_every", "core_max_per_task", "sample_max_new_tokens",
+    "output_dir", "archive_dir", "seed", "device", "precision", "explicit_dtype", "bf16_weights",
+    "compile", "deterministic", "fused_post_step", "loss_chunk_tokens", "max_steps", "max_tokens",
+    "device_batch_size", "grad_accum_steps", "total_batch_size", "batch_scale_ref_tokens",
+    "batch_lr_scale_power", "batch_ema_scale_power", "max_grad_norm", "log_every", "eval_every",
+    "save_every", "core_every", "core_max_per_task", "sample_max_new_tokens",
 )
 
 

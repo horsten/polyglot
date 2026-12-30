@@ -213,7 +213,21 @@ class PreparedCoreBenchmark:
         )
 
 
-def _autocast_context(device: torch.device, precision: str) -> contextlib.AbstractContextManager[Any]:
+def _autocast_context(
+    device: torch.device,
+    precision: str,
+    *,
+    model: Any = None,
+) -> contextlib.AbstractContextManager[Any]:
+    if model is not None:
+        raw_m = getattr(model, "_orig_mod", model)
+        if getattr(raw_m, "compute_dtype", None) is not None:
+            return contextlib.nullcontext()
+        params_fn = getattr(raw_m, "parameters", None)
+        if precision == "bf16" and callable(params_fn):
+            first_p = next(iter(params_fn()), None)
+            if isinstance(first_p, torch.Tensor) and first_p.dtype == torch.bfloat16:
+                return contextlib.nullcontext()
     if device.type == "cuda":
         if precision == "bf16":
             return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
@@ -367,7 +381,7 @@ def evaluate_nll_and_bpb(
         sampled_bytes_chunks: list[torch.Tensor] = []
         sampled_count = 0
 
-        amp_ctx = _autocast_context(dev, precision)
+        amp_ctx = _autocast_context(dev, precision, model=model)
         for batch_idx, batch in enumerate(batches):
             if max_batches is not None and batch_idx >= max_batches:
                 break
@@ -1653,7 +1667,7 @@ def evaluate_core_benchmark(
     if was_training and callable(getattr(eval_model, "eval", None)):
         eval_model.eval()
 
-    amp_ctx = _autocast_context(dev, precision)
+    amp_ctx = _autocast_context(dev, precision, model=eval_model)
     use_sparse_head = _supports_sparse_lm_head(eval_model)
     non_blocking = dev.type == "cuda"
 
@@ -1982,7 +1996,7 @@ def evaluate_canary_completions(
 
     try:
         max_seq_len = _resolve_model_max_seq_len(model)
-        amp_ctx = _autocast_context(dev, precision)
+        amp_ctx = _autocast_context(dev, precision, model=target_model)
         bos_id = tokenizer.bos_token_id
 
         prompt_texts = [str(s["prompt"]) for s in specs]

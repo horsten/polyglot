@@ -123,8 +123,12 @@ def configure_cuda_performance(
 def get_autocast_context(
     device: torch.device,
     precision: PrecisionType,
+    *,
+    enabled: bool = True,
 ) -> AbstractContextManager[Any]:
-    """Return the appropriate `torch.amp.autocast` context manager."""
+    """Return the appropriate `torch.amp.autocast` context manager (or `nullcontext` when disabled)."""
+    if not enabled:
+        return nullcontext()
     if device.type == "cuda":
         if precision == "bf16":
             return torch.amp.autocast("cuda", dtype=torch.bfloat16)
