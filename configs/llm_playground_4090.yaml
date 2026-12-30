@@ -89,6 +89,8 @@ training:
   bf16_weights: true
   explicit_dtype: false
   compile: true
+  # `compile_mode`: "default" | "max-autotune-no-cudagraphs" (~91% MFU, 0 pinned CUDA Graph pool) | "max-autotune"
+  compile_mode: "max-autotune-no-cudagraphs"
   deterministic: false
   fused_post_step: true
 

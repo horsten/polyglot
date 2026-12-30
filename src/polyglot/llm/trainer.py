@@ -1089,12 +1089,30 @@ class LLMTrainer:
             )
 
         # 11. Fixed-shape `[B, T]` static compilation (`dynamic=False`) on CUDA
+        self.compile_mode: str = str(self.cfg.training.compile_mode or "default")
+        self._compile_uses_cudagraphs: bool = bool(
+            self.use_compile and self.compile_mode in ("max-autotune", "reduce-overhead")
+        )
+        self.optimizer.keep_model_grad_buffers = self._compile_uses_cudagraphs
         self.model: nn.Module = self.raw_model
+        self.eval_model: nn.Module = self.raw_model
         if self.use_compile:
             torch._dynamo.config.cache_size_limit = max(
                 64, torch._dynamo.config.cache_size_limit
             )
-            self.model = torch.compile(self.raw_model, dynamic=False)  # type: ignore[assignment]
+            eff_mode = None if self.compile_mode == "default" else self.compile_mode
+            self.model = torch.compile(self.raw_model, dynamic=False, mode=eff_mode)  # type: ignore[assignment]
+            if self._compile_uses_cudagraphs:
+                eval_mode = (
+                    "max-autotune-no-cudagraphs"
+                    if self.compile_mode == "max-autotune"
+                    else None
+                )
+                self.eval_model = torch.compile(  # type: ignore[assignment]
+                    self.raw_model, dynamic=False, mode=eval_mode
+                )
+            else:
+                self.eval_model = self.model
 
         # 12. Output directory, resolved config persistence, provenance & background archiver
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -1591,9 +1609,14 @@ class LLMTrainer:
                 else self.precision
             )
         )
+        compile_label = (
+            f"compile={self.use_compile} (mode={self.compile_mode}, static [B, T])"
+            if (self.use_compile and self.compile_mode != "default")
+            else f"compile={self.use_compile} (static [B, T])"
+        )
         table.add_row(
             "Device & Precision",
-            f"{dev_label} | {dtype_mode} | compile={self.use_compile} (static [B, T])",
+            f"{dev_label} | {dtype_mode} | {compile_label}",
         )
         if self.is_sft:
             mode_label = (
@@ -1789,6 +1812,10 @@ class LLMTrainer:
             w_in = torch.randint(0, vocab, (bsz, seq_len), device=self.device)
             w_lbl = torch.randint(0, vocab, (bsz, seq_len), device=self.device)
             self.model.train()
+            if self._compile_uses_cudagraphs:
+                self.optimizer.ensure_grad_buffers()
+                if hasattr(torch.compiler, "cudagraph_mark_step_begin"):
+                    torch.compiler.cudagraph_mark_step_begin()
             with self._amp_ctx():
                 if self.is_sft:
                     out = self.model(
@@ -1823,11 +1850,18 @@ class LLMTrainer:
                     assert out.loss is not None
                     out.loss.backward()
                     del out
-            self.raw_model.zero_grad(set_to_none=True)
+            self.optimizer.zero_grad(set_to_none=not self._compile_uses_cudagraphs)
 
-            self.model.eval()
+            self.eval_model.eval()
             with torch.no_grad(), self._amp_ctx():
-                _ = self.model(w_in)
+                _ = self.eval_model(
+                    w_in,
+                    labels=w_lbl,
+                    ignore_index=-1,
+                    loss_reduction="none",
+                    return_logits=False,
+                    loss_chunk_tokens=2048,
+                )
             self.model.train()
             del w_in, w_lbl
 
@@ -2472,12 +2506,16 @@ class LLMTrainer:
 
     @contextmanager
     def _shadow_weights_context(self) -> Iterator[None]:
-        """Temporarily swap FP32 Neocortex EMA shadow weights in for evaluation & checkpointing."""
+        """Temporarily swap FP32 Neocortex EMA shadow weights in for evaluation & checkpointing.
+
+        Stages the `W_live` backup on CPU (`0` GPU VRAM overhead) so 24 GB GPUs running large
+        models or CUDA-graphed `max-autotune` sessions keep full VRAM headroom during `eval` & `CORE`.
+        """
         if not self._ema_live_params:
             yield
             return
         with torch.no_grad():
-            backup = [p.detach().clone() for p in self._ema_live_params]
+            backup_cpu = [p.detach().to(device="cpu") for p in self._ema_live_params]
             shadow_cast = (
                 self._ema_shadow_fp32
                 if self._ema_all_live_fp32
@@ -2488,13 +2526,14 @@ class LLMTrainer:
             )
             torch._foreach_copy_(self._ema_live_params, shadow_cast)
             self.optimizer.sync_master_to_model()
-            self._shadow_live_backup = backup
+            self._shadow_live_backup = backup_cpu
         try:
             yield
         finally:
             self._shadow_live_backup = None
             with torch.no_grad():
-                torch._foreach_copy_(self._ema_live_params, backup)
+                for dst, src_cpu in zip(self._ema_live_params, backup_cpu, strict=True):
+                    dst.copy_(src_cpu, non_blocking=True)
                 self.optimizer.sync_master_to_model()
 
     @torch.no_grad()
@@ -2509,17 +2548,17 @@ class LLMTrainer:
             if self.optimizer.uses_fp32_master:
                 return self.optimizer.export_fp32_state_dict(self.raw_model)
             return clean_state_dict(self.raw_model.state_dict())
-        cur_shadow = [p.detach().clone() for p in self._ema_live_params]
-        torch._foreach_copy_(self._ema_live_params, backup)
-        try:
-            if self.optimizer.uses_fp32_master:
-                return self.optimizer.export_fp32_state_dict(self.raw_model)
-            return {
-                k: t.clone()
-                for k, t in clean_state_dict(self.raw_model.state_dict()).items()
-            }
-        finally:
-            torch._foreach_copy_(self._ema_live_params, cur_shadow)
+        live_by_master_id = {
+            id(m_p): b_t
+            for m_p, b_t in zip(self._ema_live_params, backup, strict=True)
+        }
+        out: dict[str, torch.Tensor] = {}
+        for k, v in self.raw_model.state_dict(keep_vars=True).items():
+            clean_k = k[len("_orig_mod.") :] if k.startswith("_orig_mod.") else k
+            m_ref = self.optimizer._model_to_master.get(id(v), v)
+            src_t = live_by_master_id.get(id(m_ref), m_ref)
+            out[clean_k] = src_t.detach().cpu().clone()
+        return out
 
     def _capture_rng_state(self) -> dict[str, Any]:
         np_st = np.random.get_state()
@@ -2985,9 +3024,9 @@ class LLMTrainer:
 
         live_mon_loss: float | None = None
         if self.carnot_mon_batches and self._ema_live_params:
-            self.model.eval()
+            self.eval_model.eval()
             live_mon_res = evaluate_nll_and_bpb(
-                self.model,
+                self.eval_model,
                 self.carnot_mon_batches,
                 self.token_bytes,
                 device=self.device,
@@ -3027,9 +3066,9 @@ class LLMTrainer:
                 "mfu_pct": round(self._last_mfu_pct, 2),
             }
 
-            self.model.eval()
+            self.eval_model.eval()
             val_res = evaluate_nll_and_bpb(
-                self.model,
+                self.eval_model,
                 self.val_batches,
                 self.token_bytes,
                 device=self.device,
@@ -3050,7 +3089,7 @@ class LLMTrainer:
 
             if self.carnot_mon_batches:
                 mon_res = evaluate_nll_and_bpb(
-                    self.model,
+                    self.eval_model,
                     self.carnot_mon_batches,
                     self.token_bytes,
                     device=self.device,
@@ -3137,9 +3176,9 @@ class LLMTrainer:
         )
         live_mon_loss: float | None = None
         if run_bpb and mon_batches and self._ema_live_params:
-            self.model.eval()
+            self.eval_model.eval()
             live_mon_res = evaluate_nll_and_bpb(
-                self.model,
+                self.eval_model,
                 mon_batches,
                 self.token_bytes,
                 device=self.device,
@@ -3182,9 +3221,9 @@ class LLMTrainer:
                 eval_rec["adamw_lr"] = round(lrs.get("adamw", 0.0), 10)
 
             if run_bpb:
-                self.model.eval()
+                self.eval_model.eval()
                 val_res = evaluate_nll_and_bpb(
-                    self.model,
+                    self.eval_model,
                     self.val_batches,
                     self.token_bytes,
                     device=self.device,
@@ -3197,7 +3236,7 @@ class LLMTrainer:
 
                 if mon_batches:
                     mon_res = evaluate_nll_and_bpb(
-                        self.model,
+                        self.eval_model,
                         mon_batches,
                         self.token_bytes,
                         device=self.device,
@@ -3379,6 +3418,10 @@ class LLMTrainer:
 
                     x_mb, y_mb = self._next_microbatch(stream_iter)
                     for mb_idx in range(accum_steps):
+                        if self._compile_uses_cudagraphs and hasattr(
+                            torch.compiler, "cudagraph_mark_step_begin"
+                        ):
+                            torch.compiler.cudagraph_mark_step_begin()
                         with self._amp_ctx():
                             if self.epistemic_board is not None:
                                 out = self.model(x_mb, labels=y_mb, loss_reduction="none")
@@ -3451,6 +3494,10 @@ class LLMTrainer:
                         window_tokens += micro_tokens
                         if mb_valid == 0:
                             continue
+                        if self._compile_uses_cudagraphs and hasattr(
+                            torch.compiler, "cudagraph_mark_step_begin"
+                        ):
+                            torch.compiler.cudagraph_mark_step_begin()
                         with self._amp_ctx():
                             out = self.model(
                                 x_mb,
@@ -3730,6 +3777,8 @@ class LLMTrainer:
 
                 if is_any_eval:
                     eval_t0 = time.perf_counter()
+                    if self.device.type == "cuda":
+                        torch.cuda.empty_cache()
                     self._sync_homeostatic_norms()
                     mon_batches = (
                         self.carnot_mon_batches
@@ -3742,9 +3791,9 @@ class LLMTrainer:
                     )
                     live_mon_loss: float | None = None
                     if is_bpb_step and mon_batches and self._ema_live_params:
-                        self.model.eval()
+                        self.eval_model.eval()
                         live_mon_res = evaluate_nll_and_bpb(
-                            self.model,
+                            self.eval_model,
                             mon_batches,
                             self.token_bytes,
                             device=self.device,
@@ -3791,9 +3840,9 @@ class LLMTrainer:
                             eval_rec["adamw_lr"] = round(lrs.get("adamw", 0.0), 10)
 
                         if is_bpb_step:
-                            self.model.eval()
+                            self.eval_model.eval()
                             val_res = evaluate_nll_and_bpb(
-                                self.model,
+                                self.eval_model,
                                 self.val_batches,
                                 self.token_bytes,
                                 device=self.device,
@@ -3827,7 +3876,7 @@ class LLMTrainer:
 
                             if mon_batches:
                                 mon_res = evaluate_nll_and_bpb(
-                                    self.model,
+                                    self.eval_model,
                                     mon_batches,
                                     self.token_bytes,
                                     device=self.device,

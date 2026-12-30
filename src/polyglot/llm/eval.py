@@ -381,6 +381,10 @@ def evaluate_nll_and_bpb(
         sampled_bytes_chunks: list[torch.Tensor] = []
         sampled_count = 0
 
+        raw_m = getattr(model, "_orig_mod", model)
+        use_chunked_causal_ce = (
+            not fit_temperature and isinstance(raw_m, CausalTransformer)
+        )
         amp_ctx = _autocast_context(dev, precision, model=model)
         for batch_idx, batch in enumerate(batches):
             if max_batches is not None and batch_idx >= max_batches:
@@ -389,23 +393,37 @@ def evaluate_nll_and_bpb(
             x = x_raw.to(device=dev, dtype=torch.long, non_blocking=(dev.type == "cuda"))
             y = y_raw.to(device=dev, dtype=torch.long, non_blocking=(dev.type == "cuda"))
 
-            with amp_ctx:
-                logits = _extract_logits(model, x)
-
-            vocab_size = int(logits.size(-1))
-            flat_logits_fp32 = logits.float().reshape(-1, vocab_size)
             flat_y = y.reshape(-1)
             valid_mask = flat_y >= 0
             num_valid = int(valid_mask.sum().item())
             if num_valid == 0:
                 continue
 
-            token_losses = F.cross_entropy(
-                flat_logits_fp32,
-                flat_y,
-                ignore_index=-1,
-                reduction="none",
-            )
+            if use_chunked_causal_ce:
+                with amp_ctx:
+                    out = model(
+                        x,
+                        labels=y,
+                        ignore_index=-1,
+                        loss_reduction="none",
+                        return_logits=False,
+                        loss_chunk_tokens=2048,
+                    )
+                assert out.loss is not None
+                token_losses = out.loss.reshape(-1)
+                flat_logits_fp32: torch.Tensor | None = None
+                vocab_size = int(raw_m.cfg.vocab_size)
+            else:
+                with amp_ctx:
+                    logits = _extract_logits(model, x)
+                vocab_size = int(logits.size(-1))
+                flat_logits_fp32 = logits.float().reshape(-1, vocab_size)
+                token_losses = F.cross_entropy(
+                    flat_logits_fp32,
+                    flat_y,
+                    ignore_index=-1,
+                    reduction="none",
+                )
             valid_losses = token_losses[valid_mask]
             valid_y = flat_y[valid_mask]
             if int(valid_y.max().item()) >= vocab_limit:
@@ -421,7 +439,7 @@ def evaluate_nll_and_bpb(
             total_counted_nats += float(valid_losses[counted_mask].sum().item())
             total_bytes += int(valid_byte_lens.sum().item())
 
-            if fit_temperature and sampled_count < max_temperature_tokens:
+            if fit_temperature and flat_logits_fp32 is not None and sampled_count < max_temperature_tokens:
                 need = max_temperature_tokens - sampled_count
                 valid_logits = flat_logits_fp32[valid_mask]
                 if num_valid > need:
@@ -1360,12 +1378,48 @@ def _evaluate_core_causal_prefix_branched(
         max(pos_cap_limit, plan.max_token_len + pad_align + 8),
     )
 
-    use_compile = (
-        (dev.type == "cuda" and plan.num_candidates >= 512)
-        if compile_eval is None
-        else (bool(compile_eval) and dev.type == "cuda")
+    n_kv_layers = int(eval_model.cfg.effective_layers)
+    kv_bytes_per_tok = max(
+        1,
+        2
+        * max(1, n_kv_layers)
+        * int(eval_model.cfg.effective_kv_heads)
+        * int(eval_model.cfg.head_dim)
+        * 2,
     )
-    hidden_fn = _get_causal_hidden_runner(eval_model, use_compile=use_compile)
+    kv_budget_bytes = 512 * 1024 * 1024
+    if dev.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+        try:
+            free_b, total_b = torch.cuda.mem_get_info(dev)
+            kv_budget_bytes = max(
+                96 * 1024 * 1024,
+                min(768 * 1024 * 1024, int(free_b * 0.22)),
+            )
+            if free_b < 6 * (1024**3):
+                eff_batch_size = min(eff_batch_size, 16)
+                eff_max_batch_tokens = min(eff_max_batch_tokens, 8_192)
+            elif total_b <= 26 * (1024**3):
+                eff_batch_size = min(eff_batch_size, 32)
+                eff_max_batch_tokens = min(eff_max_batch_tokens, 16_384)
+        except Exception:
+            pass
+
+    use_compile = bool(compile_eval) and dev.type == "cuda"
+    compiled_runner = (
+        _get_causal_hidden_runner(eval_model, use_compile=True)
+        if use_compile
+        else None
+    )
+
+    def hidden_fn(ids: torch.Tensor) -> torch.Tensor:
+        nonlocal compiled_runner
+        if compiled_runner is not None:
+            try:
+                return compiled_runner(ids)
+            except Exception:
+                compiled_runner = None
+        return eval_model(ids, return_pre_norm_hidden=True)
 
     def _pad_batch(seqs: Sequence[torch.Tensor]) -> torch.Tensor:
         if len(seqs) == 1:
@@ -1436,6 +1490,7 @@ def _evaluate_core_causal_prefix_branched(
                 if end > idx and (
                     next_branches > eff_batch_size
                     or (end + 1 - idx) * next_pm1 > eff_max_batch_tokens
+                    or next_branches * max(1, next_pm1) * kv_bytes_per_tok > kv_budget_bytes
                 ):
                     break
                 total_branches = next_branches
@@ -1497,31 +1552,49 @@ def _evaluate_core_causal_prefix_branched(
             with amp_ctx:
                 pref_out = eval_model(pref_inp, use_cache=True, return_logits=False)
                 assert pref_out.cache is not None
-                br_cache = pref_out.cache.reorder_beams(rep_idx_t)
-                h_br = eval_model(
-                    br_inp,
-                    cache=br_cache,
-                    use_cache=False,
-                    return_pre_norm_hidden=True,
-                    position_ids=pos_ids,
-                    attn_mask_override=mask_ov,
-                )
-                logits_br = eval_model.lm_head(eval_model.final_norm(h_br[:, :-1, :]))
+                pref_cache = pref_out.cache
+                del pref_out
 
-            ce_br = (
-                F.cross_entropy(
-                    logits_br.float().reshape(-1, logits_br.size(-1)),
-                    br_inp[:, 1:].reshape(-1),
-                    reduction="none",
-                )
-                .view(m_br, max_bl - 1)
-                .cpu()
+            max_br_chunk = max(
+                1,
+                min(
+                    m_br,
+                    kv_budget_bytes // max(1, actual_max_pm1 * kv_bytes_per_tok),
+                ),
             )
-            for r_i, (cid, c_len) in enumerate(branch_meta):
-                if c_len == 1:
-                    cand_losses[cid] = float(ce_br[r_i, 0].item())
-                else:
-                    cand_losses[cid] = float(ce_br[r_i, :c_len].mean().item())
+            for br_s in range(0, m_br, max_br_chunk):
+                br_e = min(m_br, br_s + max_br_chunk)
+                with amp_ctx:
+                    br_cache = pref_cache.reorder_beams(rep_idx_t[br_s:br_e])
+                    h_br = eval_model(
+                        br_inp[br_s:br_e],
+                        cache=br_cache,
+                        use_cache=False,
+                        return_pre_norm_hidden=True,
+                        position_ids=pos_ids[br_s:br_e],
+                        attn_mask_override=mask_ov[br_s:br_e],
+                    )
+                    del br_cache
+                    logits_br = eval_model.lm_head(eval_model.final_norm(h_br[:, :-1, :]))
+                    del h_br
+
+                ce_br = (
+                    F.cross_entropy(
+                        logits_br.float().reshape(-1, logits_br.size(-1)),
+                        br_inp[br_s:br_e, 1:].reshape(-1),
+                        reduction="none",
+                    )
+                    .view(br_e - br_s, max_bl - 1)
+                    .cpu()
+                )
+                del logits_br
+                for local_i, r_i in enumerate(range(br_s, br_e)):
+                    cid, c_len = branch_meta[r_i]
+                    if c_len == 1:
+                        cand_losses[cid] = float(ce_br[local_i, 0].item())
+                    else:
+                        cand_losses[cid] = float(ce_br[local_i, :c_len].mean().item())
+            del pref_cache
             idx = end
 
         # 3. Item-grouped schema, language_modeling, and diff-cropped MC (choices stay together)

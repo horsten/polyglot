@@ -17,6 +17,7 @@ from polyglot.llm.config import (
     LLMTrainingConfig,
     PolyglotLLMConfig,
 )
+from polyglot.llm.eval import evaluate_nll_and_bpb
 from polyglot.llm.profiler import _SyntheticProfileTokenizer
 from polyglot.llm.trainer import LLMTrainer
 from polyglot.model.causal import CausalTransformer
@@ -246,3 +247,92 @@ def test_cuda_bf16_weights_and_explicit_dtype_resume_parity(tmp_path: Path) -> N
         assert torch.equal(p_a, p_b)
     for s_a, s_b in zip(tr_full._ema_shadow_fp32, tr_part2._ema_shadow_fp32, strict=True):
         assert torch.equal(s_a, s_b)
+
+
+def test_compile_mode_config_validation_and_keep_model_grad_buffers() -> None:
+    """`compile_mode` validates supported TorchInductor modes and `keep_model_grad_buffers` preserves `.grad` tensors."""
+    for valid_mode in ("default", "max-autotune-no-cudagraphs", "max-autotune", "reduce-overhead"):
+        tcfg = LLMTrainingConfig(compile_mode=valid_mode)
+        assert tcfg.compile_mode == valid_mode
+
+    with pytest.raises(ValueError, match="compile_mode"):
+        LLMTrainingConfig(compile_mode="invalid-mode")
+
+    cfg = LLMModelConfig(
+        vocab_size=128,
+        d_model=64,
+        n_heads=4,
+        n_layers=2,
+        n_loops=1,
+        d_ff=128,
+        ffn_type="relu_sq",
+        max_seq_len=32,
+    )
+    model = CausalTransformer(cfg)
+    opt = HybridMuonAdamW(
+        model,
+        OptimConfig(muon_lr=0.01, adamw_lr=0.001, muon_ortho="polar_express", muon_ns_steps=5),
+        compile_muon=False,
+        fp32_master_weights=True,
+        model_param_dtype=torch.bfloat16,
+        keep_model_grad_buffers=True,
+    )
+    opt.ensure_grad_buffers()
+    grad_ptrs = [p.grad.data_ptr() for p in opt.model_params if p.grad is not None]
+    assert len(grad_ptrs) == len(opt.model_params)
+
+    model.configure_compute_dtype(torch.bfloat16, wrap_fp32_linears=False)
+    x = torch.randint(0, 128, (2, 16))
+    y = torch.randint(0, 128, (2, 16))
+    opt.zero_grad(set_to_none=True)
+    assert [p.grad.data_ptr() for p in opt.model_params if p.grad is not None] == grad_ptrs
+    out = model(x, labels=y, return_logits=False)
+    assert out.loss is not None
+    out.loss.backward()
+    opt.step()
+    assert [p.grad.data_ptr() for p in opt.model_params if p.grad is not None] == grad_ptrs
+    assert all(float(p.grad.abs().max().item()) == 0.0 for p in opt.model_params if p.grad is not None)
+
+
+def test_chunked_evaluate_nll_and_bpb_matches_full_logits_zero_ulp() -> None:
+    """Chunked `return_logits=False` `evaluate_nll_and_bpb` matches full-logit `NLL` & `BPB` identically."""
+    torch.manual_seed(99)
+    cfg = LLMModelConfig(
+        vocab_size=256,
+        d_model=64,
+        n_heads=4,
+        n_layers=2,
+        n_loops=2,
+        d_ff=128,
+        ffn_type="relu_sq",
+        max_seq_len=64,
+    )
+    model = CausalTransformer(cfg)
+    batches = [
+        (torch.randint(0, 256, (4, 64)), torch.randint(0, 256, (4, 64)))
+        for _ in range(3)
+    ]
+    batches[0][1][0, -5:] = -1
+    token_bytes = torch.randint(0, 5, (256,), dtype=torch.int64)
+    token_bytes[0] = 0
+
+    res_chunked = evaluate_nll_and_bpb(
+        model,
+        batches,
+        token_bytes,
+        device="cpu",
+        precision="fp32",
+        fit_temperature=False,
+    )
+    res_full = evaluate_nll_and_bpb(
+        model,
+        batches,
+        token_bytes,
+        device="cpu",
+        precision="fp32",
+        fit_temperature=True,
+    )
+    assert res_chunked.total_tokens == res_full.total_tokens
+    assert res_chunked.total_bytes == res_full.total_bytes
+    assert res_chunked.nll == pytest.approx(res_full.nll, rel=0.0, abs=1e-6)
+    assert res_chunked.bpb == pytest.approx(res_full.bpb, rel=0.0, abs=1e-6)

@@ -94,9 +94,19 @@ def save_llm_checkpoint(
 
     export_fp32_fn = getattr(optimizer, "export_fp32_state_dict", None)
     if callable(export_fp32_fn) and bool(getattr(optimizer, "uses_fp32_master", False)):
-        saved_model_sd: dict[str, torch.Tensor] = export_fp32_fn(raw_model)
+        try:
+            saved_model_sd: dict[str, torch.Tensor] = export_fp32_fn(raw_model, cpu=True)
+        except TypeError:
+            saved_model_sd = export_fp32_fn(raw_model)
     else:
         saved_model_sd = clean_state_dict(raw_model.state_dict())
+
+    opt_sd: Any = None
+    if optimizer is not None:
+        try:
+            opt_sd = optimizer.state_dict(cpu=True)
+        except TypeError:
+            opt_sd = optimizer.state_dict()
 
     now_ts = round(time.time(), 3)
     iso_utc = dt.datetime.fromtimestamp(now_ts, tz=dt.timezone.utc).isoformat()
@@ -121,7 +131,7 @@ def save_llm_checkpoint(
             if trainer_state is not None
             else None
         ),
-        "optimizer_state_dict": optimizer.state_dict() if optimizer is not None else None,
+        "optimizer_state_dict": opt_sd,
         "dataloader_state": (
             _sanitize_for_weights_only(dataloader_state)
             if dataloader_state is not None

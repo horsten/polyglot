@@ -800,6 +800,10 @@ def _run_uninstrumented_step(
 
     x_mb, y_mb = trainer._next_microbatch(stream_iter)
     for mb_idx in range(accum_steps):
+        if getattr(trainer, "_compile_uses_cudagraphs", False) and hasattr(
+            torch.compiler, "cudagraph_mark_step_begin"
+        ):
+            torch.compiler.cudagraph_mark_step_begin()
         with trainer._amp_ctx():
             if trainer.epistemic_board is not None:
                 out = trainer.model(x_mb, labels=y_mb, loss_reduction="none")
@@ -939,6 +943,10 @@ def _run_instrumented_step(
         for _ in range(accum_steps):
             with timer.span("data_h2d"):
                 x_mb, y_mb = trainer._next_microbatch(stream_iter)
+            if getattr(trainer, "_compile_uses_cudagraphs", False) and hasattr(
+                torch.compiler, "cudagraph_mark_step_begin"
+            ):
+                torch.compiler.cudagraph_mark_step_begin()
 
             with trainer._amp_ctx():
                 with timer.span("forward_backbone"):

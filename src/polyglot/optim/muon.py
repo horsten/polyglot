@@ -55,6 +55,7 @@ _foreach_mul_ = torch._foreach_mul_  # pyright: ignore[reportPrivateImportUsage]
 _foreach_add_ = torch._foreach_add_  # pyright: ignore[reportPrivateImportUsage]
 _foreach_add = torch._foreach_add  # pyright: ignore[reportPrivateImportUsage]
 _foreach_copy_ = torch._foreach_copy_  # pyright: ignore[reportPrivateImportUsage]
+_foreach_zero_ = torch._foreach_zero_  # pyright: ignore[reportPrivateImportUsage]
 
 NS_DEFAULT_COEFFS: tuple[float, float, float] = (3.4445, -4.7750, 2.0315)
 
@@ -1446,13 +1447,21 @@ class Muon(torch.optim.Optimizer):
                     # Preserve `sec_initialized = False` if loaded state lacked `second_momentum_buffer`
                     bkt.sec_initialized = was_init
 
-    def state_dict(self) -> dict[str, Any]:
-        """Export per-parameter 2D state dict with standalone cloned 2D tensors (100% legacy-compatible)."""
+    def state_dict(self, *, cpu: bool = False) -> dict[str, Any]:
+        """Export per-parameter 2D state dict with standalone cloned 2D tensors (0 GPU bytes when `cpu=True`)."""
         raw_sd = super().state_dict()
         cloned_state: dict[Any, dict[str, Any]] = {}
         for pid, p_state in raw_sd["state"].items():
             cloned_state[pid] = {
-                k: (v.detach().clone() if isinstance(v, torch.Tensor) else v)
+                k: (
+                    (
+                        (v.detach().cpu() if v.is_cuda else v.detach().clone())
+                        if cpu
+                        else v.detach().clone()
+                    )
+                    if isinstance(v, torch.Tensor)
+                    else v
+                )
                 for k, v in p_state.items()
             }
         raw_sd["state"] = cloned_state
@@ -2396,8 +2405,10 @@ class HybridMuonAdamW:
         compile_muon: bool = True,
         fp32_master_weights: bool = False,
         model_param_dtype: torch.dtype | None = None,
+        keep_model_grad_buffers: bool = False,
     ) -> None:
         self.cfg = cfg
+        self.keep_model_grad_buffers: bool = bool(keep_model_grad_buffers)
         raw_routing = partition_parameters(model)
         unique_model_params: list[nn.Parameter] = [
             p for p in model.parameters() if p.requires_grad
@@ -2569,16 +2580,32 @@ class HybridMuonAdamW:
     def param_groups(self) -> list[dict[str, Any]]:
         return [g for opt in self.optimizers for g in opt.param_groups]
 
+    @torch.no_grad()
+    def ensure_grad_buffers(self) -> None:
+        """Preallocate stable zeroed `.grad` buffers outside CUDAGraph capture."""
+        for p in self.model_params:
+            if p.grad is None:
+                p.grad = torch.zeros_like(p)
+
     def zero_grad(self, set_to_none: bool = True) -> None:
+        if self.keep_model_grad_buffers:
+            self.ensure_grad_buffers()
+        opt_set_to_none = (
+            False
+            if (self.keep_model_grad_buffers and not self.uses_fp32_master)
+            else set_to_none
+        )
         for opt in self.optimizers:
-            opt.zero_grad(set_to_none=set_to_none)
+            opt.zero_grad(set_to_none=opt_set_to_none)
         if self.uses_fp32_master:
-            for p in self.model_params:
-                if p.grad is not None:
-                    if set_to_none:
+            eff_model_none = False if self.keep_model_grad_buffers else set_to_none
+            active_grads = [p.grad for p in self.model_params if p.grad is not None]
+            if active_grads:
+                if eff_model_none:
+                    for p in self.model_params:
                         p.grad = None
-                    else:
-                        p.grad.zero_()
+                else:
+                    _foreach_zero_(active_grads)
 
     @torch.no_grad()
     def sync_grads_to_master(self) -> None:
@@ -2598,8 +2625,11 @@ class HybridMuonAdamW:
             active_model_ps.append(p)
         if src_grads:
             _foreach_copy_(dst_grads, src_grads)
-            for p in active_model_ps:
-                p.grad = None
+            if self.keep_model_grad_buffers:
+                _foreach_zero_(src_grads)
+            else:
+                for p in active_model_ps:
+                    p.grad = None
 
     @torch.no_grad()
     def sync_master_to_model(self) -> None:
@@ -2609,16 +2639,25 @@ class HybridMuonAdamW:
         _foreach_copy_(self.model_params, self.master_params)
 
     @torch.no_grad()
-    def export_fp32_state_dict(self, model: nn.Module) -> dict[str, torch.Tensor]:
-        """Export a clean FP32 `state_dict` for `model` backed by `master_params` when active."""
+    def export_fp32_state_dict(
+        self, model: nn.Module, *, cpu: bool = True
+    ) -> dict[str, torch.Tensor]:
+        """Export a clean FP32 `state_dict` for `model` backed by `master_params` (0 GPU bytes when `cpu=True`)."""
         raw = getattr(model, "_orig_mod", model)
         out: dict[str, torch.Tensor] = {}
         for k, v in raw.state_dict(keep_vars=True).items():
             clean_k = k[len("_orig_mod.") :] if k.startswith("_orig_mod.") else k
-            if self.uses_fp32_master and id(v) in self._model_to_master:
-                out[clean_k] = self._model_to_master[id(v)].detach().clone()
+            src = (
+                self._model_to_master[id(v)]
+                if (self.uses_fp32_master and id(v) in self._model_to_master)
+                else v
+            )
+            if cpu:
+                out[clean_k] = (
+                    src.detach().cpu() if src.is_cuda else src.detach().clone()
+                )
             else:
-                out[clean_k] = v.detach().clone()
+                out[clean_k] = src.detach().clone()
         return out
 
     def step(self, *, sync_model: bool = True) -> None:
@@ -2674,10 +2713,36 @@ class HybridMuonAdamW:
             lrs["adamw"] = float(self.adamw_opt.param_groups[0]["lr"])
         return lrs
 
-    def state_dict(self) -> dict[str, Any]:
+    def state_dict(self, *, cpu: bool = False) -> dict[str, Any]:
+        if self.muon_opt is None:
+            muon_sd = None
+        elif isinstance(self.muon_opt, Muon):
+            muon_sd = self.muon_opt.state_dict(cpu=cpu)
+        else:
+            muon_sd = self.muon_opt.state_dict()
+            if cpu:
+                muon_sd["state"] = {
+                    pid: {
+                        k: (v.detach().cpu() if isinstance(v, torch.Tensor) and v.is_cuda else v)
+                        for k, v in p_st.items()
+                    }
+                    for pid, p_st in muon_sd.get("state", {}).items()
+                }
+        if self.adamw_opt is None:
+            adamw_sd = None
+        else:
+            adamw_sd = self.adamw_opt.state_dict()
+            if cpu:
+                adamw_sd["state"] = {
+                    pid: {
+                        k: (v.detach().cpu() if isinstance(v, torch.Tensor) and v.is_cuda else v)
+                        for k, v in p_st.items()
+                    }
+                    for pid, p_st in adamw_sd.get("state", {}).items()
+                }
         return {
-            "muon": self.muon_opt.state_dict() if self.muon_opt is not None else None,
-            "adamw": self.adamw_opt.state_dict() if self.adamw_opt is not None else None,
+            "muon": muon_sd,
+            "adamw": adamw_sd,
         }
 
     def load_state_dict(self, state: dict[str, Any]) -> None:

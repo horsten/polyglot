@@ -837,6 +837,7 @@ class LLMTrainingConfig:
     explicit_dtype: bool
     bf16_weights: bool
     compile: bool
+    compile_mode: str
     deterministic: bool
     fused_post_step: bool
     loss_chunk_tokens: int
@@ -898,6 +899,7 @@ class LLMTrainingConfig:
         explicit_dtype: bool = False,
         bf16_weights: bool = False,
         compile: bool = True,
+        compile_mode: str = "default",
         deterministic: bool = True,
         fused_post_step: bool = True,
         loss_chunk_tokens: int = 2048,
@@ -962,6 +964,7 @@ class LLMTrainingConfig:
         self.explicit_dtype = explicit_dtype
         self.bf16_weights = bf16_weights
         self.compile = bool(compile)
+        self.compile_mode = str(compile_mode).strip() if compile_mode is not None else "default"
         self.deterministic = bool(deterministic)
         self.fused_post_step = fused_post_step
         self.loss_chunk_tokens = int(loss_chunk_tokens)
@@ -1053,6 +1056,16 @@ class LLMTrainingConfig:
             raise ValueError(f"explicit_dtype must be a bool, got {self.explicit_dtype!r}")
         if not isinstance(self.bf16_weights, bool):
             raise ValueError(f"bf16_weights must be a bool, got {self.bf16_weights!r}")
+        if self.compile_mode not in (
+            "default",
+            "reduce-overhead",
+            "max-autotune",
+            "max-autotune-no-cudagraphs",
+        ):
+            raise ValueError(
+                f"Unsupported compile_mode {self.compile_mode!r}; expected one of "
+                "'default', 'max-autotune-no-cudagraphs', 'max-autotune', 'reduce-overhead'."
+            )
         if not isinstance(self.fused_post_step, bool):
             raise ValueError(
                 f"fused_post_step must be a bool, got {self.fused_post_step!r}"

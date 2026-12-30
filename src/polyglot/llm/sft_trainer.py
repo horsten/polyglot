@@ -113,6 +113,7 @@ class LLMSFTTrainingConfig:
     explicit_dtype: bool = False
     bf16_weights: bool = False
     compile: bool = True
+    compile_mode: str = "default"
     deterministic: bool = True
     fused_post_step: bool = True
     loss_chunk_tokens: int = 2048
@@ -151,16 +152,14 @@ class LLMSFTTrainingConfig:
         self.total_batch_size = parse_token_count(self.total_batch_size, field_name="training.total_batch_size", binary=True)
         self.max_tokens = parse_token_count(self.max_tokens, field_name="training.max_tokens", binary=False)
         self.batch_scale_ref_tokens = parse_token_count(self.batch_scale_ref_tokens, field_name="training.batch_scale_ref_tokens", binary=True)
-        if self.precision not in ("bf16", "fp16", "fp32"):
-            raise ValueError(f"Unsupported precision: {self.precision!r}")
+        if self.precision not in ("bf16", "fp16", "fp32") or self.compile_mode not in ("default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"):
+            raise ValueError(f"Unsupported precision={self.precision!r} or compile_mode={self.compile_mode!r}")
         if self.device_batch_size < 1 or self.grad_accum_steps < 1 or self.val_batches < 1:
             raise ValueError("device_batch_size, grad_accum_steps, and val_batches must be >= 1.")
         if self.ema_shadow_decay is not None and not (0.0 <= float(self.ema_shadow_decay) < 1.0):
             raise ValueError(f"ema_shadow_decay must be in [0, 1) or None, got {self.ema_shadow_decay}")
-        if self.seamless and self.ema_shadow_decay is not None and float(self.ema_shadow_decay) <= 0.0:
-            raise ValueError("training.seamless=True requires training.ema_shadow_decay > 0.")
-        if self.ema_elastic_pull is not None and float(self.ema_elastic_pull) < 0.0:
-            raise ValueError(f"ema_elastic_pull must be >= 0 or None, got {self.ema_elastic_pull}")
+        if (self.seamless and self.ema_shadow_decay is not None and float(self.ema_shadow_decay) <= 0.0) or (self.ema_elastic_pull is not None and float(self.ema_elastic_pull) < 0.0):
+            raise ValueError("Invalid seamless ema_shadow_decay <= 0 or ema_elastic_pull < 0.")
 
 
 _DATA_FIELD_NAMES = frozenset(f.name for f in fields(LLMSFTDataConfig))
@@ -170,8 +169,8 @@ _WSD_OPTIM_FIELDS = frozenset({"warmstart_optimizer", "init_lr_frac", "warmup_ra
 _OPTIONAL_OPTIM_ATTRS = tuple(sorted(_OPTIM_FIELD_NAMES - _WSD_OPTIM_FIELDS - {"muon_weight_decay", "adamw_weight_decay"}))
 _SHARED_TRAIN_KWARGS = (
     "output_dir", "archive_dir", "seed", "device", "precision", "explicit_dtype", "bf16_weights",
-    "compile", "deterministic", "fused_post_step", "loss_chunk_tokens", "max_steps", "max_tokens",
-    "device_batch_size", "grad_accum_steps", "total_batch_size", "batch_scale_ref_tokens",
+    "compile", "compile_mode", "deterministic", "fused_post_step", "loss_chunk_tokens", "max_steps",
+    "max_tokens", "device_batch_size", "grad_accum_steps", "total_batch_size", "batch_scale_ref_tokens",
     "batch_lr_scale_power", "batch_ema_scale_power", "max_grad_norm", "log_every", "eval_every",
     "save_every", "core_every", "core_max_per_task", "sample_max_new_tokens",
 )

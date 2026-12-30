@@ -123,6 +123,13 @@ def train_cmd(
         bool,
         typer.Option("--no-compile", help="Disable torch.compile."),
     ] = False,
+    compile_mode: Annotated[
+        str | None,
+        typer.Option(
+            "--compile-mode",
+            help="torch.compile mode ('default', 'max-autotune-no-cudagraphs', 'max-autotune', 'reduce-overhead').",
+        ),
+    ] = None,
     bf16_weights: Annotated[
         bool | None,
         typer.Option(
@@ -168,6 +175,8 @@ def train_cmd(
             cfg.training.max_tokens = 0
     if no_compile:
         cfg.training.compile = False
+    if compile_mode is not None:
+        cfg.training.compile_mode = compile_mode
     if bf16_weights is not None:
         cfg.training.bf16_weights = bool(bf16_weights)
     if explicit_dtype is not None:
@@ -222,6 +231,13 @@ def profile_cmd(
         bool,
         typer.Option("--no-compile", help="Disable torch.compile."),
     ] = False,
+    compile_mode: Annotated[
+        str | None,
+        typer.Option(
+            "--compile-mode",
+            help="torch.compile mode ('default', 'max-autotune-no-cudagraphs', 'max-autotune', 'reduce-overhead').",
+        ),
+    ] = None,
     bf16_weights: Annotated[
         bool | None,
         typer.Option(
@@ -325,6 +341,8 @@ def profile_cmd(
         )
     if no_compile:
         cfg.training.compile = False
+    if compile_mode is not None:
+        cfg.training.compile_mode = compile_mode
     if bf16_weights is not None:
         cfg.training.bf16_weights = bool(bf16_weights)
     if explicit_dtype is not None:
@@ -957,6 +975,13 @@ def sft_cmd(
         bool,
         typer.Option("--no-compile", help="Disable torch.compile."),
     ] = False,
+    compile_mode: Annotated[
+        str | None,
+        typer.Option(
+            "--compile-mode",
+            help="torch.compile mode ('default', 'max-autotune-no-cudagraphs', 'max-autotune', 'reduce-overhead').",
+        ),
+    ] = None,
     bf16_weights: Annotated[
         bool | None,
         typer.Option(
