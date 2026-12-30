@@ -359,6 +359,7 @@ class LLMRunSummary:
     has_carnot: bool = False
     is_unified: bool = False
     is_wsd_baseline: bool = False
+    is_sft: bool = False
     default_visible: bool = True
     pr_id: str = ""
     pr_group: str = "Unregistered"
@@ -883,7 +884,7 @@ def _assign_default_visibility(runs: list[LLMRunSummary]) -> None:
 
     selected: set[str] = {r.name for r in runs if r.is_active}
     for bracket in ("d16", "d12", "d8"):
-        b_runs = [r for r in runs if r.scale_bracket == bracket]
+        b_runs = [r for r in runs if r.scale_bracket == bracket and not r.is_sft]
         if not b_runs:
             continue
         ranked = sorted(
@@ -978,7 +979,10 @@ def _normalize_eval_samples(
             comp = str(
                 item.get(
                     "completion",
-                    item.get("continuation", item.get("output", item.get("hyp", ""))),
+                    item.get(
+                        "response",
+                        item.get("continuation", item.get("output", item.get("hyp", ""))),
+                    ),
                 )
             )
             completions[spec.id] = comp
@@ -1005,7 +1009,10 @@ def _normalize_eval_samples(
                     expected=exp_list,
                 )
                 comp = str(
-                    val.get("completion", val.get("continuation", val.get("output", "")))
+                    val.get(
+                        "completion",
+                        val.get("response", val.get("continuation", val.get("output", ""))),
+                    )
                 )
                 completions[spec.id] = comp
                 raw_flag = val.get("passed", val.get("matched", val.get("hit")))
@@ -1051,6 +1058,7 @@ def _parse_single_llm_run(
     tokens_per_step = cfg.tokens_per_step if cfg is not None else 0
     est_params = _estimate_model_params(cfg)
 
+    is_sft = (run_dir / "sft_config.yaml").is_file() or run_dir.name.lower().startswith("sft_")
     train_by_step: dict[int, LLMTrainPoint] = {}
     eval_by_step: dict[int, LLMEvalPoint] = {}
     metrics_path = run_dir / "metrics.jsonl"
@@ -1067,21 +1075,28 @@ def _parse_single_llm_run(
             if not isinstance(row, dict):
                 continue
 
+            if row.get("phase") == "sft":
+                is_sft = True
             step = int(row.get("step", 0))
             rtype = row.get("type")
-            tok_seen = int(row.get("tokens_seen") or (step * tokens_per_step))
+            tok_seen = int(
+                row.get("tokens_seen")
+                or row.get("supervised_tokens_seen")
+                or row.get("packed_tokens_seen")
+                or (step * tokens_per_step)
+            )
             flops = _opt_float(row.get("flops_so_far"))
             if flops is None:
                 flops = float(6 * est_params * tok_seen) if est_params > 0 else 0.0
 
             if rtype == "train":
-                lr_m = _opt_float(row.get("lr_muon", row.get("muon")))
-                lr_a = _opt_float(row.get("lr_adamw", row.get("adamw")))
+                lr_m = _opt_float(row.get("lr_muon", row.get("muon_lr", row.get("muon"))))
+                lr_a = _opt_float(row.get("lr_adamw", row.get("adamw_lr", row.get("adamw"))))
                 train_by_step[step] = LLMTrainPoint(
                     step=step,
                     tokens_seen=tok_seen,
                     flops_so_far=flops,
-                    loss=_opt_float(row.get("loss")),
+                    loss=_opt_float(row.get("loss", row.get("train_loss"))),
                     grad_norm=_opt_float(row.get("grad_norm")),
                     lr_muon=lr_m,
                     lr_adamw=lr_a,
@@ -1141,8 +1156,12 @@ def _parse_single_llm_run(
                             if fv is not None:
                                 cat_scores[str(ck)] = fv
 
-                raw_core_metric = _opt_float(row.get("core_metric"))
-                raw_core_centered = row.get("core_centered")
+                raw_core_metric = _opt_float(row.get("core_metric", row.get("chatcore")))
+                raw_core_centered = (
+                    row.get("core_centered")
+                    if isinstance(row.get("core_centered"), dict)
+                    else row.get("chatcore_centered")
+                )
                 fresh_core_centered: dict[str, float] = {}
                 if isinstance(raw_core_centered, dict):
                     for tk, tv in raw_core_centered.items():
@@ -1151,7 +1170,12 @@ def _parse_single_llm_run(
                             fresh_core_centered[str(tk)] = fv
 
                 row_has_core = bool(fresh_core_centered) and raw_core_metric is not None
-                if not row_has_core and bool(fresh_core_centered) and "core_metric" not in row:
+                if (
+                    not row_has_core
+                    and bool(fresh_core_centered)
+                    and "core_metric" not in row
+                    and "chatcore" not in row
+                ):
                     raw_core_metric = round(
                         sum(fresh_core_centered.values()) / len(fresh_core_centered), 5
                     )
@@ -1187,10 +1211,10 @@ def _parse_single_llm_run(
                 )
 
                 tr_ref = train_by_step.get(step)
-                lr_m = _opt_float(row.get("lr_muon", row.get("muon")))
+                lr_m = _opt_float(row.get("lr_muon", row.get("muon_lr", row.get("muon"))))
                 if lr_m is None and tr_ref is not None:
                     lr_m = tr_ref.lr_muon
-                lr_a = _opt_float(row.get("lr_adamw", row.get("adamw")))
+                lr_a = _opt_float(row.get("lr_adamw", row.get("adamw_lr", row.get("adamw"))))
                 if lr_a is None and tr_ref is not None:
                     lr_a = tr_ref.lr_adamw
                 m_frob = _opt_float(row.get("muon_frob"))
@@ -1351,6 +1375,17 @@ def _parse_single_llm_run(
         run_dir.name, cfg, est_params
     )
 
+    ftags = extract_llm_feature_tags(cfg, final_lr_muon=final_lr_m)
+    if is_sft:
+        ftags = [
+            {
+                "label": "SFT / Chat",
+                "tone": "good",
+                "tip": "Supervised Chat & Python Calculator Tool-Use Fine-Tuning (SFT & ChatCORE)",
+            },
+            *ftags,
+        ]
+
     return LLMRunSummary(
         name=run_dir.name,
         run_dir=run_dir,
@@ -1378,7 +1413,8 @@ def _parse_single_llm_run(
         has_carnot=has_carnot,
         is_unified=is_unified,
         is_wsd_baseline=is_wsd,
-        feature_tags=extract_llm_feature_tags(cfg, final_lr_muon=final_lr_m),
+        is_sft=is_sft,
+        feature_tags=ftags,
         train_points=train_by_step,
         evals=eval_by_step,
     )
@@ -1907,7 +1943,7 @@ def _resolve_run_lineages(runs: list[LLMRunSummary]) -> tuple[str, list[str]]:
     for r in runs:
         ri = info[r.name]
         start_s = int(ri["start_step"])
-        if start_s <= 0:
+        if start_s <= 0 or r.is_sft:
             parents[r.name] = None
             continue
 
@@ -1915,6 +1951,7 @@ def _resolve_run_lineages(runs: list[LLMRunSummary]) -> tuple[str, list[str]]:
             ci
             for cname, ci in info.items()
             if cname != r.name
+            and not ci["run"].is_sft
             and ci["scale"] == ri["scale"]
             and (
                 ri["arch_sig"] is None
@@ -2023,14 +2060,16 @@ def _resolve_run_lineages(runs: list[LLMRunSummary]) -> tuple[str, list[str]]:
         chain.reverse()
         r.lineage_chain = chain
 
-    runs_with_bpb = [r for r in runs if r.best_val_bpb is not None]
+    pretrain_with_bpb = [r for r in runs if not r.is_sft and r.best_val_bpb is not None]
+    runs_with_bpb = pretrain_with_bpb or [r for r in runs if r.best_val_bpb is not None]
     if runs_with_bpb:
         best_run = min(
             runs_with_bpb,
             key=lambda x: (float(x.best_val_bpb), -x.latest_step, x.name),
         )
     else:
-        best_run = max(runs, key=lambda x: (x.latest_step, x.name))
+        pretrain_runs = [r for r in runs if not r.is_sft] or runs
+        best_run = max(pretrain_runs, key=lambda x: (x.latest_step, x.name))
     return best_run.name, list(best_run.lineage_chain)
 
 
@@ -2086,10 +2125,16 @@ def build_llm_comparison_bundle(
             r.pr_num = int(meta.get("pr_num", 0) or 0)
             r.pr_title = str(meta.get("pr_title", ""))
         else:
-            r.pr_id = ""
-            r.pr_group = "Unregistered"
-            r.pr_num = 0
-            r.pr_title = ""
+            if r.is_sft:
+                r.pr_id = "SFT"
+                r.pr_group = "SFT"
+                r.pr_num = 0
+                r.pr_title = "Supervised Chat & Tool-Use Fine-Tuning (SFT & ChatCORE)"
+            else:
+                r.pr_id = ""
+                r.pr_group = "Unregistered"
+                r.pr_num = 0
+                r.pr_title = ""
 
     # Inherit PR continuation metadata from nearest registered parent when unregistered & resumed
     for r in runs:
@@ -2441,6 +2486,7 @@ def _bundle_to_json_dict(bundle: LLMComparisonBundle) -> dict[str, Any]:
                 "hasCarnot": r.has_carnot,
                 "isUnified": r.is_unified,
                 "isWsdBaseline": r.is_wsd_baseline,
+                "isSft": r.is_sft,
                 "defaultVisible": r.default_visible,
                 "prId": r.pr_id,
                 "prGroup": r.pr_group,
@@ -3050,6 +3096,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <button type="button" data-rpreset="d8" title="d8 (<100M: 47M & 64M) scale bracket">d8</button>
           <button type="button" data-rpreset="carnot" title="Runs with Carnot thermal control or Unified Law-14 recipe">Carnot / Unified</button>
           <button type="button" data-rpreset="wsd" title="WSD & unlooped baseline runs across scale brackets">WSD Baselines</button>
+          <button type="button" data-rpreset="sft" title="Supervised Chat & Tool-Use Fine-Tuning (SFT & ChatCORE) runs">💬 SFT / Chat</button>
           <button type="button" data-rpreset="invert" title="Invert current run selection">Invert</button>
           <button type="button" data-rpreset="clear" title="Clear all selected runs so you can tick individual PR groups from a clean slate">Clear</button>
           <button type="button" id="add-lineage-btn" class="mini-btn" title="Add any missing ancestor continuation segments (0 → start_step) for currently selected split runs">⛓ +Lineage</button>
@@ -3375,6 +3422,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         return DATA.bestFlagshipName;
       }
       if (!DATA.runs.length) return "";
+      const preWithBpb = DATA.runs.filter(r => !r.isSft && r.bestValBpb != null).sort((a, b) => a.bestValBpb - b.bestValBpb);
+      if (preWithBpb.length) return preWithBpb[0].name;
       const withBpb = DATA.runs.filter(r => r.bestValBpb != null).sort((a, b) => a.bestValBpb - b.bestValBpb);
       return withBpb.length ? withBpb[0].name : DATA.runs[0].name;
     }
@@ -3400,6 +3449,10 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     function pickDefaultAnchor() {
       if (!DATA.runs.length) return "";
+      const activePreWithBpb = DATA.runs
+        .filter(r => !r.isSft && r.isActive && r.bestValBpb != null)
+        .sort((a, b) => a.bestValBpb - b.bestValBpb);
+      if (activePreWithBpb.length) return activePreWithBpb[0].name;
       const activeWithBpb = DATA.runs
         .filter(r => r.isActive && r.bestValBpb != null)
         .sort((a, b) => a.bestValBpb - b.bestValBpb);
@@ -3841,7 +3894,11 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         return m.length ? m : defaultVisibleNames();
       }
       if (preset === "wsd") {
-        const m = all.filter(r => r.isWsdBaseline && !r.hasCarnot).map(r => r.name);
+        const m = all.filter(r => r.isWsdBaseline && !r.hasCarnot && !r.isSft).map(r => r.name);
+        return m.length ? m : defaultVisibleNames();
+      }
+      if (preset === "sft") {
+        const m = all.filter(r => r.isSft).map(r => r.name);
         return m.length ? m : defaultVisibleNames();
       }
       if (preset === "invert") {
@@ -4059,8 +4116,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       out.sort((a, b) => {
         if (a.hasLive !== b.hasLive) return a.hasLive ? -1 : 1;
-        const aReg = a.prNum > 0 ? 1 : 0;
-        const bReg = b.prNum > 0 ? 1 : 0;
+        const aReg = a.prNum > 0 ? 2 : (a.badge === "SFT" ? 1 : 0);
+        const bReg = b.prNum > 0 ? 2 : (b.badge === "SFT" ? 1 : 0);
         if (aReg !== bReg) return bReg - aReg;
         if (a.prNum !== b.prNum) return b.prNum - a.prNum;
         return a.badge.localeCompare(b.badge);

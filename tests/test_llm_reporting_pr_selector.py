@@ -970,3 +970,76 @@ assert.strictEqual(resolveRunCoreSelection(alpha).ev.step, 8000);
     )
     assert proc_run.returncode == 0, f"STDOUT:\n{proc_run.stdout}\nSTDERR:\n{proc_run.stderr}"
 
+
+
+def test_sft_run_telemetry_and_group_isolation(tmp_path: Path) -> None:
+    """SFT runs render full train/eval/ChatCORE/sample telemetry without hijacking Best Flagship."""
+    pre = tmp_path / "llm_47m_pretrain_6k"
+    pre.mkdir()
+    (pre / "metrics.jsonl").write_text(
+        json.dumps({"type": "train", "step": 100, "loss": 3.4, "lr_muon": 0.01, "tok_per_sec": 150000})
+        + "\n"
+        + json.dumps(
+            {
+                "type": "eval",
+                "step": 100,
+                "val_loss": 2.85,
+                "val_bpb": 0.865,
+                "core_metric": 0.14,
+                "core_centered": {"arc_easy": 0.14},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    sft = tmp_path / "sft_llm_47m_chat_quick"
+    sft.mkdir()
+    (sft / "sft_config.yaml").write_text("data: {}\n", encoding="utf-8")
+    (sft / "metrics.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "train",
+                "phase": "sft",
+                "step": 20,
+                "train_loss": 1.62,
+                "muon_lr": 0.0025,
+                "adamw_lr": 0.00025,
+                "supervised_tokens_seen": 180000,
+                "tok_per_sec": 95000,
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "type": "eval",
+                "phase": "sft",
+                "step": 100,
+                "val_loss": 1.55,
+                "val_bpb": 0.495,
+                "chatcore": 0.312,
+                "chatcore_centered": {"ARC-Easy": 0.42, "GSM8K": 0.204},
+                "samples": [
+                    {
+                        "id": "math_calc",
+                        "prompt": "16*48+125?",
+                        "response": "893 passengers [calc: 16*48+125 = 893]",
+                    }
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    bundle = build_llm_comparison_bundle(root=tmp_path)
+    assert bundle.best_flagship_name == "llm_47m_pretrain_6k"
+    sft_r = next(r for r in bundle.runs if r.name == "sft_llm_47m_chat_quick")
+    assert sft_r.is_sft is True
+    assert sft_r.pr_group == "SFT"
+    assert sft_r.train_points[20].loss == 1.62
+    assert sft_r.train_points[20].lr_muon == 0.0025
+    assert sft_r.evals[100].core_metric == 0.312
+    assert "893 passengers" in sft_r.evals[100].completions["math_calc"]
+    html = render_llm_html_report(bundle)
+    assert 'data-rpreset="sft"' in html
