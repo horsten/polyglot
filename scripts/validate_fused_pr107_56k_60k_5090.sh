@@ -37,7 +37,7 @@ echo "======================================================================"
   --max-steps 56020 \
   --device cuda:0 \
   --set training.archive_dir=null \
-  --set training.eval_every=1000 \
+  --set training.eval_every=10 \
   --set training.core_every=0 \
   --set training.sample_every=0 \
   --set training.save_every=20 \
@@ -50,7 +50,7 @@ echo "======================================================================"
   --max-steps 56010 \
   --device cuda:0 \
   --set training.archive_dir=null \
-  --set training.eval_every=1000 \
+  --set training.eval_every=10 \
   --set training.core_every=0 \
   --set training.sample_every=0 \
   --set training.save_every=10 \
@@ -63,7 +63,7 @@ echo "======================================================================"
   --max-steps 56020 \
   --device cuda:0 \
   --set training.archive_dir=null \
-  --set training.eval_every=1000 \
+  --set training.eval_every=10 \
   --set training.core_every=0 \
   --set training.sample_every=0 \
   --set training.save_every=10 \

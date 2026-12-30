@@ -3667,7 +3667,30 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       gap: 9px 12px; background: var(--surface); border: 1px solid var(--border);
       border-radius: 11px; padding: 10px 14px; margin-bottom: 12px;
     }
-    .btn-group { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+    .btn-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .seg-group {
+      display: inline-flex; align-items: center; gap: 2px;
+      background: var(--bg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 2px;
+    }
+    .seg-group .mini-btn { border-color: transparent; background: transparent; }
+    .seg-group .mini-btn:hover:not(:disabled):not(.active) { background: var(--surface-2); }
+    .seg-group .mini-btn.active {
+      background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600;
+    }
+    .core-mode-toggle {
+      display: inline-flex; align-items: center; gap: 4px;
+      border-radius: 999px; padding: 2px 7px; font-size: 11px;
+      background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .core-mode-toggle:hover:not(:disabled) { border-color: var(--accent); }
+    .core-mode-toggle .core-opt {
+      padding: 1px 6px; border-radius: 999px; font-weight: 560; color: var(--muted);
+      transition: background 0.12s, color 0.12s;
+    }
+    .core-mode-toggle .core-opt.active {
+      background: var(--accent); color: #fff; font-weight: 700;
+    }
     .module-nav {
       display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
       background: var(--surface); border: 1px solid var(--border); border-radius: 11px;
@@ -4213,15 +4236,17 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <div class="chart-head">
             <h2 id="chart-cap-title">2. DCLM CORE &amp; Canary Mastery % (↑)</h2>
             <div class="btn-group">
-              <div class="btn-group" id="cap-core-mode-btns" title="Toggle DCLM CORE metric &amp; OpenAI GPT-2 reference lines between COREv2 (corrected 25% semantic 4-choice baseline) and COREnc (upstream nanochat parity)">
-                <button type="button" data-coremode="v2" class="mini-btn">COREv2</button>
-                <button type="button" data-coremode="nc" class="mini-btn">COREnc</button>
+              <div class="seg-group" id="cap-btns">
+                <button type="button" data-cap="both" class="mini-btn active" title="Plot both DCLM CORE (×100%, dashed) and Canary Mastery % (solid)">Both</button>
+                <button type="button" data-cap="core" class="mini-btn" id="cap-core-only-btn" title="Plot DCLM CORE (×100%) only">CORE (×100%)</button>
+                <button type="button" data-cap="canary" class="mini-btn" title="Plot 16-probe Canary Mastery % only">Canary %</button>
               </div>
-              <div class="btn-group" id="cap-btns">
-                <button type="button" data-cap="both" class="mini-btn active">Both</button>
-                <button type="button" data-cap="core" class="mini-btn" id="cap-core-only-btn">CORE (×100%)</button>
-                <button type="button" data-cap="canary" class="mini-btn">Canary %</button>
-              </div>
+              <button type="button" id="cap-core-mode-btns" class="core-mode-toggle" data-action="toggle-coremode" title="Click to toggle DCLM CORE score type between COREv2 (corrected 25% semantic 4-choice baseline) and COREnc (upstream nanochat parity)">
+                <span class="sub" style="font-size:10.5px;">CORE:</span>
+                <span class="core-opt" data-coremode="v2">v2</span>
+                <span class="sub" style="font-size:10px;">⇄</span>
+                <span class="core-opt" data-coremode="nc">nc</span>
+              </button>
               <button type="button" id="chart-gpt2-lines-btn" class="mini-btn active" title="Show OpenAI GPT-2 reference lines on CORE chart">GPT-2 Refs</button>
             </div>
           </div>
@@ -4275,11 +4300,12 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
             <h2 id="core-matrix-title">DCLM 22-Task CORE Centered Accuracy Matrix</h2>
           </div>
           <div class="btn-group">
-            <div class="btn-group" id="matrix-core-mode-btns" title="Switch active task scores &amp; GPT-2 reference columns between COREv2 (corrected 22-task semantic 25% 4-choice baseline) and COREnc (upstream nanochat parity)">
-              <span class="sub" style="font-weight:600;">Metric:</span>
-              <button type="button" data-coremode="v2" class="mini-btn">COREv2</button>
-              <button type="button" data-coremode="nc" class="mini-btn">COREnc</button>
-            </div>
+            <button type="button" id="matrix-core-mode-btns" class="core-mode-toggle" data-action="toggle-coremode" title="Click to toggle active task scores &amp; GPT-2 reference columns between COREv2 (corrected 22-task semantic 25% 4-choice baseline) and COREnc (upstream nanochat parity)">
+              <span class="sub" style="font-size:10.5px;">CORE:</span>
+              <span class="core-opt" data-coremode="v2">v2</span>
+              <span class="sub" style="font-size:10px;">⇄</span>
+              <span class="core-opt" data-coremode="nc">nc</span>
+            </button>
             <div class="btn-group" id="core-layout-btns">
               <span class="sub" style="font-weight:600;">Layout:</span>
               <button type="button" data-clayout="top" class="mini-btn active" title="Show ★ reference + live runs + top CORE runs (fits without horizontal scroll)">Top / Pinned Runs</button>
@@ -4492,14 +4518,28 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
     const UNBACKFILLED_CORE_V2_TIP =
       "Run backfill to compute COREv2; showing COREnc in COREnc mode";
 
-    function anyRunHasCoreV2() {
-      return DATA.runs.some(r =>
+    function runHasCoreV2(r) {
+      if (!r) return false;
+      return (
         r.bestCoreV2Metric != null ||
         Object.values(r.evals || {}).some(e => e.coreV2Metric != null)
       );
     }
 
+    function anyRunHasCoreV2() {
+      return DATA.runs.some(r => runHasCoreV2(r));
+    }
+
     function pickDefaultCoreMetricMode() {
+      const anchorName = pickDefaultAnchor();
+      const anchorObj = DATA.runs.find(r => r.name === anchorName);
+      if (anchorObj) {
+        const evList = Object.values(anchorObj.evals || {});
+        const ncCount = evList.filter(e => !e.isChatCore && (e.coreNcMetric != null || e.coreMetric != null)).length;
+        const v2Count = evList.filter(e => e.coreV2Metric != null).length;
+        if (ncCount > 1 && v2Count < 2) return "nc";
+        return runHasCoreV2(anchorObj) ? "v2" : "nc";
+      }
       return anyRunHasCoreV2() ? "v2" : "nc";
     }
 
@@ -7859,9 +7899,11 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         b.classList.toggle("active", b.dataset.ycap === state.yCap)
       );
       document.getElementById("wheel-zoom-btn").classList.toggle("active", Boolean(state.wheelZoom));
-      document.querySelectorAll("button[data-coremode]").forEach(b =>
+      document.querySelectorAll("[data-coremode]").forEach(b =>
         b.classList.toggle("active", b.dataset.coremode === state.coreMetricMode)
       );
+      const capCoreToggle = document.getElementById("cap-core-mode-btns");
+      if (capCoreToggle) capCoreToggle.disabled = (state.capMode === "canary");
       document.querySelectorAll("#cap-btns button[data-cap]").forEach(b =>
         b.classList.toggle("active", b.dataset.cap === state.capMode)
       );
@@ -8073,8 +8115,11 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         }, 90);
       });
 
-      document.querySelectorAll("button[data-coremode]").forEach(btn => {
-        btn.addEventListener("click", () => setCoreMetricMode(btn.dataset.coremode, true));
+      document.querySelectorAll("[data-action='toggle-coremode']").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const nextMode = state.coreMetricMode === "v2" ? "nc" : "v2";
+          setCoreMetricMode(nextMode, true);
+        });
       });
 
       document.querySelectorAll("#cap-btns button[data-cap]").forEach(btn => {
