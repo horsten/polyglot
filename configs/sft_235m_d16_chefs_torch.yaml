@@ -1,0 +1,82 @@
+# Pre-configured Full `nanochat`-Parity SFT Preset for `234.94M d16 K* = 2` Chef's Torch Flagship (`PR-107`)
+# (`--base` can still override `base_checkpoint` onto 180k/360k extensions or other models!)
+
+data:
+  seq_len: 1024
+  buffer_size: 100
+  seed: 42
+  train_tasks:
+    - type: smoltalk
+      split: train
+      repeat: 1
+    - type: identity
+      count: 1000
+      repeat: 2
+    - type: mmlu
+      subset: auxiliary_train
+      split: train
+      repeat: 3
+    - type: gsm8k
+      subset: main
+      split: train
+      repeat: 4
+    - type: simple_spelling
+      size: 200000
+      split: train
+      repeat: 1
+    - type: spelling_bee
+      size: 80000
+      split: train
+      repeat: 1
+  val_tasks:
+    - type: smoltalk
+      split: test
+      repeat: 1
+    - type: mmlu
+      subset: all
+      split: test
+      stop: 5200
+      repeat: 1
+    - type: gsm8k
+      subset: main
+      split: test
+      stop: 420
+      repeat: 1
+
+optim:
+  warmstart_optimizer: false
+  init_lr_frac: 0.25
+  muon_weight_decay: 0.0
+  adamw_weight_decay: 0.0
+  muon_equipartition: true
+  muon_subspace_torch: false
+  warmup_ratio: 0.03
+  warmdown_ratio: 0.50
+  final_lr_frac: 0.0
+
+training:
+  base_checkpoint: checkpoints_llm/llm_235m_d16_k2_equimuon_chefs_torch_60k/best.pt
+  output_dir: null
+  archive_dir: /run/media/th/Library/scratch/polyglot/checkpoints_llm
+  seed: 42
+  device: "5090"
+  precision: bf16
+  compile: true
+  deterministic: true
+  max_steps: -1
+  device_batch_size: 8
+  grad_accum_steps: 4
+  max_grad_norm: 0.0
+  ema_shadow_decay: 0.995
+  log_every: 25
+  eval_every: 200
+  save_every: 400
+  val_batches: 64
+  chatcore_every: 400
+  chatcore_tasks: ARC-Easy,ARC-Challenge,MMLU,GSM8K,SpellingBee,HumanEval
+  chatcore_max_cat: 500
+  chatcore_max_gen: 32
+  final_chatcore: true
+  final_chatcore_max_cat: -1
+  final_chatcore_max_gen: 64
+  sample_max_new_tokens: 160

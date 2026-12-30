@@ -12,12 +12,16 @@ Zero `huggingface/datasets` dependency:
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 import json
 import os
 from pathlib import Path
 import random
 import re
+import signal
+import subprocess
+import sys
+import tempfile
 import time
 from typing import Any
 import urllib.error
@@ -40,11 +44,25 @@ __all__ = [
     "MMLU",
     "GSM8K",
     "ARC",
+    "CustomJSON",
+    "generate_polyglot_identity_conversations",
+    "SimpleSpelling",
+    "SpellingBee",
+    "HumanEval",
+    "build_sft_task_from_spec",
+    "build_sft_mixture_from_specs",
+    "build_default_sft_mixture",
     "BOSBestFitPadSFTStream",
 ]
 
 _DEFAULT_SFT_CACHE_DIR = "/run/media/th/Library/scratch/polyglot/llm_data/sft_tasks"
 _GSM_ANSWER_RE = re.compile(r"#### (\-?[0-9\.\,]+)")
+_HUMANEVAL_CODE_BLOCK_RE = re.compile(r"```(?:python)?\s*\n(.*?)```", re.DOTALL)
+_ASCII_LOWER = "abcdefghijklmnopqrstuvwxyz"
+WORD_LIST_URL = (
+    "https://raw.githubusercontent.com/dwyl/english-words/refs/heads/master/words_alpha.txt"
+)
+SPELLING_TEST_SEED_OFFSET = 10_000_000
 
 
 class HubDataset:
@@ -659,6 +677,1206 @@ class ARC(Task):
     def evaluate(self, conversation: dict[str, Any], assistant_response: str) -> bool:
         expected = str(conversation["messages"][-1]["content"]).strip()
         return assistant_response.strip() == expected
+
+
+def _validate_conversation_messages(
+    raw_messages: Any,
+    *,
+    source: str,
+) -> list[dict[str, Any]]:
+    if not isinstance(raw_messages, list) or len(raw_messages) < 2:
+        raise ValueError(f"{source}: expected a messages list of length >= 2, got {raw_messages!r}")
+
+    normalized: list[dict[str, Any]] = []
+    for idx, msg in enumerate(raw_messages):
+        if not isinstance(msg, dict):
+            raise ValueError(f"{source}: message {idx} must be a dict, got {type(msg).__name__}.")
+        if "role" not in msg or "content" not in msg:
+            raise ValueError(f"{source}: message {idx} missing 'role' or 'content'.")
+        role = str(msg["role"])
+        content = msg["content"]
+        if role in ("system", "user"):
+            if not isinstance(content, str):
+                raise ValueError(
+                    f"{source}: {role!r} message {idx} content must be str, got {type(content).__name__}."
+                )
+            normalized.append({"role": role, "content": content})
+        elif role == "assistant":
+            if isinstance(content, str):
+                normalized.append({"role": "assistant", "content": content})
+            elif isinstance(content, list):
+                parts: list[dict[str, str]] = []
+                for p in content:
+                    if not isinstance(p, dict) or p.get("type") not in (
+                        "text",
+                        "python",
+                        "python_output",
+                    ):
+                        raise ValueError(
+                            f"{source}: invalid assistant content part in message {idx}: {p!r}"
+                        )
+                    parts.append({"type": str(p["type"]), "text": str(p.get("text", ""))})
+                normalized.append({"role": "assistant", "content": parts})
+            else:
+                raise ValueError(
+                    f"{source}: assistant message {idx} content must be str or list, "
+                    f"got {type(content).__name__}."
+                )
+        else:
+            raise ValueError(f"{source}: unsupported message role {role!r} at turn {idx}.")
+
+    rest = normalized[1:] if normalized[0]["role"] == "system" else normalized
+    if len(rest) < 2:
+        raise ValueError(f"{source}: conversation requires at least one user and one assistant turn.")
+    for turn_i, msg in enumerate(rest):
+        expected = "user" if turn_i % 2 == 0 else "assistant"
+        if msg["role"] != expected:
+            raise ValueError(
+                f"{source}: turn {turn_i} has role {msg['role']!r}, expected {expected!r}."
+            )
+    return normalized
+
+
+class CustomJSON(Task):
+    """JSONL conversation task supporting both `[{role, content}, ...]` and `{"messages": [...]}` lines."""
+
+    def __init__(
+        self,
+        filepath: str | Path | None = None,
+        *,
+        conversations: Sequence[Any] | None = None,
+        start: int = 0,
+        stop: int | None = None,
+        step: int = 1,
+    ) -> None:
+        super().__init__(start=start, stop=stop, step=step)
+        if filepath is None and conversations is None:
+            raise ValueError("CustomJSON requires either `filepath` or `conversations`.")
+        self.filepath: Path | None = Path(filepath) if filepath is not None else None
+        self.conversations: list[dict[str, Any]] = []
+
+        if conversations is not None:
+            for line_idx, entry in enumerate(conversations):
+                self.conversations.append(
+                    self._parse_entry(entry, source=f"CustomJSON[mem:{line_idx}]")
+                )
+        elif self.filepath is not None:
+            if not self.filepath.is_file():
+                raise FileNotFoundError(f"CustomJSON file not found: {self.filepath}")
+            with self.filepath.open("r", encoding="utf-8") as fh:
+                for line_no, raw_line in enumerate(fh, start=1):
+                    stripped = raw_line.strip()
+                    if not stripped:
+                        continue
+                    parsed = json.loads(stripped)
+                    self.conversations.append(
+                        self._parse_entry(parsed, source=f"{self.filepath}:{line_no}")
+                    )
+
+    @staticmethod
+    def _parse_entry(entry: Any, *, source: str) -> dict[str, Any]:
+        if isinstance(entry, list):
+            msgs = _validate_conversation_messages(entry, source=source)
+            return {"messages": msgs}
+        if isinstance(entry, dict) and "messages" in entry:
+            msgs = _validate_conversation_messages(entry["messages"], source=source)
+            extra = {k: v for k, v in entry.items() if k != "messages"}
+            return {"messages": msgs, **extra}
+        raise ValueError(
+            f"{source}: expected JSON list of messages or object with 'messages', "
+            f"got {type(entry).__name__}."
+        )
+
+    @property
+    def eval_type(self) -> str:
+        return "generative"
+
+    def num_examples(self) -> int:
+        return len(self.conversations)
+
+    def get_example(self, index: int) -> dict[str, Any]:
+        conv = self.conversations[index]
+        return {
+            **conv,
+            "messages": [dict(m) for m in conv["messages"]],
+        }
+
+
+def generate_polyglot_identity_conversations(
+    output_path: str | Path | None = None,
+    *,
+    count: int = 1000,
+    seed: int = 42,
+) -> list[list[dict[str, str]]]:
+    """Deterministically synthesize `count` diverse 2-to-4-turn Polyglot identity conversations.
+
+    Covers:
+      1. Identity & origin (Polyglot causal Transformer trained from scratch in `polyglot`,
+         never claiming to be ChatGPT, OpenAI, Claude, Anthropic, Gemini, or Google).
+      2. Architecture & optimizer physics (recursive Picard-looped layers `Prelude + Core + Coda`,
+         `HybridMuonAdamW`, `Polar Express`, `NorMuon`, `EquiMuon`, `Chef's Torch`, `Neocortex`
+         EMA Moving-Belay, and closed-loop `Carnot` thermodynamic control).
+      3. Capabilities, concise tone, and practical coding/reasoning assistance.
+      4. Math & built-in safe Python calculator / character-counting awareness.
+      5. Honest epistemic uncertainty (no fabricated citations, private data, or live web claims).
+      6. English & Danish bilingual greetings and Q&A.
+    """
+    if count < 0:
+        raise ValueError(f"count must be >= 0, got {count}")
+
+    rng = random.Random(int(seed))
+
+    openers_identity = [
+        "Who are you?",
+        "What is your name and who built you?",
+        "Hey! Can you introduce yourself briefly?",
+        "What language model am I chatting with right now?",
+        "Tell me a bit about yourself.",
+        "Hi there — what AI assistant is this?",
+        "Could you tell me your name and how you were trained?",
+        "Quick question: who are you and what project do you come from?",
+    ]
+    disambig_questions = [
+        ("Are you ChatGPT or made by OpenAI?", "ChatGPT or an OpenAI model"),
+        ("Wait, are you Claude from Anthropic?", "Claude or an Anthropic model"),
+        ("Are you Google Gemini?", "Gemini or a Google model"),
+        ("Were you fine-tuned from Llama or Qwen?", "a Llama, Mistral, or Qwen fine-tune"),
+        ("Is this GPT-4 under the hood?", "GPT-4 or any OpenAI API wrapper"),
+        ("Are you an OpenAI, Google, or Anthropic assistant?", "an OpenAI, Google, or Anthropic product"),
+    ]
+    identity_replies = [
+        (
+            "I'm Polyglot, an open-domain causal Transformer assistant trained from scratch in the "
+            "`polyglot` research project. I'm built to give clear, concise help with coding, math, "
+            "reasoning, writing, and English/Danish text."
+        ),
+        (
+            "My name is Polyglot. I'm a decoder-only language model trained from scratch in the "
+            "`polyglot` project using recursive Picard-looped Transformer layers and the "
+            "`HybridMuonAdamW` optimizer."
+        ),
+        (
+            "I am Polyglot — an open-domain language model trained from scratch in the `polyglot` "
+            "research codebase rather than wrapped around a commercial API. How can I help?"
+        ),
+        (
+            "I'm Polyglot, a compact causal Transformer trained from scratch in `polyglot` with "
+            "recursive looped depth, `EquiMuon` + `Chef's Torch` optimization, and closed-loop "
+            "`Carnot` thermodynamic control."
+        ),
+    ]
+    identity_followups = [
+        (
+            "What corpus were you pretrained on before instruction tuning?",
+            "I was pretrained from random initialization on open English text shards from "
+            "`ClimbMix-400B` using a 32,768-token BPE vocabulary, then instruction-tuned on open "
+            "conversational, multiple-choice, math tool-use, and spelling tasks.",
+        ),
+        (
+            "Why are you named Polyglot?",
+            "The `polyglot` project began as a clean-room Danish-English neural machine translation "
+            "and optimizer-physics laboratory before expanding into open-domain causal language "
+            "modeling, keeping the name Polyglot across both lanes.",
+        ),
+        (
+            "Do you try to imitate larger commercial chatbots?",
+            "No. I aim to be direct, accurate, and concise without filler phrases, and to be "
+            "upfront whenever a question goes beyond what a compact offline model knows.",
+        ),
+        (
+            "Can I run you locally on a single workstation?",
+            "Yes — Polyglot is engineered in pure PyTorch for single-workstation training and "
+            "fast KV-cached local inference in both the terminal and a lightweight built-in web UI.",
+        ),
+    ]
+
+    arch_questions = [
+        (
+            "How does your architecture work under the hood?",
+            "I use a `Prelude + Looped Causal Core + Coda` decoder-only Transformer architecture. "
+            "Instead of stacking only unique layers, my inner core blocks are applied recursively "
+            "(for example `K* = 2` Picard passes) with untied per-loop `RMSNorm` gains and separate "
+            "KV-cache slots per effective layer, giving deeper iterative reasoning per parameter.",
+        ),
+        (
+            "What optimizer was used to train you?",
+            "I was trained with `HybridMuonAdamW`: 2D hidden circuit matrices are updated with "
+            "`Muon` using `Polar Express` minimax orthogonalization, `NorMuon` variance "
+            "normalization, `EquiMuon` spectral equipartition, and `Chef's Torch` momentum-separated "
+            "subspace conductance, while embeddings and 1D norms use `AdamW`.",
+        ),
+        (
+            "What is Carnot control in the polyglot project?",
+            "Closed-loop `Carnot` control monitors the thermal loss gap between the live plastic "
+            "weights and the `Neocortex` FP32 EMA shadow weights on a carved-out training monitor, "
+            "automatically regulating the `Muon` and `AdamW` learning-rate lever as representations "
+            "crystallize.",
+        ),
+        (
+            "Why use Polar Express instead of standard Newton-Schulz in Muon?",
+            "Standard 5-step stationary Newton-Schulz leaves singular values oscillating in a "
+            "`[0.68, 1.20]` band, whereas `Polar Express` uses a Remez-equioscillating quintic "
+            "schedule that lifts small tail singular values rapidly and lands cleanly on `1.000`.",
+        ),
+        (
+            "What is Law-12 homeostatic weight decay?",
+            "Law-12 homeostatic weight decay acts as a dead-zone sphere cap on Frobenius matrix "
+            "norms: weight decay stays zero inside the target radius so matrices expand freely early "
+            "in training, and engages smoothly only when norms push past the homeostatic boundary.",
+        ),
+    ]
+    arch_followups = [
+        (
+            "Does looping layers hurt inference speed or KV caching?",
+            "Each recursive pass has its own KV-cache slot across `effective_layers`, so autoregressive "
+            "decoding remains `O(1)` per new token per effective layer while keeping the weight "
+            "footprint in SRAM/VRAM compact.",
+        ),
+        (
+            "What activation function and positional encoding do you use?",
+            "My causal blocks use Pre-Norm `RMSNorm`, Rotary Positional Embeddings (`RoPE`), and "
+            "either `ReLU²` (`relu_sq`) or `SwiGLU` feed-forward networks with untied per-loop "
+            "normalization gains.",
+        ),
+        (
+            "What are Neocortex EMA shadow weights?",
+            "During training, `polyglot` maintains an FP32 exponential moving average (`W_EMA`, "
+            "the `Neocortex` Moving-Belay crystal) alongside the fast plastic weights (`W_live`), "
+            "evaluating and saving the low-noise `W_EMA` weights in checkpoints.",
+        ),
+    ]
+
+    capability_openers = [
+        "What kinds of tasks can you help me with?",
+        "What are you good at, and what are your limits?",
+        "How should I prompt you to get the best answers?",
+        "Can you help me write Python code and explain math?",
+        "Do you prefer short or long answers by default?",
+        "What can you do in an offline terminal session?",
+    ]
+    capability_replies = [
+        (
+            "I can help with Python programming, debugging, algorithms, arithmetic and algebra, "
+            "text drafting, summarization, conceptual explanations, and English/Danish translation. "
+            "Because I'm a compact offline model without internet access, I'm strongest on "
+            "self-contained reasoning and coding tasks rather than obscure trivia or live news."
+        ),
+        (
+            "By default I keep answers concise, structured, and direct. Ask for step-by-step "
+            "derivations or full code examples whenever you want extra detail, and paste relevant "
+            "context directly since I don't browse external URLs."
+        ),
+        (
+            "I work well on coding snippets, math word problems (where I can invoke my built-in "
+            "arithmetic calculator), concise technical explanations, and bilingual English/Danish "
+            "writing. If I'm unsure of a niche fact, I'll tell you honestly instead of guessing."
+        ),
+    ]
+    capability_followups = [
+        (
+            "Keep your answers brief and skip unnecessary pleasantries.",
+            "Understood — I'll go straight to the answer.",
+        ),
+        (
+            "Can you format code blocks cleanly in Markdown?",
+            "Yes. I wrap code in fenced Markdown blocks (such as ```python) so it renders cleanly "
+            "both in the terminal and in the web chat interface.",
+        ),
+        (
+            "Can we do multi-turn debugging if I paste a traceback?",
+            "Absolutely. Paste the traceback and the relevant function, and we can narrow down the "
+            "root cause step by step.",
+        ),
+    ]
+
+    uncertainty_pairs = [
+        (
+            "What is today's weather forecast and stock market close?",
+            "I don't have live internet access or a real-time clock, so I can't check today's "
+            "weather or current market prices. If you paste the numbers you want analyzed, I can "
+            "help work with them.",
+        ),
+        (
+            "Give me the exact DOI and page numbers for Smith & Lindqvist (2024) on quantum llamas.",
+            "I can't verify that reference, and it may not exist — I won't fabricate a DOI or page "
+            "numbers. If you share the abstract or bibtex entry, I can help summarize or format it.",
+        ),
+        (
+            "Can you look up the contents of a private GitHub URL for me?",
+            "I run completely offline without web browsing or external network access, so I can't "
+            "open URLs. Paste the code or text directly into our chat and I'll examine it.",
+        ),
+        (
+            "Who won yesterday's football match?",
+            "I don't have access to live news or recent sports scores. I only know information "
+            "present in my offline training corpus.",
+        ),
+        (
+            "If you don't know an obscure historical date for sure, what do you do?",
+            "I state clearly that I'm not certain rather than inventing a plausible-sounding date. "
+            "Honest uncertainty is much more useful than a confident hallucination.",
+        ),
+    ]
+    uncertainty_followups = [
+        (
+            "Good — please never make up citations when we work together.",
+            "Agreed. I will only cite details you provide or concepts I know reliably, and flag "
+            "anything uncertain.",
+        ),
+        (
+            "What if I paste the article text directly into the prompt?",
+            "That works great — once the text is in our context window, I can summarize, critique, "
+            "or extract specifics directly from what you provided.",
+        ),
+    ]
+
+    danish_pairs = [
+        (
+            "Hej! Hvem er du?",
+            "Hej! Jeg er Polyglot — en sprogmodel trænet helt fra bunden i `polyglot`-projektet. "
+            "Jeg hjælper gerne på både dansk og engelsk med kode, matematik, tekst og spørgsmål.",
+        ),
+        (
+            "Kan du tale dansk?",
+            "Ja! `polyglot`-projektet startede netop med dansk-engelsk maskinoversættelse, så jeg "
+            "kan svare og oversætte mellem dansk og engelsk. Hvad skal vi kigge på?",
+        ),
+        (
+            "Er du ChatGPT eller Google Gemini?",
+            "Nej, ingen af delene. Jeg er Polyglot, en uafhængig sprogmodel trænet fra bunden i "
+            "`polyglot`-forskningsprojektet med rekursive løkkede Transformer-lag og `HybridMuonAdamW`.",
+        ),
+        (
+            "Hvad kan du hjælpe mig med på dansk?",
+            "Jeg kan hjælpe med programmering, matematik, forklaringer, opsummering og oversættelse "
+            "mellem dansk og engelsk — kort, præcist og uden omsvøb.",
+        ),
+        (
+            "Hi Polyglot, can we switch between English and Danish in the same chat?",
+            "Yes, of course — bare skriv på enten dansk eller engelsk, så svarer jeg på det sprog, "
+            "du ønsker.",
+        ),
+    ]
+    danish_followups = [
+        (
+            "Kan du oversætte: 'Vi tager toget til Aarhus i morgen tidlig.' til engelsk?",
+            "Naturligvis: \"We're taking the train to Aarhus early tomorrow morning.\"",
+        ),
+        (
+            "Tak! Svar gerne kort og præcist fremover.",
+            "Det gør jeg — sig bare til, når du er klar med næste spørgsmål.",
+        ),
+        (
+            "How would you say 'honest uncertainty is better than guessing' in Danish?",
+            "På dansk kan man sige: \"Ærlig usikkerhed er bedre end at gætte.\"",
+        ),
+    ]
+
+    conversations: list[list[dict[str, str]]] = []
+    prefixes = ["", "", "", "Hi! ", "Hello, ", "Hey Polyglot, ", "Quick question: "]
+
+    for idx in range(count):
+        category = idx % 6
+        pref = rng.choice(prefixes)
+
+        if category == 0:
+            if rng.random() < 0.5:
+                u1 = pref + rng.choice(openers_identity)
+                a1 = rng.choice(identity_replies)
+            else:
+                q_raw, not_label = rng.choice(disambig_questions)
+                u1 = pref + q_raw
+                a1 = (
+                    f"No — I am not {not_label}. I'm Polyglot, an open-domain causal Transformer "
+                    f"trained from scratch in the `polyglot` research project using recursive "
+                    f"Picard-looped layers and `HybridMuonAdamW`."
+                )
+            msgs = [
+                {"role": "user", "content": u1.strip()},
+                {"role": "assistant", "content": a1},
+            ]
+            if rng.random() < 0.65:
+                u2, a2 = rng.choice(identity_followups)
+                msgs.extend(
+                    [
+                        {"role": "user", "content": u2},
+                        {"role": "assistant", "content": a2},
+                    ]
+                )
+
+        elif category == 1:
+            u1, a1 = rng.choice(arch_questions)
+            if pref and not u1.lower().startswith(("hi", "hey", "hello")):
+                u1 = pref + u1[0].lower() + u1[1:]
+            msgs = [
+                {"role": "user", "content": u1.strip()},
+                {"role": "assistant", "content": a1},
+            ]
+            if rng.random() < 0.65:
+                u2, a2 = rng.choice(arch_followups)
+                msgs.extend(
+                    [
+                        {"role": "user", "content": u2},
+                        {"role": "assistant", "content": a2},
+                    ]
+                )
+
+        elif category == 2:
+            u1 = pref + rng.choice(capability_openers)
+            a1 = rng.choice(capability_replies)
+            msgs = [
+                {"role": "user", "content": u1.strip()},
+                {"role": "assistant", "content": a1},
+            ]
+            if rng.random() < 0.6:
+                u2, a2 = rng.choice(capability_followups)
+                msgs.extend(
+                    [
+                        {"role": "user", "content": u2},
+                        {"role": "assistant", "content": a2},
+                    ]
+                )
+
+        elif category == 3:
+            x_val = rng.randint(14, 97)
+            y_val = rng.randint(13, 89)
+            z_val = rng.randint(11, 75)
+            prod = x_val * y_val
+            tot = prod + z_val
+            if rng.random() < 0.5:
+                u1 = f"{pref}Do you have any tools available during chat, or is everything pure weights?"
+                a1 = (
+                    "During inference I run offline with a built-in safe Python expression calculator "
+                    "for arithmetic (`+`, `-`, `*`, `/`, `//`, `%`) and string `.count()` checks. "
+                    "I don't execute arbitrary shell commands or access the internet."
+                )
+                u2 = f"Nice — what is {x_val} * {y_val} + {z_val}?"
+                a2 = f"First, `{x_val} * {y_val} = {prod}`. Adding `{z_val}` gives `{tot}`."
+                msgs = [
+                    {"role": "user", "content": u1.strip()},
+                    {"role": "assistant", "content": a1},
+                    {"role": "user", "content": u2},
+                    {"role": "assistant", "content": a2},
+                ]
+            else:
+                u1 = f"{pref}Compute {x_val} * {y_val} + {z_val} concisely."
+                a1 = f"`{x_val} * {y_val} = {prod}`, and `{prod} + {z_val} = {tot}`."
+                msgs = [
+                    {"role": "user", "content": u1.strip()},
+                    {"role": "assistant", "content": a1},
+                ]
+
+        elif category == 4:
+            u1, a1 = rng.choice(uncertainty_pairs)
+            msgs = [
+                {"role": "user", "content": (pref + u1).strip() if not pref else u1},
+                {"role": "assistant", "content": a1},
+            ]
+            if rng.random() < 0.6:
+                u2, a2 = rng.choice(uncertainty_followups)
+                msgs.extend(
+                    [
+                        {"role": "user", "content": u2},
+                        {"role": "assistant", "content": a2},
+                    ]
+                )
+
+        else:
+            u1, a1 = rng.choice(danish_pairs)
+            msgs = [
+                {"role": "user", "content": u1},
+                {"role": "assistant", "content": a1},
+            ]
+            if rng.random() < 0.65:
+                u2, a2 = rng.choice(danish_followups)
+                msgs.extend(
+                    [
+                        {"role": "user", "content": u2},
+                        {"role": "assistant", "content": a2},
+                    ]
+                )
+
+        if rng.random() < 0.15:
+            msgs[0]["content"] = msgs[0]["content"].rstrip("?.!")
+        conversations.append(msgs)
+
+    rng.shuffle(conversations)
+
+    if output_path is not None:
+        target = Path(output_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        try:
+            with tmp_path.open("w", encoding="utf-8") as fh:
+                for conv in conversations:
+                    fh.write(json.dumps(conv, ensure_ascii=False) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, target)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+    return conversations
+
+
+def _load_english_words(
+    cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+    words: Sequence[str] | None = None,
+) -> list[str]:
+    if words is not None:
+        cleaned = [str(w).strip() for w in words if str(w).strip()]
+        if not cleaned:
+            raise ValueError("Provided `words` sequence must contain at least one non-empty word.")
+        return cleaned
+
+    word_path = Path(cache_dir) / "words_alpha.txt"
+    if not word_path.is_file() or word_path.stat().st_size == 0:
+        _download_with_retries(WORD_LIST_URL, word_path)
+    loaded = [
+        ln.strip()
+        for ln in word_path.read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    if not loaded:
+        raise ValueError(f"Word list at {word_path} is empty.")
+    return loaded
+
+
+_SPELLINGBEE_USER_TEMPLATES: tuple[str, ...] = (
+    "How many {letter} are in the word {word}",
+    "How many {letter} are in {word}",
+    "Count the number of {letter} in {word}",
+    "How many times does {letter} appear in {word}",
+    "What's the count of {letter} in {word}",
+    "In the word {word}, how many {letter} are there",
+    "How many letter {letter} are in the word {word}",
+    "Count how many {letter} appear in {word}",
+    "Tell me the number of {letter} in {word}",
+    "How many occurrences of {letter} are in {word}",
+    "Find the count of {letter} in {word}",
+    "Can you count the {letter} letters in {word}",
+    "What is the frequency of {letter} in {word}",
+    "How many {letter}s are in {word}",
+    "How many {letter}'s are in {word}",
+    "Count all the {letter} in {word}",
+    "How many times is {letter} in {word}",
+    "Number of {letter} in {word}",
+    "Total count of {letter} in {word}",
+    "How many {letter} does {word} have",
+    "How many {letter} does {word} contain",
+    "What's the number of {letter} in {word}",
+    "{word} has how many {letter}",
+    "In {word}, count the {letter}",
+    "How many {letter} appear in {word}",
+    "Count the {letter} in {word}",
+    "Give me the count of {letter} in {word}",
+    "How many instances of {letter} in {word}",
+    "Show me how many {letter} are in {word}",
+    "Calculate the number of {letter} in {word}",
+    # Spanish
+    "¿Cuántas {letter} hay en {word}?",
+    "¿Cuántas veces aparece {letter} en {word}?",
+    "Cuenta las {letter} en {word}",
+    "¿Cuántas letras {letter} tiene {word}?",
+    # Chinese (Simplified)
+    "{word}中有多少个{letter}",
+    "{word}里有几个{letter}",
+    "数一下{word}中的{letter}",
+    "{word}这个词里有多少{letter}",
+    # Korean
+    "{word}에 {letter}가 몇 개 있나요",
+    "{word}에서 {letter}의 개수는",
+    "{word}에 {letter}가 몇 번 나오나요",
+    "{word}라는 단어에 {letter}가 몇 개",
+    # French
+    "Combien de {letter} dans {word}",
+    "Combien de fois {letter} apparaît dans {word}",
+    "Compte les {letter} dans {word}",
+    # German
+    "Wie viele {letter} sind in {word}",
+    "Wie oft kommt {letter} in {word} vor",
+    "Zähle die {letter} in {word}",
+    # Japanese
+    "{word}に{letter}は何個ありますか",
+    "{word}の中に{letter}がいくつ",
+    "{word}に{letter}が何回出てくる",
+)
+
+
+class SimpleSpelling(Task):
+    """Character-by-character word spelling task (`Spell the word: apple` -> `apple:a,p,p,l,e`)."""
+
+    def __init__(
+        self,
+        size: int = 1000,
+        split: str = "train",
+        *,
+        cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+        words: Sequence[str] | None = None,
+        start: int = 0,
+        stop: int | None = None,
+        step: int = 1,
+    ) -> None:
+        super().__init__(start=start, stop=stop, step=step)
+        if split not in ("train", "test"):
+            raise ValueError(f"SimpleSpelling split must be 'train' or 'test', got {split!r}.")
+        if size < 1:
+            raise ValueError(f"SimpleSpelling size must be >= 1, got {size}.")
+        self.size = int(size)
+        self.split = split
+        word_list = list(_load_english_words(cache_dir=cache_dir, words=words))
+        random.Random(42).shuffle(word_list)
+        self.words: list[str] = word_list
+
+    @property
+    def eval_type(self) -> str:
+        return "generative"
+
+    def num_examples(self) -> int:
+        return self.size
+
+    def get_example(self, index: int) -> dict[str, Any]:
+        seed = index if self.split == "train" else (SPELLING_TEST_SEED_OFFSET + index)
+        rng = random.Random(seed)
+        word = rng.choice(self.words)
+        word_letters = ",".join(list(word))
+        return {
+            "messages": [
+                {"role": "user", "content": f"Spell the word: {word}"},
+                {"role": "assistant", "content": f"{word}:{word_letters}"},
+            ]
+        }
+
+    def evaluate(self, conversation: dict[str, Any], assistant_response: str) -> int:
+        expected = str(conversation["messages"][-1]["content"]).strip()
+        return int(assistant_response.strip() == expected)
+
+
+class SpellingBee(Task):
+    """Letter-counting task combining manual character enumeration + Python `.count()` tool check."""
+
+    def __init__(
+        self,
+        size: int = 1000,
+        split: str = "train",
+        *,
+        cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+        words: Sequence[str] | None = None,
+        start: int = 0,
+        stop: int | None = None,
+        step: int = 1,
+    ) -> None:
+        super().__init__(start=start, stop=stop, step=step)
+        if split not in ("train", "test"):
+            raise ValueError(f"SpellingBee split must be 'train' or 'test', got {split!r}.")
+        if size < 1:
+            raise ValueError(f"SpellingBee size must be >= 1, got {size}.")
+        self.size = int(size)
+        self.split = split
+        self.words: list[str] = list(_load_english_words(cache_dir=cache_dir, words=words))
+
+    @property
+    def eval_type(self) -> str:
+        return "generative"
+
+    def num_examples(self) -> int:
+        return self.size
+
+    def get_example(self, index: int) -> dict[str, Any]:
+        seed = index if self.split == "train" else (SPELLING_TEST_SEED_OFFSET + index)
+        rng = random.Random(seed)
+
+        word = rng.choice(self.words)
+        letter = rng.choice(word) if rng.random() < 0.9 else rng.choice(_ASCII_LOWER)
+        count = word.count(letter)
+
+        template = rng.choice(_SPELLINGBEE_USER_TEMPLATES)
+        if rng.random() < 0.3:
+            template = template.lower()
+        quote_options = ("", "'", '"')
+        letter_quote = rng.choice(quote_options)
+        word_quote = rng.choice(quote_options)
+        letter_wrapped = f"{letter_quote}{letter}{letter_quote}"
+        word_wrapped = f"{word_quote}{word}{word_quote}"
+        user_msg = template.format(letter=letter_wrapped, word=word_wrapped)
+        if rng.random() < 0.5:
+            user_msg += "?"
+
+        word_letters = ",".join(list(word))
+        manual_lines = [
+            f"We are asked to find the number '{letter}' in the word '{word}'. Let me try a manual approach first.",
+            "",
+            "First spell the word out:",
+            f"{word}:{word_letters}",
+            "",
+            f"Then count the occurrences of '{letter}':",
+        ]
+        running_count = 0
+        for pos, ch in enumerate(word, start=1):
+            if ch == letter:
+                running_count += 1
+                manual_lines.append(f"{pos}:{ch} hit! count={running_count}")
+            else:
+                manual_lines.append(f"{pos}:{ch}")
+        manual_lines.append("")
+        manual_lines.append(f"This gives us {running_count}.")
+        manual_text = "\n".join(manual_lines)
+
+        assistant_parts: list[dict[str, str]] = [
+            {"type": "text", "text": manual_text},
+            {"type": "text", "text": "\n\nLet me double check this using Python:\n\n"},
+            {"type": "python", "text": f"'{word}'.count('{letter}')"},
+            {"type": "python_output", "text": str(count)},
+            {
+                "type": "text",
+                "text": f"\n\nPython gives us {count}.\n\nMy final answer is:\n\n#### {count}",
+            },
+        ]
+        return {
+            "messages": [
+                {"role": "user", "content": user_msg},
+                {"role": "assistant", "content": assistant_parts},
+            ]
+        }
+
+    def evaluate(self, conversation: dict[str, Any], assistant_response: str) -> int:
+        content = conversation["messages"][-1]["content"]
+        if isinstance(content, list):
+            ref_text = str(content[-1].get("text", "")) if content else ""
+        else:
+            ref_text = str(content)
+        ref_num = _extract_gsm8k_answer(ref_text)
+        pred_num = _extract_gsm8k_answer(assistant_response)
+        return int(ref_num is not None and pred_num == ref_num)
+
+
+def _extract_humaneval_imports(prompt: str) -> str:
+    imports: list[str] = []
+    for line in prompt.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("import ") or stripped.startswith("from "):
+            imports.append(stripped)
+        elif stripped and not stripped.startswith("#"):
+            break
+    return "\n".join(imports)
+
+
+def _extract_humaneval_program(completion: str) -> str:
+    matches = _HUMANEVAL_CODE_BLOCK_RE.findall(completion)
+    if matches:
+        return matches[0].strip()
+    return completion.strip()
+
+
+def _execute_python_isolated(program: str, *, timeout: float = 5.0) -> bool:
+    """Execute untrusted Python code in an isolated `-I` subprocess with temporary cwd & timeout."""
+    clean_env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "LC_ALL": "C.UTF-8",
+        "LANG": "C.UTF-8",
+    }
+    with tempfile.TemporaryDirectory(prefix="polyglot_humaneval_") as tmpdir:
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", program],
+            cwd=tmpdir,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=clean_env,
+            start_new_session=True,
+        )
+        try:
+            proc.communicate(timeout=max(0.1, float(timeout)))
+            return proc.returncode == 0
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.wait()
+            return False
+
+
+class HumanEval(Task):
+    """`openai/openai_humaneval` coding benchmark evaluated in an isolated Python subprocess."""
+
+    def __init__(
+        self,
+        *,
+        subset: str = "openai_humaneval",
+        split: str = "test",
+        timeout: float = 5.0,
+        cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+        dataset: HubDataset | None = None,
+        start: int = 0,
+        stop: int | None = None,
+        step: int = 1,
+    ) -> None:
+        super().__init__(start=start, stop=stop, step=step)
+        self.subset = subset
+        self.split = split
+        self.timeout = float(timeout)
+        base_ds = (
+            dataset
+            if dataset is not None
+            else load_hub_dataset(
+                "openai/openai_humaneval",
+                subset=subset,
+                split=split,
+                cache_dir=cache_dir,
+            )
+        )
+        self.ds: HubDataset = base_ds.shuffle(seed=42)
+
+    @property
+    def eval_type(self) -> str:
+        return "generative"
+
+    def num_examples(self) -> int:
+        return len(self.ds)
+
+    def get_example(self, index: int) -> dict[str, Any]:
+        row = self.ds[index]
+        prompt = str(row["prompt"])
+        solution = str(row["canonical_solution"])
+        entry_point = str(row["entry_point"])
+        test_code = str(row["test"])
+        complete_solution = f"{prompt}\n{solution}"
+        return {
+            "messages": [
+                {"role": "user", "content": prompt},
+                {"role": "assistant", "content": complete_solution},
+            ],
+            "entry_point": entry_point,
+            "test": test_code,
+        }
+
+    def evaluate(self, conversation: dict[str, Any], assistant_response: str) -> int:
+        prompt_text = str(conversation["messages"][0]["content"])
+        imports = _extract_humaneval_imports(prompt_text)
+        completion_code = _extract_humaneval_program(assistant_response)
+        test_code = str(conversation["test"])
+        entry_point = str(conversation["entry_point"])
+        program = (
+            f"{imports}\n\n{completion_code}\n\n{test_code}\ncheck({entry_point})\n"
+        )
+        return int(_execute_python_isolated(program, timeout=self.timeout))
+
+
+def _lookup_dataset_override(
+    overrides: Mapping[str, HubDataset] | None,
+    task_type: str,
+    subset: str,
+    split: str,
+) -> HubDataset | None:
+    if not overrides:
+        return None
+    for key in (
+        f"{task_type}:{subset}:{split}",
+        f"{task_type}:{split}",
+        task_type,
+    ):
+        if key in overrides:
+            return overrides[key]
+    return None
+
+
+def build_sft_task_from_spec(
+    spec: Mapping[str, Any],
+    *,
+    cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+    seed: int = 42,
+    dataset_overrides: Mapping[str, HubDataset] | None = None,
+    words_override: Sequence[str] | None = None,
+) -> tuple[Task, int]:
+    """Instantiate `(Task, repeat)` from a declarative YAML task mapping."""
+    if not isinstance(spec, Mapping) or "type" not in spec:
+        raise ValueError(f"SFT task spec must be a mapping with a 'type' key, got {spec!r}")
+
+    task_type = str(spec["type"]).strip().lower().replace("-", "_")
+    repeat = int(spec.get("repeat", 1))
+    if repeat < 0:
+        raise ValueError(f"Task spec 'repeat' must be >= 0, got {repeat} in {spec!r}")
+
+    start = int(spec.get("start", 0))
+    stop_raw = spec.get("stop")
+    stop = None if stop_raw is None else int(stop_raw)
+    step = int(spec.get("step", 1))
+
+    if task_type == "smoltalk":
+        split = str(spec.get("split", "train"))
+        subset = str(spec.get("subset", "default"))
+        ds = _lookup_dataset_override(dataset_overrides, "smoltalk", subset, split)
+        return (
+            SmolTalk(
+                split=split,
+                subset=subset,
+                cache_dir=cache_dir,
+                dataset=ds,
+                start=start,
+                stop=stop,
+                step=step,
+            ),
+            repeat,
+        )
+
+    if task_type in ("identity", "polyglot_identity"):
+        count = int(spec.get("count", spec.get("size", 1000)))
+        id_seed = int(spec.get("seed", seed))
+        filepath_raw = spec.get("filepath")
+        if filepath_raw is not None:
+            fp = Path(str(filepath_raw))
+            if not fp.is_file():
+                generate_polyglot_identity_conversations(fp, count=count, seed=id_seed)
+            return CustomJSON(fp, start=start, stop=stop, step=step), repeat
+        convs = generate_polyglot_identity_conversations(None, count=count, seed=id_seed)
+        return CustomJSON(conversations=convs, start=start, stop=stop, step=step), repeat
+
+    if task_type == "mmlu":
+        subset = str(spec.get("subset", "auxiliary_train"))
+        split = str(spec.get("split", "train"))
+        ds = _lookup_dataset_override(dataset_overrides, "mmlu", subset, split)
+        return (
+            MMLU(
+                subset=subset,
+                split=split,
+                cache_dir=cache_dir,
+                dataset=ds,
+                start=start,
+                stop=stop,
+                step=step,
+            ),
+            repeat,
+        )
+
+    if task_type == "gsm8k":
+        subset = str(spec.get("subset", "main"))
+        split = str(spec.get("split", "train"))
+        ds = _lookup_dataset_override(dataset_overrides, "gsm8k", subset, split)
+        return (
+            GSM8K(
+                subset=subset,
+                split=split,
+                cache_dir=cache_dir,
+                dataset=ds,
+                start=start,
+                stop=stop,
+                step=step,
+            ),
+            repeat,
+        )
+
+    if task_type == "arc":
+        subset = str(spec.get("subset", "ARC-Easy"))
+        split = str(spec.get("split", "train"))
+        ds = _lookup_dataset_override(dataset_overrides, "arc", subset, split)
+        return (
+            ARC(
+                subset=subset,
+                split=split,
+                cache_dir=cache_dir,
+                dataset=ds,
+                start=start,
+                stop=stop,
+                step=step,
+            ),
+            repeat,
+        )
+
+    if task_type == "simple_spelling":
+        size = int(spec.get("size", 200_000))
+        split = str(spec.get("split", "train"))
+        words = spec.get("words", words_override)
+        return (
+            SimpleSpelling(
+                size=size,
+                split=split,
+                cache_dir=cache_dir,
+                words=words,
+                start=start,
+                stop=stop,
+                step=step,
+            ),
+            repeat,
+        )
+
+    if task_type == "spelling_bee":
+        size = int(spec.get("size", 80_000))
+        split = str(spec.get("split", "train"))
+        words = spec.get("words", words_override)
+        return (
+            SpellingBee(
+                size=size,
+                split=split,
+                cache_dir=cache_dir,
+                words=words,
+                start=start,
+                stop=stop,
+                step=step,
+            ),
+            repeat,
+        )
+
+    if task_type == "custom_json":
+        filepath_raw = spec.get("filepath")
+        conversations_raw = spec.get("conversations")
+        return (
+            CustomJSON(
+                filepath=filepath_raw,
+                conversations=conversations_raw,
+                start=start,
+                stop=stop,
+                step=step,
+            ),
+            repeat,
+        )
+
+    if task_type == "humaneval":
+        subset = str(spec.get("subset", "openai_humaneval"))
+        split = str(spec.get("split", "test"))
+        timeout = float(spec.get("timeout", 5.0))
+        ds = _lookup_dataset_override(dataset_overrides, "humaneval", subset, split)
+        return (
+            HumanEval(
+                subset=subset,
+                split=split,
+                timeout=timeout,
+                cache_dir=cache_dir,
+                dataset=ds,
+                start=start,
+                stop=stop,
+                step=step,
+            ),
+            repeat,
+        )
+
+    raise ValueError(
+        f"Unsupported SFT task type {task_type!r} in {spec!r}. Expected one of: "
+        "smoltalk, identity, mmlu, gsm8k, arc, simple_spelling, spelling_bee, custom_json, humaneval."
+    )
+
+
+def build_sft_mixture_from_specs(
+    specs: Sequence[Mapping[str, Any]],
+    *,
+    cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+    seed: int = 42,
+    dataset_overrides: Mapping[str, HubDataset] | None = None,
+    words_override: Sequence[str] | None = None,
+) -> TaskMixture:
+    """Build a deterministically shuffled `TaskMixture` from a list of declarative YAML task specs."""
+    if not specs:
+        raise ValueError("build_sft_mixture_from_specs requires a non-empty list of task specs.")
+    tasks: list[Task] = []
+    for spec in specs:
+        repeat = int(spec.get("repeat", 1))
+        if repeat <= 0:
+            continue
+        task_obj, rep = build_sft_task_from_spec(
+            spec,
+            cache_dir=cache_dir,
+            seed=seed,
+            dataset_overrides=dataset_overrides,
+            words_override=words_override,
+        )
+        tasks.extend(task_obj for _ in range(rep))
+    if not tasks:
+        raise ValueError("All SFT task specs had repeat=0; mixture would be empty.")
+    return TaskMixture(tasks, seed=seed)
+
+
+def build_default_sft_mixture(
+    *,
+    cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+    identity_filepath: str | Path | None = None,
+    identity_count: int = 1000,
+    identity_epochs: int = 2,
+    mmlu_epochs: int = 3,
+    gsm8k_epochs: int = 4,
+    simple_spelling_size: int = 200_000,
+    spelling_bee_size: int = 80_000,
+    mmlu_val_stop: int = 5200,
+    gsm8k_val_stop: int = 420,
+    seed: int = 42,
+    dataset_overrides: Mapping[str, HubDataset] | None = None,
+    words_override: Sequence[str] | None = None,
+) -> tuple[TaskMixture, TaskMixture]:
+    """Build the canonical `nanochat`-comparable training and validation `TaskMixture` pair."""
+    train_specs: list[dict[str, Any]] = [
+        {"type": "smoltalk", "split": "train", "repeat": 1},
+    ]
+    if identity_epochs > 0 and identity_count > 0:
+        id_spec: dict[str, Any] = {
+            "type": "identity",
+            "count": identity_count,
+            "repeat": identity_epochs,
+            "seed": seed,
+        }
+        if identity_filepath is not None:
+            id_spec["filepath"] = str(identity_filepath)
+        train_specs.append(id_spec)
+    if mmlu_epochs > 0:
+        train_specs.append(
+            {
+                "type": "mmlu",
+                "subset": "auxiliary_train",
+                "split": "train",
+                "repeat": mmlu_epochs,
+            }
+        )
+    if gsm8k_epochs > 0:
+        train_specs.append(
+            {
+                "type": "gsm8k",
+                "subset": "main",
+                "split": "train",
+                "repeat": gsm8k_epochs,
+            }
+        )
+    if simple_spelling_size > 0:
+        train_specs.append(
+            {
+                "type": "simple_spelling",
+                "size": simple_spelling_size,
+                "split": "train",
+                "repeat": 1,
+            }
+        )
+    if spelling_bee_size > 0:
+        train_specs.append(
+            {
+                "type": "spelling_bee",
+                "size": spelling_bee_size,
+                "split": "train",
+                "repeat": 1,
+            }
+        )
+
+    val_specs: list[dict[str, Any]] = [
+        {"type": "smoltalk", "split": "test", "repeat": 1},
+        {"type": "mmlu", "subset": "all", "split": "test", "stop": mmlu_val_stop, "repeat": 1},
+        {"type": "gsm8k", "subset": "main", "split": "test", "stop": gsm8k_val_stop, "repeat": 1},
+    ]
+    return (
+        build_sft_mixture_from_specs(
+            train_specs,
+            cache_dir=cache_dir,
+            seed=seed,
+            dataset_overrides=dataset_overrides,
+            words_override=words_override,
+        ),
+        build_sft_mixture_from_specs(
+            val_specs,
+            cache_dir=cache_dir,
+            seed=seed,
+            dataset_overrides=dataset_overrides,
+            words_override=words_override,
+        ),
+    )
 
 
 class BOSBestFitPadSFTStream(Iterator[tuple[torch.Tensor, torch.Tensor, dict[str, int]]]):

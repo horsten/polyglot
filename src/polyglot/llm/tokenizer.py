@@ -326,6 +326,55 @@ class LLMTokenizer:
             mask = mask[:max_tokens]
         return ids, mask
 
+    def render_for_completion(
+        self,
+        conversation: dict[str, Any],
+        *,
+        max_tokens: int = 0,
+    ) -> list[int]:
+        """Render a conversation prompt ending with `<|assistant_start|>` ready for generation.
+
+        Supports:
+          - Evaluation tasks ending with a ground-truth `"assistant"` turn (`[user, assistant]`
+            or `[system, user1, asst1, user2, asst2]`): strips the trailing `"assistant"` turn.
+          - Live single- or multi-turn chat ending with a `"user"` turn (`[user]`,
+            `[system, user]`, `[user1, asst1, user2]`): preserves all turns intact.
+          - Optional leading `"system"` message merged into the first `"user"` turn identically
+            to `render_conversation`.
+        """
+        if not isinstance(conversation, dict):
+            raise TypeError(
+                f"Conversation must be a dict with 'messages', got {type(conversation).__name__}."
+            )
+        raw_messages = conversation.get("messages")
+        if not isinstance(raw_messages, list) or len(raw_messages) == 0:
+            raise ValueError("Conversation must contain a non-empty 'messages' list.")
+
+        trimmed: list[dict[str, Any]] = []
+        for idx, msg in enumerate(raw_messages):
+            if not isinstance(msg, dict):
+                raise ValueError(f"Message {idx} must be a dict, got {type(msg).__name__}.")
+            trimmed.append(dict(msg))
+
+        if trimmed[-1].get("role") == "assistant":
+            trimmed = trimmed[:-1]
+
+        if not trimmed or trimmed[-1].get("role") != "user":
+            raise ValueError(
+                "Conversation rendered for completion must end on a 'user' turn "
+                "(after optional trailing 'assistant' turn removal)."
+            )
+
+        ids, _ = self.render_conversation({"messages": trimmed}, max_tokens=0)
+        ids.extend(self._delimiter_token_ids("<|assistant_start|>"))
+
+        if max_tokens > 0 and len(ids) > max_tokens:
+            if max_tokens >= 2 and ids and ids[0] == self._bos_token_id:
+                ids = [self._bos_token_id, *ids[-(max_tokens - 1) :]]
+            else:
+                ids = ids[-max_tokens:]
+        return ids
+
     def metadata(self) -> dict[str, Any]:
         """Return lightweight tokenizer summary dictionary for checkpoint headers and logs."""
         return {

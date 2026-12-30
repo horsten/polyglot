@@ -2,7 +2,10 @@
 
 Subcommands:
     - `polyglot-llm train`         : Pretrain or resume a Causal LLM with `HybridMuonAdamW` + Carnot.
+    - `polyglot-llm sft`           : Supervised Fine-Tuning (SFT) from a pretrained `.pt` checkpoint.
     - `polyglot-llm evaluate`      : Head-to-head checkpoint evaluation (`val_bpb`, `CORE`, canaries, `T*`).
+    - `polyglot-llm chat-eval`     : Head-to-head `ChatCORE` benchmark (`ARC`, `MMLU`, `GSM8K`, `SpellingBee`, `HumanEval`).
+    - `polyglot-llm chat`          : Interactive Rich terminal chat or standalone HTTP/SSE `--web` UI.
     - `polyglot-llm report`        : Generate standalone interactive HTML/SVG & Markdown reports.
     - `polyglot-llm sample`        : Autoregressive KV-cached completion sampling from a checkpoint.
     - `polyglot-llm download-data` : Atomically download ClimbMix-400B parquet shards + `val` shard.
@@ -17,9 +20,17 @@ from typing import Annotated, Any
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+import torch
 import typer
 
 from polyglot.hardware import get_autocast_context, resolve_device
+from polyglot.llm.chat import (
+    CHATCORE_ALL_TASKS,
+    LLMChatEngine,
+    evaluate_chatcore,
+    format_model_arch_summary,
+)
+from polyglot.llm.chat_web import serve_chat_web
 from polyglot.llm.checkpoint import load_llm_checkpoint
 from polyglot.llm.config import default_llm_canaries, load_llm_config
 from polyglot.llm.data import (
@@ -33,6 +44,7 @@ from polyglot.llm.eval import (
     evaluate_nll_and_bpb,
 )
 from polyglot.llm.reporting import generate_llm_reports, score_canary_completion
+from polyglot.llm.sft_trainer import LLMSFTTrainer, load_llm_sft_config
 from polyglot.llm.trainer import LLMTrainer, resolve_llm_tokenizer
 
 app = typer.Typer(
@@ -547,6 +559,533 @@ def download_data_cmd(
     console.print(
         f"[bold green]✓ Ready:[/bold green] {len(paths)} ClimbMix parquet shard(s) available in {target_dir}."
     )
+
+
+def _default_chat_device_spec() -> str:
+    """Default interactive chat to secondary RTX 4090 when visible, keeping RTX 5090 free."""
+    if torch.cuda.is_available():
+        for idx in range(torch.cuda.device_count()):
+            if "4090" in torch.cuda.get_device_name(idx).lower():
+                return "4090"
+    return "auto"
+
+
+@app.command("sft")
+def sft_cmd(
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Path to SFT YAML preset (e.g. configs/sft_chat_quick.yaml)."),
+    ] = None,
+    base: Annotated[
+        Path | None,
+        typer.Option("--base", "-b", help="Pretrained base Causal LLM .pt checkpoint to fine-tune."),
+    ] = None,
+    output_dir: Annotated[
+        Path | None,
+        typer.Option("--output-dir", "-o", help="Output directory for SFT checkpoints & metrics.jsonl."),
+    ] = None,
+    device: Annotated[
+        str | None,
+        typer.Option("--device", "-d", help="Target device ('auto', '5090', '4090', 'cuda:0', 'cpu')."),
+    ] = None,
+    max_steps: Annotated[
+        int | None,
+        typer.Option("--max-steps", help="Explicit SFT step budget (-1 = 1 full epoch over mixture)."),
+    ] = None,
+    lr_frac: Annotated[
+        float | None,
+        typer.Option("--lr-frac", help="Initial LR fraction multiplying base pretrained Muon/AdamW LRs."),
+    ] = None,
+    warmstart_optim: Annotated[
+        bool | None,
+        typer.Option(
+            "--warmstart-optim/--no-warmstart-optim",
+            help="Warm-start optimizer momentum buffers from base checkpoint while resetting LRs.",
+        ),
+    ] = None,
+    set_overrides: Annotated[
+        list[str] | None,
+        typer.Option("--set", "-s", help="Repeatable 'section.key=value' or 'key=value' SFT overrides."),
+    ] = None,
+    no_compile: Annotated[
+        bool,
+        typer.Option("--no-compile", help="Disable torch.compile."),
+    ] = False,
+    overwrite: Annotated[
+        bool,
+        typer.Option("--overwrite", help="Wipe and overwrite output_dir if an existing run is present."),
+    ] = False,
+) -> None:
+    """Supervised Fine-Tuning (SFT) of a pretrained Causal LLM on conversational & tool-use mixtures."""
+    sft_cfg = load_llm_sft_config(config, overrides=set_overrides)
+    if base is not None:
+        sft_cfg.training.base_checkpoint = str(base)
+    if output_dir is not None:
+        sft_cfg.training.output_dir = str(output_dir)
+    if device is not None:
+        sft_cfg.training.device = device
+    if max_steps is not None:
+        sft_cfg.training.max_steps = int(max_steps)
+    if lr_frac is not None:
+        sft_cfg.optim.init_lr_frac = float(lr_frac)
+    if warmstart_optim is not None:
+        sft_cfg.optim.warmstart_optimizer = bool(warmstart_optim)
+    if no_compile:
+        sft_cfg.training.compile = False
+
+    try:
+        trainer = LLMSFTTrainer(
+            sft_cfg,
+            overwrite=overwrite,
+            console=console,
+        )
+    except (FileExistsError, FileNotFoundError, ValueError) as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    trainer.train()
+
+
+@app.command("chat-eval")
+def chat_eval_cmd(
+    checkpoint: Annotated[
+        Path,
+        typer.Option("--checkpoint", "-k", help="Primary SFT/Chat Causal LLM .pt checkpoint to evaluate."),
+    ],
+    compare: Annotated[
+        list[Path] | None,
+        typer.Option("--compare", help="Repeatable comparison .pt checkpoint(s) for head-to-head tables."),
+    ] = None,
+    device: Annotated[
+        str,
+        typer.Option("--device", "-d", help="Evaluation device ('auto', '5090', '4090', 'cpu')."),
+    ] = "auto",
+    tasks: Annotated[
+        str,
+        typer.Option(
+            "--tasks",
+            help="Comma-separated ChatCORE tasks ('ARC-Easy,ARC-Challenge,MMLU,GSM8K,SpellingBee,HumanEval').",
+        ),
+    ] = ",".join(CHATCORE_ALL_TASKS),
+    max_cat: Annotated[
+        int,
+        typer.Option("--max-cat", help="Max problems per categorical task (-1 = full test split)."),
+    ] = -1,
+    max_gen: Annotated[
+        int,
+        typer.Option("--max-gen", help="Max problems per generative task (64 default; -1 = full)."),
+    ] = 64,
+    batch_size: Annotated[
+        int,
+        typer.Option("--batch-size", help="Batch size for categorical logit evaluation."),
+    ] = 16,
+    max_new_tokens: Annotated[
+        int,
+        typer.Option("--max-new-tokens", help="Max generated tokens per generative benchmark problem."),
+    ] = 512,
+    temperature: Annotated[
+        float,
+        typer.Option("--temperature", help="Sampling temperature for generative benchmarks (0.0 = greedy)."),
+    ] = 0.0,
+) -> None:
+    """Evaluate one or more Chat/SFT checkpoints head-to-head on `ChatCORE`."""
+    ckpt_paths = [_require_checkpoint(checkpoint)]
+    for cmp_p in compare or []:
+        ckpt_paths.append(_require_checkpoint(cmp_p))
+
+    selected_tasks = [t.strip() for t in tasks.split(",") if t.strip()]
+    if not selected_tasks:
+        console.print("[bold red]Error:[/bold red] --tasks must specify at least one task.")
+        raise typer.Exit(code=2)
+
+    resolved_dev = resolve_device(device)
+    records: list[dict[str, Any]] = []
+
+    for ckpt_p in ckpt_paths:
+        model, cfg, meta = load_llm_checkpoint(
+            ckpt_p,
+            device=resolved_dev,
+            include_optimizer=False,
+        )
+        tokenizer = resolve_llm_tokenizer(cfg, meta)
+        precision = "fp32" if resolved_dev.type == "cpu" else cfg.training.precision
+        label = f"{ckpt_p.parent.name}/{ckpt_p.name}"
+        console.print(f"[cyan]Evaluating ChatCORE on[/cyan] [bold]{label}[/bold] ({resolved_dev})...")
+
+        def _on_task_done(t_name: str, acc: float, n_pass: int, n_tot: int) -> None:
+            console.print(f"  [dim]•[/dim] {t_name:<14s}: {100.0 * acc:6.2f}% ({n_pass}/{n_tot})")
+
+        cc_res = evaluate_chatcore(
+            model,
+            tokenizer,
+            tasks=selected_tasks,
+            device=resolved_dev,
+            precision=precision,  # type: ignore[arg-type]
+            batch_size=batch_size,
+            max_cat=max_cat,
+            max_gen=max_gen,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            sft_cache_dir=cfg.data.sft_cache_dir,
+            progress_callback=_on_task_done,
+        )
+        records.append(
+            {
+                "label": label,
+                "step": int(meta.get("step", 0)),
+                "res": cc_res,
+            }
+        )
+        del model
+
+    summary = Table(
+        title=f"Polyglot-LLM ChatCORE Summary (device={resolved_dev}, max_cat={max_cat}, max_gen={max_gen})",
+        border_style="cyan",
+    )
+    summary.add_column("Checkpoint", style="bold", no_wrap=True)
+    summary.add_column("Step", justify="right")
+    summary.add_column("ChatCORE", justify="right")
+    if len(records) > 1:
+        summary.add_column("Δ vs #1", justify="right")
+    summary.add_column("ChatCORE_cat", justify="right")
+    summary.add_column("Time", justify="right")
+
+    anchor_cc = float(records[0]["res"].chatcore)
+    for idx, rec in enumerate(records):
+        res = rec["res"]
+        row = [
+            rec["label"],
+            f"{rec['step']:,}",
+            f"{res.chatcore:.4f}",
+        ]
+        if len(records) > 1:
+            if idx == 0:
+                row.append("anchor")
+            else:
+                delta = float(res.chatcore) - anchor_cc
+                col = "green" if delta > 1e-4 else ("red" if delta < -1e-4 else "dim")
+                row.append(f"[{col}]{delta:+.4f}[/{col}]")
+        row.append(f"{res.chatcore_cat:.4f}" if res.chatcore_cat is not None else "—")
+        row.append(f"{res.elapsed_sec:.1f}s")
+        summary.add_row(*row)
+    console.print(summary)
+
+    breakdown = Table(
+        title="ChatCORE Per-Task Accuracy (Raw % / Centered)",
+        border_style="magenta",
+    )
+    breakdown.add_column("Task", style="bold", no_wrap=True)
+    breakdown.add_column("Baseline", justify="right")
+    for rec in records:
+        breakdown.add_column(rec["label"], justify="right")
+
+    for t_name in selected_tasks:
+        base_acc = records[0]["res"].baselines.get(t_name, 0.0)
+        vals = [rec["res"].centered_results.get(t_name) for rec in records]
+        finite = [float(v) for v in vals if v is not None]
+        best_v = max(finite) if len(finite) > 1 else None
+        cells: list[str] = []
+        for rec in records:
+            raw_v = rec["res"].results.get(t_name)
+            cent_v = rec["res"].centered_results.get(t_name)
+            n_p, n_t = rec["res"].counts.get(t_name, (0, 0))
+            if raw_v is None or cent_v is None:
+                cells.append("—")
+                continue
+            txt = f"{100.0 * raw_v:5.1f}% ({cent_v:+.3f}) [{n_p}/{n_t}]"
+            if best_v is not None and abs(float(cent_v) - best_v) < 1e-9:
+                cells.append(f"[bold green]{txt}[/bold green]")
+            else:
+                cells.append(txt)
+        breakdown.add_row(t_name, f"{100.0 * base_acc:.0f}%", *cells)
+    console.print(breakdown)
+
+
+def _stream_terminal_turn(
+    engine: LLMChatEngine,
+    messages: list[dict[str, Any]],
+    *,
+    temperature: float,
+    top_k: int,
+    max_new_tokens: int,
+) -> dict[str, Any]:
+    """Stream one assistant turn to the Rich console with inline calculator badges."""
+    console.print("[bold green]Polyglot:[/bold green] ", end="")
+    done_evt: dict[str, Any] = {}
+    pending_expr = ""
+    for evt in engine.stream_reply(
+        messages,
+        temperature=temperature,
+        top_k=(top_k if top_k > 0 else None),
+        max_new_tokens=max_new_tokens,
+    ):
+        kind = evt["kind"]
+        if kind == "text":
+            console.print(evt["text"], end="", markup=False, highlight=False)
+        elif kind == "python_expr":
+            pending_expr = str(evt["text"])
+        elif kind == "python_output":
+            console.print(
+                f" [bold emerald3][calc: {pending_expr} = {evt['text']}][/bold emerald3] ",
+                end="",
+            )
+            pending_expr = ""
+        elif kind == "done":
+            done_evt = evt
+            if pending_expr:
+                console.print(
+                    f" [yellow][calc: {pending_expr} (rejected)][/yellow] ",
+                    end="",
+                )
+    console.print()
+    toks = int(done_evt.get("tokens", 0))
+    tps = float(done_evt.get("tok_per_sec", 0.0))
+    ctx_toks = int(done_evt.get("context_tokens", 0))
+    console.print(
+        f"[dim]  ↳ {toks} tok | {tps:.1f} tok/s | ctx {ctx_toks}/{engine.max_seq_len}[/dim]"
+    )
+    return done_evt
+
+
+@app.command("chat")
+def chat_cmd(
+    checkpoint: Annotated[
+        Path,
+        typer.Option("--checkpoint", "-k", help="Trained SFT/Chat Causal LLM .pt checkpoint."),
+    ],
+    device: Annotated[
+        str | None,
+        typer.Option(
+            "--device",
+            "-d",
+            help="Inference device (defaults to '4090' when RTX 4090 is visible, else 'auto').",
+        ),
+    ] = None,
+    temperature: Annotated[
+        float,
+        typer.Option("--temperature", "-t", help="Sampling temperature (0.0 = greedy)."),
+    ] = 0.6,
+    top_k: Annotated[
+        int,
+        typer.Option("--top-k", help="Top-k sampling cutoff (0 = full vocabulary)."),
+    ] = 50,
+    max_new_tokens: Annotated[
+        int,
+        typer.Option("--max-new-tokens", help="Maximum new tokens per assistant turn."),
+    ] = 512,
+    system: Annotated[
+        str | None,
+        typer.Option("--system", help="Optional system prompt prepended to conversation."),
+    ] = None,
+    prompt: Annotated[
+        str | None,
+        typer.Option("--prompt", "-p", help="Run a single-turn prompt, stream the reply, and exit."),
+    ] = None,
+    web: Annotated[
+        bool,
+        typer.Option("--web", help="Launch standalone dark-mode HTTP + SSE web chat app."),
+    ] = False,
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Bind host for --web server."),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", help="Bind port for --web server."),
+    ] = 8000,
+) -> None:
+    """Interactive terminal chat (or `--web` HTTP/SSE chat app) with live Python calculator tool."""
+    ckpt_path = _require_checkpoint(checkpoint)
+    dev_spec = device if device is not None else _default_chat_device_spec()
+    resolved_dev = resolve_device(dev_spec)
+
+    model, cfg, meta = load_llm_checkpoint(
+        ckpt_path,
+        device=resolved_dev,
+        include_optimizer=False,
+    )
+    tokenizer = resolve_llm_tokenizer(cfg, meta)
+    precision = "fp32" if resolved_dev.type == "cpu" else cfg.training.precision
+    engine = LLMChatEngine(
+        model,
+        tokenizer,
+        device=resolved_dev,
+        precision=precision,  # type: ignore[arg-type]
+    )
+
+    total_params = model.count_parameters()
+    arch_summary = format_model_arch_summary(cfg.model, total_params=total_params)
+    ckpt_label = f"{ckpt_path.parent.name}/{ckpt_path.name}"
+    ckpt_step = int(meta.get("step", 0))
+
+    if web:
+        url = f"http://{host}:{port}"
+        console.print(
+            Panel(
+                f"[bold cyan]Model:[/bold cyan] {ckpt_label} ({arch_summary}, step={ckpt_step:,})\n"
+                f"[bold cyan]Device:[/bold cyan] {resolved_dev} ({precision}) | max_seq_len={engine.max_seq_len}\n"
+                f"[bold green]Web UI:[/bold green] {url}  (Press Ctrl+C to stop)",
+                title="Polyglot-LLM Web Chat Server",
+                border_style="cyan",
+            )
+        )
+        serve_chat_web(
+            engine,
+            host=host,
+            port=port,
+            model_info={
+                "checkpoint": ckpt_label,
+                "arch_summary": arch_summary,
+                "max_seq_len": engine.max_seq_len,
+                "step": ckpt_step,
+                "device": str(resolved_dev),
+                "precision": precision,
+                "default_temperature": temperature,
+                "default_top_k": top_k,
+                "default_max_new_tokens": max_new_tokens,
+                "default_system": system or "",
+            },
+        )
+        return
+
+    cur_temp = float(temperature)
+    cur_top_k = int(top_k)
+    cur_max_new = int(max_new_tokens)
+    cur_system = (system or "").strip()
+
+    def _build_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if cur_system:
+            return [{"role": "system", "content": cur_system}, *history]
+        return list(history)
+
+    if prompt is not None:
+        single_history: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
+        _stream_terminal_turn(
+            engine,
+            _build_messages(single_history),
+            temperature=cur_temp,
+            top_k=cur_top_k,
+            max_new_tokens=cur_max_new,
+        )
+        return
+
+    console.print(
+        Panel(
+            f"[bold]{ckpt_label}[/bold] · {arch_summary} · step={ckpt_step:,} · {resolved_dev} ({precision})\n"
+            f"[dim]Settings: T={cur_temp:g}, top_k={cur_top_k}, max_new_tokens={cur_max_new} | "
+            f"Commands: /clear /system /temp /topk /max /retry /help /quit[/dim]",
+            title="Polyglot-LLM Interactive Chat",
+            border_style="cyan",
+        )
+    )
+
+    history: list[dict[str, Any]] = []
+    while True:
+        try:
+            user_in = console.input("[bold cyan]You:[/bold cyan] ").strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print("\n[dim]Session closed.[/dim]")
+            break
+
+        if not user_in:
+            continue
+
+        if user_in.startswith("/"):
+            cmd_parts = user_in.split(maxsplit=1)
+            cmd = cmd_parts[0].lower()
+            arg = cmd_parts[1].strip() if len(cmd_parts) > 1 else ""
+
+            if cmd in ("/quit", "/exit", "/q"):
+                console.print("[dim]Goodbye![/dim]")
+                break
+            if cmd == "/clear":
+                history.clear()
+                console.print("[green]✓ Cleared conversation history.[/green]")
+                continue
+            if cmd == "/help":
+                console.print(
+                    "[cyan]/clear[/cyan] reset chat · [cyan]/system <txt|clear>[/cyan] set system prompt · "
+                    "[cyan]/temp <float>[/cyan] temperature · [cyan]/topk <int>[/cyan] top-k · "
+                    "[cyan]/max <int>[/cyan] max tokens · [cyan]/retry[/cyan] regenerate · [cyan]/quit[/cyan] exit\n"
+                    f"[dim]Current: T={cur_temp:g}, top_k={cur_top_k}, max={cur_max_new}, system={cur_system!r}[/dim]"
+                )
+                continue
+            if cmd == "/system":
+                if not arg:
+                    console.print(f"[dim]Current system prompt:[/dim] {cur_system!r}")
+                elif arg.lower() == "clear":
+                    cur_system = ""
+                    console.print("[green]✓ Cleared system prompt.[/green]")
+                else:
+                    cur_system = arg
+                    console.print(f"[green]✓ Updated system prompt:[/green] {cur_system!r}")
+                continue
+            if cmd == "/temp":
+                try:
+                    cur_temp = max(0.0, float(arg))
+                    console.print(f"[green]✓ Temperature = {cur_temp:g}[/green]")
+                except ValueError:
+                    console.print("[yellow]Usage: /temp <float >= 0>[/yellow]")
+                continue
+            if cmd == "/topk":
+                try:
+                    cur_top_k = max(0, int(arg))
+                    console.print(f"[green]✓ Top-K = {cur_top_k}[/green]")
+                except ValueError:
+                    console.print("[yellow]Usage: /topk <int >= 0>[/yellow]")
+                continue
+            if cmd == "/max":
+                try:
+                    cur_max_new = max(1, min(engine.max_seq_len, int(arg)))
+                    console.print(f"[green]✓ Max new tokens = {cur_max_new}[/green]")
+                except ValueError:
+                    console.print("[yellow]Usage: /max <int >= 1>[/yellow]")
+                continue
+            if cmd == "/retry":
+                if len(history) >= 2 and history[-1]["role"] == "assistant":
+                    history.pop()
+                    done_evt = _stream_terminal_turn(
+                        engine,
+                        _build_messages(history),
+                        temperature=cur_temp,
+                        top_k=cur_top_k,
+                        max_new_tokens=cur_max_new,
+                    )
+                    parts = done_evt.get("parts") or []
+                    has_tool = any(p.get("type") != "text" for p in parts)
+                    history.append(
+                        {
+                            "role": "assistant",
+                            "content": parts if has_tool else str(done_evt.get("text", "")),
+                        }
+                    )
+                else:
+                    console.print("[yellow]Nothing to retry yet.[/yellow]")
+                continue
+
+            console.print(f"[yellow]Unknown command {cmd!r}; type /help for commands.[/yellow]")
+            continue
+
+        history.append({"role": "user", "content": user_in})
+        try:
+            done_evt = _stream_terminal_turn(
+                engine,
+                _build_messages(history),
+                temperature=cur_temp,
+                top_k=cur_top_k,
+                max_new_tokens=cur_max_new,
+            )
+            parts = done_evt.get("parts") or []
+            has_tool = any(p.get("type") != "text" for p in parts)
+            history.append(
+                {
+                    "role": "assistant",
+                    "content": parts if has_tool else str(done_evt.get("text", "")),
+                }
+            )
+        except KeyboardInterrupt:
+            console.print("\n[yellow](generation interrupted)[/yellow]")
+            history.pop()
 
 
 def main() -> None:

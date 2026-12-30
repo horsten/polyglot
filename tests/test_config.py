@@ -620,14 +620,16 @@ def test_shared_canary_prompts_include_and_composition(tmp_path: Path) -> None:
     assert len(canonical) == 30
 
     # 1. Every Seq2Seq run preset in configs/ loads cleanly and resolves to the shared 30 prompts,
-    #    and every Causal LLM run preset (`llm_*.yaml`) resolves to the shared 16 LLM canaries.
+    #    every Causal LLM pretrain preset (`llm_*.yaml`) resolves to the shared 16 LLM canaries,
+    #    and every Causal LLM SFT preset (`sft_*.yaml`) loads cleanly as `LLMSFTConfig`.
     from polyglot.llm.config import PolyglotLLMConfig, default_llm_canaries
+    from polyglot.llm.sft_trainer import LLMSFTConfig
 
     preset_files = [
         p
         for p in sorted((repo_root / "configs").glob("*.yaml"))
         if p.name not in ("canary_prompts.yaml", "tiebreaker_probes.yaml")
-        and not p.name.startswith("llm_")
+        and not p.name.startswith(("llm_", "sft_"))
     ]
     assert len(preset_files) >= 17
     for p in preset_files:
@@ -644,6 +646,12 @@ def test_shared_canary_prompts_include_and_composition(tmp_path: Path) -> None:
     for p in llm_presets:
         loaded_llm = PolyglotLLMConfig.from_yaml(p)
         assert loaded_llm.training.canary_prompts == llm_canonical
+
+    sft_presets = sorted((repo_root / "configs").glob("sft_*.yaml"))
+    assert len(sft_presets) >= 2
+    for p in sft_presets:
+        loaded_sft = LLMSFTConfig.from_yaml(p)
+        assert len(loaded_sft.training.sample_prompts) >= 1
 
     # 2. Composable `- include:` + custom inline prompt + deduplication + nested include
     sub_inc = tmp_path / "extra_probes.yaml"

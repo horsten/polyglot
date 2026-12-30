@@ -1,0 +1,1001 @@
+"""KV-cached streaming chat engine, AST-safe Python calculator tool, and `ChatCORE` benchmark.
+
+Provides:
+  - `use_calculator`: thread-safe, AST-whitelisted, deadline-bounded arithmetic & string `.count()`
+    evaluator (`<= 2.0s`, zero `eval()`/`signal.alarm`, safe inside HTTP background worker threads).
+  - `LLMChatEngine`: KV-cached autoregressive generator and UTF-8-safe incremental streamer over
+    `CausalTransformer` (including `n_loops >= 2` Picard-looped models) with live
+    `<|python_start|>...<|python_end|><|output_start|>...<|output_end|>` tool injection and
+    BOS-preserving context-window overflow truncation.
+  - `evaluate_chatcore`: `1:1` `nanochat`-comparable `ChatCORE` benchmark evaluating categorical
+    (`ARC-Easy`, `ARC-Challenge`, `MMLU`) and generative (`GSM8K`, `SpellingBee`, `HumanEval`)
+    tasks with centered accuracy scoring.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from functools import partial
+import math
+from pathlib import Path
+import re
+import time
+from typing import Any
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from polyglot.config import PrecisionType
+from polyglot.hardware import get_autocast_context, resolve_device
+from polyglot.llm.config import LLMModelConfig
+from polyglot.llm.sft import (
+    _DEFAULT_SFT_CACHE_DIR,
+    ARC,
+    GSM8K,
+    HumanEval,
+    MMLU,
+    SpellingBee,
+    Task,
+)
+from polyglot.llm.tokenizer import LLMTokenizer
+
+__all__ = [
+    "CHATCORE_ALL_TASKS",
+    "CHATCORE_CATEGORICAL_TASKS",
+    "CHATCORE_BASELINES",
+    "ChatCoreEvalResult",
+    "format_model_arch_summary",
+    "use_calculator",
+    "LLMChatEngine",
+    "run_categorical_eval",
+    "run_generative_eval",
+    "evaluate_chatcore",
+]
+
+CHATCORE_ALL_TASKS: tuple[str, ...] = (
+    "ARC-Easy",
+    "ARC-Challenge",
+    "MMLU",
+    "GSM8K",
+    "HumanEval",
+    "SpellingBee",
+)
+CHATCORE_CATEGORICAL_TASKS: frozenset[str] = frozenset(
+    {"ARC-Easy", "ARC-Challenge", "MMLU"}
+)
+CHATCORE_BASELINES: dict[str, float] = {
+    "ARC-Easy": 0.25,
+    "ARC-Challenge": 0.25,
+    "MMLU": 0.25,
+    "GSM8K": 0.0,
+    "HumanEval": 0.0,
+    "SpellingBee": 0.0,
+}
+
+_DIGIT_COMMA_RE = re.compile(r"(?<=\d),(?=\d)")
+_MAX_AST_NODES = 128
+_MAX_INT_LITERAL = 10**18
+_MAX_NUMERIC_RESULT = 10**30
+
+
+class _UnsafeCalculatorExpr(Exception):
+    """Raised internally when an expression violates calculator AST or bound constraints."""
+
+
+def _eval_calc_ast(
+    node: ast.AST,
+    *,
+    deadline: float,
+    max_str_len: int,
+) -> int | float:
+    if time.monotonic() > deadline:
+        raise _UnsafeCalculatorExpr("Calculator deadline exceeded.")
+
+    if isinstance(node, ast.Expression):
+        return _eval_calc_ast(node.body, deadline=deadline, max_str_len=max_str_len)
+
+    if isinstance(node, ast.Constant):
+        val = node.value
+        # Reject bool explicitly because isinstance(True, int) is True in Python.
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            raise _UnsafeCalculatorExpr(f"Unsupported constant type: {type(val).__name__}")
+        if isinstance(val, int) and abs(val) > _MAX_INT_LITERAL:
+            raise _UnsafeCalculatorExpr("Integer literal exceeds safety bound.")
+        if isinstance(val, float) and not math.isfinite(val):
+            raise _UnsafeCalculatorExpr("Non-finite float literal.")
+        return val
+
+    if isinstance(node, ast.UnaryOp):
+        if not isinstance(node.op, (ast.UAdd, ast.USub)):
+            raise _UnsafeCalculatorExpr(f"Unsupported unary operator: {type(node.op).__name__}")
+        operand = _eval_calc_ast(node.operand, deadline=deadline, max_str_len=max_str_len)
+        res = +operand if isinstance(node.op, ast.UAdd) else -operand
+        if isinstance(res, int) and abs(res) > _MAX_NUMERIC_RESULT:
+            raise _UnsafeCalculatorExpr("Integer overflow.")
+        if isinstance(res, float) and not math.isfinite(res):
+            raise _UnsafeCalculatorExpr("Non-finite unary result.")
+        return res
+
+    if isinstance(node, ast.BinOp):
+        if not isinstance(
+            node.op,
+            (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod),
+        ):
+            raise _UnsafeCalculatorExpr(f"Unsupported binary operator: {type(node.op).__name__}")
+        left = _eval_calc_ast(node.left, deadline=deadline, max_str_len=max_str_len)
+        right = _eval_calc_ast(node.right, deadline=deadline, max_str_len=max_str_len)
+        if isinstance(node.op, ast.Add):
+            res = left + right
+        elif isinstance(node.op, ast.Sub):
+            res = left - right
+        elif isinstance(node.op, ast.Mult):
+            res = left * right
+        elif isinstance(node.op, ast.Div):
+            if right == 0:
+                raise _UnsafeCalculatorExpr("Division by zero.")
+            res = left / right
+        elif isinstance(node.op, ast.FloorDiv):
+            if right == 0:
+                raise _UnsafeCalculatorExpr("Floor division by zero.")
+            res = left // right
+        else:
+            if right == 0:
+                raise _UnsafeCalculatorExpr("Modulo by zero.")
+            res = left % right
+
+        if isinstance(res, int) and abs(res) > _MAX_NUMERIC_RESULT:
+            raise _UnsafeCalculatorExpr("Integer result exceeds safety bound.")
+        if isinstance(res, float) and (not math.isfinite(res) or abs(res) > float(_MAX_NUMERIC_RESULT)):
+            raise _UnsafeCalculatorExpr("Float result exceeds safety bound.")
+        return res
+
+    if isinstance(node, ast.Call):
+        # Strictly allow only `'literal'.count('sub')` with bounded literal lengths <= max_str_len.
+        if node.keywords or len(node.args) != 1:
+            raise _UnsafeCalculatorExpr("Only 1-arg .count(sub) calls without keywords are allowed.")
+        func = node.func
+        if not isinstance(func, ast.Attribute) or func.attr != "count":
+            raise _UnsafeCalculatorExpr("Only .count() method is allowed.")
+        target_node = func.value
+        arg_node = node.args[0]
+        if not (isinstance(target_node, ast.Constant) and isinstance(target_node.value, str)):
+            raise _UnsafeCalculatorExpr("Receiver of .count() must be a string literal.")
+        if not (isinstance(arg_node, ast.Constant) and isinstance(arg_node.value, str)):
+            raise _UnsafeCalculatorExpr("Argument of .count() must be a string literal.")
+        if len(target_node.value) > max_str_len or len(arg_node.value) > max_str_len:
+            raise _UnsafeCalculatorExpr("String literal exceeds max_str_len.")
+        return int(target_node.value.count(arg_node.value))
+
+    raise _UnsafeCalculatorExpr(f"Disallowed AST node: {type(node).__name__}")
+
+
+def use_calculator(
+    expr: str,
+    *,
+    timeout_sec: float = 2.0,
+    max_str_len: int = 512,
+) -> str | None:
+    """Safely evaluate an arithmetic expression or `'str'.count('sub')` via AST validation.
+
+    Thread-safe (uses monotonic deadline checks + strict AST node whitelist instead of
+    `signal.alarm` or `eval()`), disallowing `**`, arbitrary calls, names, indexing,
+    and attribute traversal.
+    """
+    if not isinstance(expr, str):
+        return None
+    stripped = expr.strip()
+    if not stripped or len(stripped) > max_str_len * 2 + 64:
+        return None
+
+    # Normalize thousands separators (e.g. "1,200 + 350") only when no string quotes appear.
+    if "'" not in stripped and '"' not in stripped:
+        normalized = _DIGIT_COMMA_RE.sub("", stripped)
+    else:
+        normalized = stripped
+
+    deadline = time.monotonic() + max(0.01, float(timeout_sec))
+    try:
+        tree = ast.parse(normalized, mode="eval")
+        node_count = 0
+        for _ in ast.walk(tree):
+            node_count += 1
+            if node_count > _MAX_AST_NODES or time.monotonic() > deadline:
+                return None
+        val = _eval_calc_ast(tree, deadline=deadline, max_str_len=max_str_len)
+    except (_UnsafeCalculatorExpr, SyntaxError, ValueError, ZeroDivisionError, OverflowError, RecursionError, MemoryError):
+        return None
+
+    if isinstance(val, float) and val == 0.0:
+        val = 0.0
+    return str(val)
+
+
+def format_model_arch_summary(
+    cfg: LLMModelConfig,
+    *,
+    total_params: int | None = None,
+) -> str:
+    """Format a compact architecture badge (e.g. `234.94M | Looped 16L×2 → 30L_eff (relu_sq)`)."""
+    parts: list[str] = []
+    if total_params is not None and total_params > 0:
+        parts.append(f"{total_params / 1e6:.2f}M")
+    if cfg.n_loops > 1 and cfg.ffn_extra_loops > 0:
+        parts.append(
+            f"Looped {cfg.n_layers}L×{cfg.n_loops}+{cfg.ffn_extra_loops}FFN → "
+            f"{cfg.effective_layers}L_attn/{cfg.effective_ffn_layers}L_ffn ({cfg.ffn_type})"
+        )
+    elif cfg.n_loops > 1:
+        parts.append(
+            f"Looped {cfg.n_layers}L×{cfg.n_loops} → {cfg.effective_layers}L_eff ({cfg.ffn_type})"
+        )
+    elif cfg.ffn_extra_loops > 0:
+        parts.append(
+            f"{cfg.n_layers}L+{cfg.ffn_extra_loops}FFN → {cfg.effective_ffn_layers}L_ffn ({cfg.ffn_type})"
+        )
+    else:
+        parts.append(f"{cfg.n_layers}L ({cfg.ffn_type})")
+    return " | ".join(parts)
+
+
+@torch.inference_mode()
+def _sample_next_tokens(
+    logits: torch.Tensor,
+    *,
+    rng: torch.Generator | None,
+    temperature: float,
+    top_k: int | None,
+) -> list[int]:
+    """Sample `(B,)` next token IDs in FP32 from `(B, vocab_size)` logits."""
+    if temperature < 0.0:
+        raise ValueError(f"temperature must be >= 0.0, got {temperature}")
+    if temperature == 0.0 or top_k == 1:
+        return [int(x) for x in logits.argmax(dim=-1).tolist()]
+
+    logits_fp32 = logits.float()
+    if top_k is not None and top_k > 0:
+        k = min(int(top_k), logits_fp32.size(-1))
+        vals, idx = torch.topk(logits_fp32, k, dim=-1)
+        probs = F.softmax(vals / float(temperature), dim=-1)
+        choice = torch.multinomial(probs, num_samples=1, generator=rng)
+        sampled = idx.gather(1, choice).squeeze(1)
+    else:
+        probs = F.softmax(logits_fp32 / float(temperature), dim=-1)
+        sampled = torch.multinomial(probs, num_samples=1, generator=rng).squeeze(1)
+    return [int(x) for x in sampled.tolist()]
+
+
+class _RowGenerationState:
+    """Per-sample state machine tracking forced tool-output tokens and `<|python_start|>` spans."""
+
+    __slots__ = (
+        "forced_tokens",
+        "in_python_block",
+        "python_expr_tokens",
+        "completed",
+    )
+
+    def __init__(self) -> None:
+        self.forced_tokens: deque[int] = deque()
+        self.in_python_block: bool = False
+        self.python_expr_tokens: list[int] = []
+        self.completed: bool = False
+
+
+class LLMChatEngine:
+    """KV-cached streaming generation engine with live Python calculator tool injection."""
+
+    def __init__(
+        self,
+        model: nn.Module,
+        tokenizer: LLMTokenizer,
+        *,
+        device: str | torch.device | None = None,
+        precision: PrecisionType | None = None,
+    ) -> None:
+        self.model: Any = getattr(model, "_orig_mod", model)
+        self.tokenizer: LLMTokenizer = tokenizer
+        if device is not None:
+            self.device = resolve_device(device) if isinstance(device, str) else torch.device(device)
+        else:
+            try:
+                self.device = next(self.model.parameters()).device
+            except StopIteration:
+                self.device = torch.device("cpu")
+
+        if self.device.type == "cpu":
+            self.precision: PrecisionType = "fp32"
+        else:
+            self.precision = precision if precision is not None else "bf16"
+
+        self.bos_id: int = tokenizer.bos_token_id
+        specials = tokenizer.special_tokens_set
+        self.assistant_end_id: int | None = (
+            tokenizer.encode_special("<|assistant_end|>")
+            if "<|assistant_end|>" in specials
+            else None
+        )
+        self.python_start_id: int | None = (
+            tokenizer.encode_special("<|python_start|>")
+            if "<|python_start|>" in specials
+            else None
+        )
+        self.python_end_id: int | None = (
+            tokenizer.encode_special("<|python_end|>")
+            if "<|python_end|>" in specials
+            else None
+        )
+        self.output_start_id: int | None = (
+            tokenizer.encode_special("<|output_start|>")
+            if "<|output_start|>" in specials
+            else None
+        )
+        self.output_end_id: int | None = (
+            tokenizer.encode_special("<|output_end|>")
+            if "<|output_end|>" in specials
+            else None
+        )
+
+    @property
+    def max_seq_len(self) -> int:
+        cfg = getattr(self.model, "cfg", None)
+        val = getattr(cfg, "max_seq_len", None)
+        if isinstance(val, int) and val > 0:
+            return val
+        val_direct = getattr(self.model, "max_seq_len", None)
+        if isinstance(val_direct, int) and val_direct > 0:
+            return val_direct
+        return 1024
+
+    def prepare_prompt_tokens(
+        self,
+        prompt_tokens: Sequence[int],
+        *,
+        max_new_tokens: int = 512,
+    ) -> list[int]:
+        """Left-truncate prompt history when `len(prompt) + max_new_tokens > max_seq_len`, preserving BOS."""
+        tokens = [int(t) for t in prompt_tokens]
+        if not tokens:
+            raise ValueError("prompt_tokens must be non-empty.")
+
+        limit = self.max_seq_len
+        if limit < 4:
+            return tokens[-limit:]
+
+        # Reserve generation room while always keeping at least half the context (min 2 tokens) for prompt.
+        requested_new = max(1, int(max_new_tokens))
+        if len(tokens) + requested_new <= limit:
+            return tokens
+
+        reserve_new = min(requested_new, max(1, limit // 2))
+        max_prompt_len = max(2, limit - reserve_new)
+        if len(tokens) <= max_prompt_len:
+            return tokens
+
+        if tokens[0] == self.bos_id:
+            return [self.bos_id, *tokens[-(max_prompt_len - 1) :]]
+        return tokens[-max_prompt_len:]
+
+    @torch.inference_mode()
+    def generate(
+        self,
+        prompt_tokens: Sequence[int],
+        *,
+        num_samples: int = 1,
+        max_new_tokens: int = 512,
+        temperature: float = 0.0,
+        top_k: int | None = 50,
+        seed: int | None = 42,
+    ) -> Iterator[tuple[list[int], list[int]]]:
+        """Prefill `prompt_tokens` once (`B=1`), expand KV cache to `num_samples`, and yield `(tokens, masks)`."""
+        if num_samples < 1:
+            raise ValueError(f"num_samples must be >= 1, got {num_samples}")
+        if temperature < 0.0:
+            raise ValueError(f"temperature must be >= 0.0, got {temperature}")
+        if max_new_tokens <= 0:
+            return
+
+        eff_prompt = self.prepare_prompt_tokens(
+            prompt_tokens,
+            max_new_tokens=max_new_tokens,
+        )
+        seq_limit = self.max_seq_len
+
+        was_training = bool(getattr(self.model, "training", False))
+        if was_training:
+            self.model.eval()
+
+        rng: torch.Generator | None = None
+        if seed is not None:
+            rng = torch.Generator(device=self.device)
+            rng.manual_seed(int(seed))
+
+        amp_ctx = get_autocast_context(self.device, self.precision)
+        try:
+            prefill_inp = torch.tensor([eff_prompt], dtype=torch.long, device=self.device)
+            with amp_ctx:
+                out = self.model(prefill_inp, use_cache=True)
+            logits_3d = out.logits if hasattr(out, "logits") else out
+            assert isinstance(logits_3d, torch.Tensor)
+            cache = getattr(out, "cache", None)
+            logits = logits_3d[:, -1, :]
+
+            if num_samples > 1:
+                logits = logits.expand(num_samples, -1).contiguous()
+                if cache is not None and hasattr(cache, "reorder_beams"):
+                    beam_idx = torch.zeros(num_samples, dtype=torch.long, device=self.device)
+                    cache = cache.reorder_beams(beam_idx)
+
+            row_states = [_RowGenerationState() for _ in range(num_samples)]
+            num_generated = 0
+
+            while num_generated < max_new_tokens:
+                if all(st.completed for st in row_states):
+                    break
+
+                sampled_tokens = _sample_next_tokens(
+                    logits,
+                    rng=rng,
+                    temperature=temperature,
+                    top_k=top_k,
+                )
+
+                token_column: list[int] = []
+                token_masks: list[int] = []
+
+                for row_i, st in enumerate(row_states):
+                    if st.completed:
+                        token_column.append(self.bos_id)
+                        token_masks.append(0)
+                        continue
+
+                    is_forced = len(st.forced_tokens) > 0
+                    token_masks.append(0 if is_forced else 1)
+                    next_tok = (
+                        st.forced_tokens.popleft() if is_forced else sampled_tokens[row_i]
+                    )
+                    token_column.append(next_tok)
+
+                    if next_tok == self.bos_id or (
+                        self.assistant_end_id is not None
+                        and next_tok == self.assistant_end_id
+                    ):
+                        st.completed = True
+                        st.in_python_block = False
+                        st.python_expr_tokens.clear()
+                        continue
+
+                    if (
+                        self.python_start_id is not None
+                        and next_tok == self.python_start_id
+                    ):
+                        st.in_python_block = True
+                        st.python_expr_tokens.clear()
+                    elif (
+                        self.python_end_id is not None
+                        and next_tok == self.python_end_id
+                        and st.in_python_block
+                    ):
+                        st.in_python_block = False
+                        if st.python_expr_tokens:
+                            expr = self.tokenizer.decode(st.python_expr_tokens)
+                            calc_res = use_calculator(expr)
+                            if (
+                                calc_res is not None
+                                and self.output_start_id is not None
+                                and self.output_end_id is not None
+                            ):
+                                res_ids = self.tokenizer.encode(calc_res)
+                                st.forced_tokens.append(self.output_start_id)
+                                st.forced_tokens.extend(res_ids)
+                                st.forced_tokens.append(self.output_end_id)
+                        st.python_expr_tokens.clear()
+                    elif st.in_python_block:
+                        st.python_expr_tokens.append(next_tok)
+
+                yield token_column, token_masks
+                num_generated += 1
+
+                if num_generated >= max_new_tokens or all(st.completed for st in row_states):
+                    break
+                if cache is not None and int(getattr(cache, "seq_len", 0)) >= seq_limit:
+                    break
+
+                step_inp = torch.tensor(
+                    token_column, dtype=torch.long, device=self.device
+                ).unsqueeze(1)
+                with amp_ctx:
+                    out = self.model(step_inp, cache=cache, use_cache=True)
+                logits_3d = out.logits if hasattr(out, "logits") else out
+                assert isinstance(logits_3d, torch.Tensor)
+                cache = getattr(out, "cache", None)
+                logits = logits_3d[:, -1, :]
+        finally:
+            if was_training:
+                self.model.train()
+
+    def generate_batch(
+        self,
+        prompt_tokens: Sequence[int],
+        *,
+        num_samples: int = 1,
+        max_new_tokens: int = 512,
+        temperature: float = 0.0,
+        top_k: int | None = 50,
+        seed: int | None = 42,
+    ) -> tuple[list[list[int]], list[list[int]]]:
+        """Return `(sequences, masks)` across `num_samples`, stripping terminal `<|assistant_end|>`/`<|bos|>`."""
+        base_tokens = [int(t) for t in prompt_tokens]
+        results = [list(base_tokens) for _ in range(num_samples)]
+        masks = [[0] * len(base_tokens) for _ in range(num_samples)]
+        completed = [False] * num_samples
+
+        for token_column, token_masks in self.generate(
+            base_tokens,
+            num_samples=num_samples,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            seed=seed,
+        ):
+            for idx, (tok, m_val) in enumerate(zip(token_column, token_masks)):
+                if completed[idx]:
+                    continue
+                if tok == self.bos_id or (
+                    self.assistant_end_id is not None and tok == self.assistant_end_id
+                ):
+                    completed[idx] = True
+                else:
+                    results[idx].append(tok)
+                    masks[idx].append(m_val)
+            if all(completed):
+                break
+        return results, masks
+
+    def stream_reply(
+        self,
+        messages: Sequence[dict[str, Any]] | dict[str, Any],
+        *,
+        temperature: float = 0.6,
+        top_k: int | None = 50,
+        max_new_tokens: int = 512,
+        seed: int | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream structured UTF-8-safe reply events (`text`, `python_expr`, `python_output`, `done`)."""
+        conv = (
+            messages
+            if isinstance(messages, dict)
+            else {"messages": [dict(m) for m in messages]}
+        )
+        raw_prompt_ids = self.tokenizer.render_for_completion(conv)
+        eff_prompt_ids = self.prepare_prompt_tokens(
+            raw_prompt_ids,
+            max_new_tokens=max_new_tokens,
+        )
+        prompt_token_count = len(eff_prompt_ids)
+
+        t0 = time.perf_counter()
+        mode = "text"  # "text" | "python" | "output"
+        pending_text_ids: list[int] = []
+        py_ids: list[int] = []
+        out_ids: list[int] = []
+
+        text_Buffer: list[str] = []
+        structured_parts: list[dict[str, str]] = []
+        generated_tokens = 0
+
+        def _append_part(part_type: str, part_text: str) -> None:
+            if not part_text and part_type == "text":
+                return
+            if (
+                part_type == "text"
+                and structured_parts
+                and structured_parts[-1]["type"] == "text"
+            ):
+                structured_parts[-1]["text"] += part_text
+            else:
+                structured_parts.append({"type": part_type, "text": part_text})
+
+        def _stats() -> tuple[float, float]:
+            elapsed = max(1e-9, time.perf_counter() - t0)
+            return elapsed, generated_tokens / elapsed
+
+        def _flush_pending_text() -> dict[str, Any] | None:
+            if not pending_text_ids:
+                return None
+            piece = self.tokenizer.decode(pending_text_ids)
+            pending_text_ids.clear()
+            text_Buffer.append(piece)
+            _append_part("text", piece)
+            elapsed, tps = _stats()
+            return {
+                "kind": "text",
+                "text": piece,
+                "tokens": generated_tokens,
+                "elapsed_sec": elapsed,
+                "tok_per_sec": tps,
+            }
+
+        eff_top_k = top_k if (top_k is not None and top_k > 0) else None
+        for token_col, _ in self.generate(
+            eff_prompt_ids,
+            num_samples=1,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=eff_top_k,
+            seed=seed,
+        ):
+            tok = token_col[0]
+            if tok == self.bos_id or (
+                self.assistant_end_id is not None and tok == self.assistant_end_id
+            ):
+                break
+
+            generated_tokens += 1
+
+            if self.python_start_id is not None and tok == self.python_start_id:
+                flushed = _flush_pending_text()
+                if flushed is not None:
+                    yield flushed
+                mode = "python"
+                py_ids.clear()
+                continue
+
+            if (
+                self.python_end_id is not None
+                and tok == self.python_end_id
+                and mode == "python"
+            ):
+                expr_str = self.tokenizer.decode(py_ids)
+                py_ids.clear()
+                mode = "text"
+                _append_part("python", expr_str)
+                elapsed, tps = _stats()
+                yield {
+                    "kind": "python_expr",
+                    "text": expr_str,
+                    "tokens": generated_tokens,
+                    "elapsed_sec": elapsed,
+                    "tok_per_sec": tps,
+                }
+                continue
+
+            if self.output_start_id is not None and tok == self.output_start_id:
+                flushed = _flush_pending_text()
+                if flushed is not None:
+                    yield flushed
+                mode = "output"
+                out_ids.clear()
+                continue
+
+            if (
+                self.output_end_id is not None
+                and tok == self.output_end_id
+                and mode == "output"
+            ):
+                out_str = self.tokenizer.decode(out_ids)
+                out_ids.clear()
+                mode = "text"
+                _append_part("python_output", out_str)
+                elapsed, tps = _stats()
+                yield {
+                    "kind": "python_output",
+                    "text": out_str,
+                    "tokens": generated_tokens,
+                    "elapsed_sec": elapsed,
+                    "tok_per_sec": tps,
+                }
+                continue
+
+            if mode == "python":
+                py_ids.append(tok)
+            elif mode == "output":
+                out_ids.append(tok)
+            else:
+                pending_text_ids.append(tok)
+                piece = self.tokenizer.decode(pending_text_ids)
+                if not piece.endswith("\ufffd"):
+                    pending_text_ids.clear()
+                    text_Buffer.append(piece)
+                    _append_part("text", piece)
+                    elapsed, tps = _stats()
+                    yield {
+                        "kind": "text",
+                        "text": piece,
+                        "tokens": generated_tokens,
+                        "elapsed_sec": elapsed,
+                        "tok_per_sec": tps,
+                    }
+
+        flushed = _flush_pending_text()
+        if flushed is not None:
+            yield flushed
+
+        elapsed, tps = _stats()
+        yield {
+            "kind": "done",
+            "text": "".join(text_Buffer),
+            "parts": structured_parts,
+            "tokens": generated_tokens,
+            "prompt_tokens": prompt_token_count,
+            "context_tokens": prompt_token_count + generated_tokens,
+            "elapsed_sec": elapsed,
+            "tok_per_sec": tps,
+        }
+
+
+@dataclass
+class ChatCoreEvalResult:
+    """`nanochat`-compatible 6-task `ChatCORE` benchmark summary."""
+
+    chatcore: float
+    chatcore_cat: float | None
+    results: dict[str, float]
+    centered_results: dict[str, float]
+    counts: dict[str, tuple[int, int]]
+    baselines: dict[str, float]
+    elapsed_sec: float
+    full_suite: bool
+
+
+@torch.inference_mode()
+def run_categorical_eval(
+    task_object: Task,
+    tokenizer: LLMTokenizer,
+    model: nn.Module,
+    *,
+    batch_size: int = 16,
+    max_problems: int | None = None,
+    device: str | torch.device | None = None,
+    precision: PrecisionType = "bf16",
+) -> tuple[float, int, int]:
+    """Evaluate a Multiple-Choice task (`ARC`, `MMLU`) via batched logit argmax at `<|assistant_start|>`."""
+    eval_model: Any = getattr(model, "_orig_mod", model)
+    if device is not None:
+        dev = resolve_device(device) if isinstance(device, str) else torch.device(device)
+    else:
+        try:
+            dev = next(eval_model.parameters()).device
+        except StopIteration:
+            dev = torch.device("cpu")
+
+    eff_prec: PrecisionType = "fp32" if dev.type == "cpu" else precision
+    max_seq_len = getattr(getattr(eval_model, "cfg", None), "max_seq_len", None)
+    if not isinstance(max_seq_len, int) or max_seq_len <= 0:
+        max_seq_len = getattr(eval_model, "max_seq_len", 1024)
+
+    bos = tokenizer.bos_token_id
+    total_available = len(task_object)
+    num_problems = (
+        total_available
+        if (max_problems is None or max_problems < 0)
+        else min(total_available, int(max_problems))
+    )
+    if num_problems <= 0:
+        return 0.0, 0, 0
+
+    eff_bsz = max(1, int(batch_size))
+    num_batches = (num_problems + eff_bsz - 1) // eff_bsz
+    letter_to_id_cache: dict[str, int] = {}
+    num_passed = 0
+    total = 0
+
+    was_training = bool(getattr(eval_model, "training", False))
+    if was_training:
+        eval_model.eval()
+
+    amp_ctx = get_autocast_context(dev, eff_prec)
+    try:
+        for batch_i in range(num_batches):
+            i0 = batch_i * eff_bsz
+            i1 = min((batch_i + 1) * eff_bsz, num_problems)
+            conversations = [task_object[idx] for idx in range(i0, i1)]
+            prompt_ids = [
+                tokenizer.render_for_completion(conv, max_tokens=max_seq_len)
+                for conv in conversations
+            ]
+            max_len = max(len(ids) for ids in prompt_ids)
+            answer_positions = [len(ids) - 1 for ids in prompt_ids]
+            padded = [ids + [bos] * (max_len - len(ids)) for ids in prompt_ids]
+            inp = torch.tensor(padded, dtype=torch.long, device=dev)
+
+            with amp_ctx:
+                out = eval_model(inp)
+            logits = out.logits if hasattr(out, "logits") else out
+            assert isinstance(logits, torch.Tensor)
+
+            for row_idx, conv in enumerate(conversations):
+                letters: Sequence[str] = conv["letters"]
+                letter_ids: list[int] = []
+                for letter in letters:
+                    if letter not in letter_to_id_cache:
+                        enc_ids = tokenizer.encode(letter)
+                        if not enc_ids:
+                            raise ValueError(f"Choice letter {letter!r} encoded to empty token list.")
+                        letter_to_id_cache[letter] = int(enc_ids[0])
+                    letter_ids.append(letter_to_id_cache[letter])
+
+                ans_pos = answer_positions[row_idx]
+                focus_logits = logits[row_idx, ans_pos, letter_ids]
+                pred_idx = int(focus_logits.argmax(dim=-1).item())
+                predicted_letter = str(letters[pred_idx])
+                num_passed += int(bool(task_object.evaluate(conv, predicted_letter)))
+                total += 1
+    finally:
+        if was_training:
+            eval_model.train()
+
+    return (num_passed / total if total > 0 else 0.0), num_passed, total
+
+
+@torch.inference_mode()
+def run_generative_eval(
+    task_object: Task,
+    tokenizer: LLMTokenizer,
+    engine: LLMChatEngine,
+    *,
+    num_samples: int = 1,
+    max_new_tokens: int = 512,
+    temperature: float = 0.0,
+    top_k: int | None = 50,
+    max_problems: int | None = None,
+    seed: int = 42,
+) -> tuple[float, int, int]:
+    """Evaluate a generative chat task (`GSM8K`, `SpellingBee`, `HumanEval`) via `LLMChatEngine`."""
+    total_available = len(task_object)
+    num_problems = (
+        total_available
+        if (max_problems is None or max_problems < 0)
+        else min(total_available, int(max_problems))
+    )
+    if num_problems <= 0:
+        return 0.0, 0, 0
+
+    num_passed = 0
+    total = 0
+    for idx in range(num_problems):
+        conv = task_object[idx]
+        encoded_prompt = tokenizer.render_for_completion(conv)
+        sequences, _ = engine.generate_batch(
+            encoded_prompt,
+            num_samples=num_samples,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            seed=seed + idx,
+        )
+        prefix_len = len(encoded_prompt)
+        completions = [tokenizer.decode(seq[prefix_len:]) for seq in sequences]
+        passed = any(bool(task_object.evaluate(conv, comp)) for comp in completions)
+        num_passed += int(passed)
+        total += 1
+
+    return (num_passed / total if total > 0 else 0.0), num_passed, total
+
+
+def _build_default_chatcore_task(
+    task_name: str,
+    *,
+    sft_cache_dir: str | Path,
+) -> Task:
+    builders: dict[str, Callable[[], Task]] = {
+        "ARC-Easy": partial(ARC, subset="ARC-Easy", split="test", cache_dir=sft_cache_dir),
+        "ARC-Challenge": partial(
+            ARC, subset="ARC-Challenge", split="test", cache_dir=sft_cache_dir
+        ),
+        "MMLU": partial(MMLU, subset="all", split="test", cache_dir=sft_cache_dir),
+        "GSM8K": partial(GSM8K, subset="main", split="test", cache_dir=sft_cache_dir),
+        "SpellingBee": partial(
+            SpellingBee, size=256, split="test", cache_dir=sft_cache_dir
+        ),
+        "HumanEval": partial(HumanEval, split="test", cache_dir=sft_cache_dir),
+    }
+    if task_name not in builders:
+        raise ValueError(
+            f"Unknown ChatCORE task {task_name!r}. Valid tasks: {', '.join(CHATCORE_ALL_TASKS)}"
+        )
+    return builders[task_name]()
+
+
+def evaluate_chatcore(
+    model: nn.Module,
+    tokenizer: LLMTokenizer,
+    *,
+    tasks: Sequence[str] | None = None,
+    device: str | torch.device | None = None,
+    precision: PrecisionType = "bf16",
+    batch_size: int = 16,
+    max_cat: int = -1,
+    max_gen: int = 64,
+    num_samples: int = 1,
+    max_new_tokens: int = 512,
+    temperature: float = 0.0,
+    top_k: int | None = 50,
+    sft_cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
+    task_overrides: Mapping[str, Task] | None = None,
+    progress_callback: Callable[[str, float, int, int], None] | None = None,
+) -> ChatCoreEvalResult:
+    """Evaluate `ChatCORE` across categorical and generative tasks with `nanochat` centered scoring."""
+    t0 = time.perf_counter()
+    selected_tasks = list(CHATCORE_ALL_TASKS if tasks is None else tasks)
+    if not selected_tasks:
+        raise ValueError("evaluate_chatcore requires at least one task.")
+
+    engine = LLMChatEngine(
+        model,
+        tokenizer,
+        device=device,
+        precision=precision,
+    )
+
+    raw_results: dict[str, float] = {}
+    centered_results: dict[str, float] = {}
+    counts: dict[str, tuple[int, int]] = {}
+    used_baselines: dict[str, float] = {}
+
+    for task_name in selected_tasks:
+        task_obj = (
+            task_overrides[task_name]
+            if (task_overrides is not None and task_name in task_overrides)
+            else _build_default_chatcore_task(task_name, sft_cache_dir=sft_cache_dir)
+        )
+        if task_obj.eval_type == "categorical":
+            limit = None if max_cat < 0 else int(max_cat)
+            acc, n_pass, n_tot = run_categorical_eval(
+                task_obj,
+                tokenizer,
+                engine.model,
+                batch_size=batch_size,
+                max_problems=limit,
+                device=engine.device,
+                precision=engine.precision,
+            )
+        elif task_obj.eval_type == "generative":
+            limit = None if max_gen < 0 else int(max_gen)
+            acc, n_pass, n_tot = run_generative_eval(
+                task_obj,
+                tokenizer,
+                engine,
+                num_samples=num_samples,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_k=top_k,
+                max_problems=limit,
+            )
+        else:
+            raise ValueError(
+                f"Unsupported eval_type {task_obj.eval_type!r} for task {task_name!r}."
+            )
+
+        baseline = CHATCORE_BASELINES.get(task_name, 0.0)
+        centered = (acc - baseline) / (1.0 - baseline) if baseline < 1.0 else 0.0
+        raw_results[task_name] = float(acc)
+        centered_results[task_name] = float(centered)
+        counts[task_name] = (int(n_pass), int(n_tot))
+        used_baselines[task_name] = float(baseline)
+
+        if progress_callback is not None:
+            progress_callback(task_name, acc, n_pass, n_tot)
+
+    cat_present = [t for t in selected_tasks if t in CHATCORE_CATEGORICAL_TASKS]
+    chatcore_cat = (
+        sum(centered_results[t] for t in cat_present) / len(cat_present)
+        if cat_present
+        else None
+    )
+    chatcore = sum(centered_results.values()) / len(centered_results)
+    full_suite = all(t in raw_results for t in CHATCORE_ALL_TASKS)
+
+    return ChatCoreEvalResult(
+        chatcore=float(chatcore),
+        chatcore_cat=float(chatcore_cat) if chatcore_cat is not None else None,
+        results=raw_results,
+        centered_results=centered_results,
+        counts=counts,
+        baselines=used_baselines,
+        elapsed_sec=float(time.perf_counter() - t0),
+        full_suite=full_suite,
+    )
