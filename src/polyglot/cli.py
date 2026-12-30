@@ -9,14 +9,16 @@ Subcommands:
     - `polyglot evaluate`  : Compute corpus SacreBLEU & chrF2++ on validation or test splits.
     - `polyglot report`    : Export side-by-side per-checkpoint canary & metric HTML/Markdown reports.
     - `polyglot coverage`  : Audit training-set word/idiom frequency to separate OOV guessing from reasoning.
+    - `polyglot quantize`  : Export compact standalone INT8/INT4 edge `.pt` checkpoints with CPU benchmark.
 """
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal, cast
 
+import torch
 import typer
 from rich.console import Console
 from rich.panel import Panel
@@ -37,6 +39,12 @@ from polyglot.inference import Translator, infer_target_language
 from polyglot.llm.cli import app as llm_app
 from polyglot.model import Seq2SeqTransformer
 from polyglot.optim import partition_parameters
+from polyglot.quantize import (
+    QuantizeMode,
+    export_quantized_checkpoint,
+    parse_quantize_mode,
+    quantize_seq2seq_model,
+)
 from polyglot.reporting import DEFAULT_ARCHIVE_DIR, discover_run_dirs, write_comparison_reports
 from polyglot.tokenizer import PolyglotTokenizer
 from polyglot.training import Trainer, compute_corpus_metrics, compute_paired_significance
@@ -77,6 +85,35 @@ def _resolve_checkpoint_path(checkpoint: Path | None) -> Path:
     raise typer.Exit(code=1)
 
 
+def _resolve_quantize_option(raw: str) -> QuantizeMode:
+    try:
+        return parse_quantize_mode(raw)
+    except ValueError as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        raise typer.Exit(code=2) from exc
+
+
+def _load_cli_checkpoint(
+    path: Path,
+    *,
+    device: torch.device,
+    quantize: QuantizeMode,
+) -> tuple[Seq2SeqTransformer, PolyglotTokenizer, PolyglotConfig, dict[str, object]]:
+    if quantize == "none":
+        return load_checkpoint(path, device=device, include_optimizer=False)
+    model, tok, cfg, meta = load_checkpoint(path, device="cpu", include_optimizer=False)
+    raw_gs = meta.get("group_size")
+    group_size = int(raw_gs) if isinstance(raw_gs, int) else 64
+    model = quantize_seq2seq_model(
+        model,
+        quantize,
+        device=device,
+        group_size=group_size,
+        inplace=True,
+    )
+    return model, tok, cfg, meta
+
+
 @app.command("inspect")
 def inspect_cmd(
     config: Annotated[
@@ -99,10 +136,14 @@ def inspect_cmd(
     """Display GPU hardware selection, parameter breakdown, and Muon vs. AdamW routing."""
     ckpt_meta: dict[str, object] | None = None
     if checkpoint is not None:
-        model, tokenizer, cfg, ckpt_meta = load_checkpoint(checkpoint, device="cpu")
+        model, tokenizer, cfg, ckpt_meta = load_checkpoint(
+            checkpoint, device="cpu", include_optimizer=False
+        )
         if set_overrides:
             cfg = cfg.apply_overrides(set_overrides)
             model = Seq2SeqTransformer(cfg.model, pad_id=tokenizer.pad_id)
+        elif ckpt_meta.get("quantized_format"):
+            model = Seq2SeqTransformer(cfg.model, pad_id=tokenizer.pad_id, _skip_init=True)
     else:
         cfg = load_config(config, overrides=set_overrides)
         model = Seq2SeqTransformer(cfg.model)
@@ -213,9 +254,15 @@ def inspect_cmd(
     console.print(opt_table)
 
     if ckpt_meta is not None:
+        edge_info = ""
+        if ckpt_meta.get("quantized_format"):
+            q_bits = ckpt_meta.get("bits")
+            q_gs = ckpt_meta.get("group_size")
+            gs_str = f" g{q_gs}" if q_bits == 4 and q_gs else ""
+            edge_info = f" | format={ckpt_meta['quantized_format']} (int{q_bits}{gs_str})"
         console.print(
             f"[green]Checkpoint info:[/green] step={ckpt_meta['step']} | "
-            f"epoch={ckpt_meta['epoch']} | best_val_loss={ckpt_meta['best_val_loss']:.4f}"
+            f"epoch={ckpt_meta['epoch']} | best_val_loss={ckpt_meta['best_val_loss']:.4f}{edge_info}"
         )
 
 
@@ -359,15 +406,28 @@ def translate_cmd(
         str,
         typer.Option("--device", help="Inference device ('auto', '5090', 'cuda:0', 'cpu')."),
     ] = "auto",
+    quantize: Annotated[
+        str,
+        typer.Option(
+            "--quantize",
+            "-q",
+            help="Quantization mode: 'none', 'int8', 'int8-raw', 'int8-weight-only', or 'int4'.",
+        ),
+    ] = "none",
     raw: Annotated[
         bool,
         typer.Option("--raw", help="Print only translated text lines without Rich formatting."),
     ] = False,
 ) -> None:
     """Translate text or files between Danish and English using a trained checkpoint."""
+    q_mode = _resolve_quantize_option(quantize)
     ckpt_path = _resolve_checkpoint_path(checkpoint)
     resolved_dev = resolve_device(device)
-    model, tokenizer, cfg, _ = load_checkpoint(ckpt_path, device=resolved_dev)
+    model, tokenizer, cfg, meta = _load_cli_checkpoint(
+        ckpt_path,
+        device=resolved_dev,
+        quantize=q_mode,
+    )
 
     icfg = InferenceConfig(
         max_new_tokens=max_new_tokens or cfg.inference.max_new_tokens,
@@ -408,12 +468,20 @@ def translate_cmd(
         return
 
     src_lang = "da" if target_lang == "en" else "en"
+    q_suffix = ""
+    if q_mode != "none":
+        q_suffix = f" | quantize={q_mode}"
+    elif meta.get("quantized_format"):
+        q_suffix = f" | int{meta.get('bits')}"
     for src_line, hyp_line in zip(lines, result.translations, strict=True):
         console.print(
             Panel(
                 f"[dim]{src_lang.upper()}:[/dim] {src_line}\n"
                 f"[bold green]{target_lang.upper()}:[/bold green] {hyp_line}",
-                title=f"Polyglot ({src_lang} -> {target_lang} | beams={1 if icfg.do_sample else icfg.num_beams})",
+                title=(
+                    f"Polyglot ({src_lang} -> {target_lang} | "
+                    f"beams={1 if icfg.do_sample else icfg.num_beams}{q_suffix})"
+                ),
                 subtitle=f"{result.elapsed_sec * 1000:.1f} ms | {result.tokens_per_sec:.1f} tok/s",
                 border_style="green",
             )
@@ -442,6 +510,14 @@ def chat_cmd(
         str,
         typer.Option("--device", help="Inference device ('auto', '5090', 'cuda:0', 'cpu')."),
     ] = "auto",
+    quantize: Annotated[
+        str,
+        typer.Option(
+            "--quantize",
+            "-q",
+            help="Quantization mode: 'none', 'int8', 'int8-raw', 'int8-weight-only', or 'int4'.",
+        ),
+    ] = "none",
     max_vram: Annotated[
         float | None,
         typer.Option("--max-vram", help="Max GPU VRAM (MiB) for simultaneously loaded checkpoints."),
@@ -477,6 +553,7 @@ def chat_cmd(
         validate_target_mode,
     )
 
+    q_mode = _resolve_quantize_option(quantize)
     try:
         initial_mode = validate_target_mode(to)
     except ValueError as exc:
@@ -516,10 +593,10 @@ def chat_cmd(
         )
 
     def _load_one(path: Path) -> LoadedCheckpoint:
-        model, tokenizer, cfg, meta = load_checkpoint(
+        model, tokenizer, cfg, meta = _load_cli_checkpoint(
             path,
             device=resolved_dev,
-            include_optimizer=False,
+            quantize=q_mode,
         )
         precision = "fp32" if resolved_dev.type == "cpu" else cfg.training.precision
         tr = Translator(model, tokenizer, device=resolved_dev, precision=precision)
@@ -603,6 +680,21 @@ def evaluate_cmd(
         str,
         typer.Option("--device", help="Evaluation device ('auto', '5090', 'cuda:0', 'cpu')."),
     ] = "auto",
+    quantize: Annotated[
+        str,
+        typer.Option(
+            "--quantize",
+            "-q",
+            help="Quantization mode for primary checkpoint: 'none', 'int8', 'int8-raw', 'int8-weight-only', or 'int4'.",
+        ),
+    ] = "none",
+    compare_quantize: Annotated[
+        str | None,
+        typer.Option(
+            "--compare-quantize",
+            help="Quantization mode for --compare checkpoint B (defaults to 'none'; if set without --compare, compares primary checkpoint against itself).",
+        ),
+    ] = None,
     save_hyps: Annotated[
         Path | None,
         typer.Option(
@@ -623,13 +715,24 @@ def evaluate_cmd(
         console.print("[red]--split must be either 'val' or 'test'.[/red]")
         raise typer.Exit(code=1)
 
+    q_mode_a = _resolve_quantize_option(quantize)
+    q_mode_b: QuantizeMode = (
+        _resolve_quantize_option(compare_quantize) if compare_quantize is not None else "none"
+    )
+
     ckpt_path = _resolve_checkpoint_path(checkpoint)
+    if compare is None and compare_quantize is not None:
+        compare = ckpt_path
     if compare is not None and not compare.exists():
         console.print(f"[bold red]Comparison checkpoint not found:[/bold red] {compare}")
         raise typer.Exit(code=1)
 
     resolved_dev = resolve_device(device)
-    model_a, tok_a, cfg_a, meta_a = load_checkpoint(ckpt_path, device=resolved_dev)
+    model_a, tok_a, cfg_a, meta_a = _load_cli_checkpoint(
+        ckpt_path,
+        device=resolved_dev,
+        quantize=q_mode_a,
+    )
 
     if data_dir is not None:
         cfg_a.data.data_dir = str(data_dir)
@@ -658,8 +761,12 @@ def evaluate_cmd(
     trans_a = Translator(model_a, tok_a, device=resolved_dev, precision=precision)
 
     if compare is None:
+        q_title = f" | quantize={q_mode_a}" if q_mode_a != "none" else ""
         score_table = Table(
-            title=f"Evaluation on {split.upper()} ({len(pairs):,} pairs | step={meta_a['step']:,} | beams={icfg.num_beams})",
+            title=(
+                f"Evaluation on {split.upper()} ({len(pairs):,} pairs | "
+                f"step={meta_a['step']:,} | beams={icfg.num_beams}{q_title})"
+            ),
             border_style="green",
         )
         score_table.add_column("Direction", style="bold")
@@ -674,6 +781,7 @@ def evaluate_cmd(
             "num_pairs": len(pairs),
             "beams": icfg.num_beams,
             "checkpoint": str(ckpt_path),
+            "quantize": q_mode_a,
             "step": int(meta_a["step"]),
             "directions": {},
         }
@@ -734,10 +842,16 @@ def evaluate_cmd(
         return
 
     # Head-to-head comparison mode (`--compare`)
-    model_b, tok_b, cfg_b, meta_b = load_checkpoint(compare, device=resolved_dev)
+    model_b, tok_b, cfg_b, meta_b = _load_cli_checkpoint(
+        compare,
+        device=resolved_dev,
+        quantize=q_mode_b,
+    )
     trans_b = Translator(model_b, tok_b, device=resolved_dev, precision=precision)
-    label_a = f"A: {ckpt_path.parent.name}/{ckpt_path.name} (s={meta_a['step']:,})"
-    label_b = f"B: {compare.parent.name}/{compare.name} (s={meta_b['step']:,})"
+    qa_part = f"q={q_mode_a}, " if q_mode_a != "none" else ""
+    qb_part = f"q={q_mode_b}, " if q_mode_b != "none" else ""
+    label_a = f"A: {ckpt_path.parent.name}/{ckpt_path.name} ({qa_part}s={meta_a['step']:,})"
+    label_b = f"B: {compare.parent.name}/{compare.name} ({qb_part}s={meta_b['step']:,})"
 
     cmp_table = Table(
         title=f"Head-to-Head Evaluation on {split.upper()} ({len(pairs):,} pairs | beams={icfg.num_beams})",
@@ -768,8 +882,10 @@ def evaluate_cmd(
         "num_pairs": len(pairs),
         "beams": icfg.num_beams,
         "checkpoint_a": str(ckpt_path),
+        "quantize_a": q_mode_a,
         "step_a": int(meta_a["step"]),
         "checkpoint_b": str(compare),
+        "quantize_b": q_mode_b,
         "step_b": int(meta_b["step"]),
         "directions": {},
     }
@@ -1220,6 +1336,140 @@ def coverage_cmd(
         console.print(f"[bold cyan]Sample training pairs for {term_str!r}[/bold cyan] [dim]({src_lbl})[/dim]:")
         for da_txt, en_txt in pairs_list:
             console.print(f"  [dim]DA:[/dim] {da_txt}\n  [dim]EN:[/dim] [green]{en_txt}[/green]")
+
+
+_BENCHMARK_SMOKE_PROMPTS: tuple[tuple[Literal["en", "da"], str], ...] = (
+    ("en", "I morgen tager vi toget til Aarhus, hvis vejret ellers tillader det."),
+    ("da", "We need to get over to the station before the last train leaves."),
+)
+
+
+@app.command("quantize")
+def quantize_cmd(
+    checkpoint: Annotated[
+        Path | None,
+        typer.Option("--checkpoint", "-k", help="Path to trained .pt checkpoint to export."),
+    ] = None,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Destination path for standalone edge .pt (defaults to <ckpt_dir>/model_int8.pt or model_int4.pt).",
+        ),
+    ] = None,
+    bits: Annotated[
+        int,
+        typer.Option("--bits", help="Quantized weight bit-width: 8 (INT8) or 4 (W4g64 INT4)."),
+    ] = 8,
+    group_size: Annotated[
+        int,
+        typer.Option("--group-size", help="Group size for 4-bit symmetric quantization (default: 64)."),
+    ] = 64,
+    benchmark: Annotated[
+        bool,
+        typer.Option(
+            "--benchmark/--no-benchmark",
+            help="Run a quick CPU Greedy + Beam-4 smoke translation comparing FP32 vs. quantized output.",
+        ),
+    ] = True,
+) -> None:
+    """Export a compact standalone INT8 or INT4 edge `.pt` checkpoint (`polyglot_edge_v1`)."""
+    if bits not in (8, 4):
+        console.print(f"[bold red]--bits must be 8 or 4, got {bits}.[/bold red]")
+        raise typer.Exit(code=2)
+    if group_size < 2:
+        console.print(f"[bold red]--group-size must be >= 2, got {group_size}.[/bold red]")
+        raise typer.Exit(code=2)
+
+    ckpt_path = _resolve_checkpoint_path(checkpoint)
+    out_path = output if output is not None else (ckpt_path.parent / f"model_int{bits}.pt")
+    if out_path.resolve() == ckpt_path.resolve():
+        console.print(
+            "[bold red]Refusing to overwrite source checkpoint in-place; specify a distinct --output path.[/bold red]"
+        )
+        raise typer.Exit(code=2)
+
+    lit_bits = cast(Literal[8, 4], bits)
+    telemetry = export_quantized_checkpoint(
+        ckpt_path,
+        out_path,
+        bits=lit_bits,
+        group_size=group_size,
+    )
+
+    saved_vs_fp32_pct = 100.0 * (1.0 - float(telemetry["size_ratio_vs_fp32"]))
+    saved_vs_ckpt_pct = 100.0 * (
+        1.0 - float(telemetry["exported_bytes"]) / max(1, int(telemetry["raw_checkpoint_bytes"]))
+    )
+    fmt_desc = f"INT8 per-row" if bits == 8 else f"INT4 packed (group_size={group_size})"
+
+    size_table = Table(
+        title=f"Edge Checkpoint Export ({telemetry['quantized_format']} | {fmt_desc})",
+        border_style="green",
+    )
+    size_table.add_column("Metric", style="bold")
+    size_table.add_column("Value", justify="right")
+    size_table.add_row("Source Checkpoint", f"{ckpt_path} ({telemetry['raw_checkpoint_mib']:.2f} MiB)")
+    size_table.add_row("Unique FP32 Weights", f"{telemetry['fp32_weights_mib']:.2f} MiB")
+    size_table.add_row(
+        "Exported Edge File",
+        f"[bold green]{out_path}[/bold green] ([bold green]{telemetry['exported_mib']:.2f} MiB[/bold green])",
+    )
+    size_table.add_row(
+        "Compression vs. FP32",
+        f"{telemetry['compression_vs_fp32']:.2f}x ({saved_vs_fp32_pct:.1f}% saved)",
+    )
+    size_table.add_row(
+        "Compression vs. Source .pt",
+        f"{telemetry['compression_vs_ckpt']:.2f}x ({saved_vs_ckpt_pct:.1f}% saved)",
+    )
+    console.print(size_table)
+
+    if not benchmark:
+        return
+
+    cpu_dev = torch.device("cpu")
+    fp32_model, fp32_tok, fp32_cfg, _ = load_checkpoint(
+        ckpt_path, device=cpu_dev, include_optimizer=False
+    )
+    q_load_mode: QuantizeMode = "int8" if bits == 8 else "none"
+    edge_model, edge_tok, _, _ = _load_cli_checkpoint(
+        out_path,
+        device=cpu_dev,
+        quantize=q_load_mode,
+    )
+    tr_fp32 = Translator(fp32_model, fp32_tok, device=cpu_dev, precision="fp32")
+    tr_edge = Translator(edge_model, edge_tok, device=cpu_dev, precision="fp32")
+
+    smoke_max_tok = min(48, fp32_cfg.inference.max_new_tokens)
+    bench_table = Table(
+        title=f"CPU Smoke Benchmark (FP32 vs. Edge INT{bits})",
+        border_style="cyan",
+    )
+    bench_table.add_column("Decode & Direction", style="bold")
+    bench_table.add_column("FP32 Output")
+    bench_table.add_column(f"INT{bits} Output")
+    bench_table.add_column("FP32 / INT" + str(bits) + " (tok/s)", justify="right")
+
+    for num_beams, mode_name in ((1, "Greedy (b=1)"), (4, "Beam-4 (b=4)")):
+        icfg = InferenceConfig(
+            max_new_tokens=smoke_max_tok,
+            num_beams=num_beams,
+            length_penalty=fp32_cfg.inference.length_penalty,
+            do_sample=False,
+        )
+        for tgt_lang, src_text in _BENCHMARK_SMOKE_PROMPTS:
+            dir_label = "da->en" if tgt_lang == "en" else "en->da"
+            res_ref = tr_fp32.translate_batch([src_text], target_lang=tgt_lang, cfg=icfg)
+            res_q = tr_edge.translate_batch([src_text], target_lang=tgt_lang, cfg=icfg)
+            bench_table.add_row(
+                f"{mode_name} {dir_label}",
+                res_ref.translations[0],
+                res_q.translations[0],
+                f"{res_ref.tokens_per_sec:.1f} / {res_q.tokens_per_sec:.1f}",
+            )
+    console.print(bench_table)
 
 
 if __name__ == "__main__":

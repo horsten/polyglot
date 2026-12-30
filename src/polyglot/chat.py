@@ -51,7 +51,7 @@ def cycle_target_mode(current: str, step: int = 1) -> str:
 
 
 def estimate_model_bytes(model: Any) -> int:
-    """Estimate resident tensor footprint (parameters + buffers) of a PyTorch model in bytes."""
+    """Estimate resident tensor footprint (parameters, buffers, and C++ packed quantized weights) in bytes."""
     total = 0
     if hasattr(model, "parameters"):
         for p in model.parameters():
@@ -59,6 +59,21 @@ def estimate_model_bytes(model: Any) -> int:
     if hasattr(model, "buffers"):
         for b in model.buffers():
             total += int(b.numel()) * int(b.element_size())
+    seen_packed: set[int] = set()
+    if hasattr(model, "modules"):
+        for mod in model.modules():
+            pp = getattr(mod, "_packed_params", None)
+            if pp is None or id(pp) in seen_packed:
+                continue
+            seen_packed.add(id(pp))
+            if hasattr(pp, "_weight_bias") and callable(pp._weight_bias):
+                qw, b = pp._weight_bias()
+                total += int(qw.numel()) * int(qw.element_size())
+                if b is not None:
+                    total += int(b.numel()) * int(b.element_size())
+            elif hasattr(pp, "_weight") and callable(pp._weight):
+                qw = pp._weight()
+                total += int(qw.numel()) * int(qw.element_size())
     return total
 
 

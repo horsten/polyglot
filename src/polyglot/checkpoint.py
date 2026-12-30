@@ -31,6 +31,13 @@ import torch.nn as nn
 from polyglot.config import PolyglotConfig
 from polyglot.hardware import resolve_device
 from polyglot.model import Seq2SeqTransformer
+from polyglot.quantize import (
+    QUANTIZED_FORMAT_V1,
+    QuantizeMode,
+    parse_quantize_mode,
+    quantize_seq2seq_model,
+    reconstruct_edge_seq2seq_model,
+)
 from polyglot.tokenizer import PolyglotTokenizer
 
 
@@ -255,21 +262,52 @@ def load_checkpoint(
     *,
     device: str | torch.device = "auto",
     include_optimizer: bool = True,
+    quantize: QuantizeMode = "none",
 ) -> tuple[Seq2SeqTransformer, PolyglotTokenizer, PolyglotConfig, dict[str, Any]]:
-    """Load `(model, tokenizer, config, metadata)` from a single checkpoint file."""
+    """Load `(model, tokenizer, config, metadata)` from a standard or `polyglot_edge_v1` checkpoint."""
+    parsed_quantize = parse_quantize_mode(quantize)
     resolved_device = resolve_device(device) if isinstance(device, str) else device
     payload = _load_checkpoint_payload(path, include_optimizer=include_optimizer)
 
     cfg = PolyglotConfig.from_dict(payload["config"])
     tokenizer = PolyglotTokenizer.from_json_str(payload["tokenizer_json"])
-    model = Seq2SeqTransformer(cfg.model, pad_id=tokenizer.pad_id, _skip_init=True)
     raw_sd = payload.pop("model_state_dict")
     cleaned_sd = clean_state_dict(raw_sd)
     del raw_sd
-    model.load_state_dict(cleaned_sd, strict=True)
+
+    q_format = payload.get("quantized_format")
+    raw_bits = payload.get("bits")
+    raw_group_size = payload.get("group_size")
+    edge_group_size = int(raw_group_size) if raw_group_size is not None else 64
+
+    if q_format == QUANTIZED_FORMAT_V1:
+        if raw_bits is None:
+            raise ValueError("polyglot_edge_v1 checkpoint is missing required 'bits' field.")
+        model = reconstruct_edge_seq2seq_model(
+            cfg,
+            pad_id=tokenizer.pad_id,
+            state_dict=cleaned_sd,
+            bits=int(raw_bits),
+            group_size=edge_group_size,
+        )
+    elif q_format is not None:
+        raise ValueError(f"Unsupported checkpoint quantized_format: {q_format!r}")
+    else:
+        model = Seq2SeqTransformer(cfg.model, pad_id=tokenizer.pad_id, _skip_init=True)
+        model.load_state_dict(cleaned_sd, strict=True)
     del cleaned_sd
-    model.to(resolved_device)
-    model.eval()
+
+    if parsed_quantize != "none":
+        model = quantize_seq2seq_model(
+            model,
+            parsed_quantize,
+            device=resolved_device,
+            group_size=edge_group_size,
+            inplace=True,
+        )
+    else:
+        model.to(resolved_device)
+        model.eval()
 
     metadata = {
         "step": int(payload.get("step", 0)),
@@ -280,6 +318,9 @@ def load_checkpoint(
         "timestamp_utc": payload.get("timestamp_utc"),
         "git_sha": payload.get("git_sha"),
         "git_dirty": payload.get("git_dirty"),
+        "quantized_format": q_format,
+        "bits": int(raw_bits) if raw_bits is not None else None,
+        "group_size": int(raw_group_size) if raw_group_size is not None else None,
         "optimizer_state_dict": payload.pop("optimizer_state_dict", None) if include_optimizer else None,
     }
     del payload

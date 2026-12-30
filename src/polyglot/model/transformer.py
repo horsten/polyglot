@@ -144,6 +144,16 @@ class Seq2SeqTransformer(nn.Module):
         if not _skip_init:
             self._init_weights()
 
+    def _apply(self, fn, recurse: bool = True):  # type: ignore[no-untyped-def]
+        ret = super()._apply(fn, recurse=recurse)
+        if self.cfg.tie_embeddings and self.shared_embedding is not None:
+            self.encoder_embedding = self.shared_embedding
+            self.decoder_embedding = self.shared_embedding
+            for buf_name in ("qweight", "scale"):
+                if hasattr(self.shared_embedding, buf_name) and hasattr(self.lm_head, buf_name):
+                    setattr(self.lm_head, buf_name, getattr(self.shared_embedding, buf_name))
+        return ret
+
     def _init_weights(self) -> None:
         """Initialize weights with `1/sqrt(d_model)` std and residual depth scaling.
 
