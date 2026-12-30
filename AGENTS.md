@@ -19,6 +19,8 @@ This machine (`hal9001`) has two NVIDIA GPUs whose **PCI bus order** (`nvidia-sm
     ```bash
     CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 .venv/bin/pytest -q
     ```
+- **Dedicated `tmux` Panes for All GPU Training Jobs (Helm Protocol)**:
+  - Always launch GPU training runs inside their dedicated `tmux` panes so live `rich` telemetry is directly observable in the terminal: **`tmux %1`** (`session 1`) for **RTX 5090** jobs and **`tmux %3`** (`session 2`) for **RTX 4090** jobs (never touch `tmux %0`, which hosts Antigravity). Pair `tmux send-keys` launches with `schedule` timers for zero-polling reactive wakeups, and check `tmux capture-pane` before sending commands so duplicate commands are never queued.
 - **Subagent Isolation Default During Live Runs**:
   - Whenever either GPU is actively training, default code-editing subagents to `Workspace: "branch"` with strict `CUDA_VISIBLE_DEVICES=""` CPU-only execution so the live workspace and GPUs stay untouched; cherry-pick/apply verified subagent commits only at clean run turnovers.
 
