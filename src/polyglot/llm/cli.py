@@ -741,6 +741,13 @@ def sft_cmd(
             help="Warm-start optimizer momentum buffers from base checkpoint while resetting LRs.",
         ),
     ] = None,
+    seamless: Annotated[
+        bool | None,
+        typer.Option(
+            "--seamless/--no-seamless",
+            help="Horizon-free continuous seamless SFT (restores W_live, W_EMA, optimizer state, Law-12 caps & Carnot).",
+        ),
+    ] = None,
     set_overrides: Annotated[
         list[str] | None,
         typer.Option("--set", "-s", help="Repeatable 'section.key=value' or 'key=value' SFT overrides."),
@@ -768,6 +775,25 @@ def sft_cmd(
         sft_cfg.optim.init_lr_frac = float(lr_frac)
     if warmstart_optim is not None:
         sft_cfg.optim.warmstart_optimizer = bool(warmstart_optim)
+    if seamless is not None:
+        was_seamless = bool(sft_cfg.training.seamless)
+        sft_cfg.training.seamless = bool(seamless)
+        if seamless and not was_seamless:
+            raw_ov_keys = {
+                item.split("=", 1)[0].strip().split(".")[-1]
+                for item in (set_overrides or [])
+                if "=" in item
+            }
+            if (
+                "muon_subspace_torch" not in raw_ov_keys
+                and sft_cfg.optim.muon_subspace_torch is False
+            ):
+                sft_cfg.optim.muon_subspace_torch = None
+            if (
+                "ema_shadow_decay" not in raw_ov_keys
+                and sft_cfg.training.ema_shadow_decay == 0.995
+            ):
+                sft_cfg.training.ema_shadow_decay = None
     if no_compile:
         sft_cfg.training.compile = False
 

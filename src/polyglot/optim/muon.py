@@ -1512,6 +1512,22 @@ class HybridMuonAdamW:
                 base_wd = float(group.get("initial_wd", self.cfg.muon_weight_decay))
                 group["weight_decay"] = base_wd * (wd_floor + (1.0 - wd_floor) * multiplier)
 
+    def set_lr_multipliers(
+        self,
+        *,
+        muon_mult: float,
+        adamw_mult: float | None = None,
+    ) -> None:
+        """Set decoupled Muon and AdamW learning-rate multipliers."""
+        self.set_lr_multiplier(float(muon_mult), adamw_multiplier=adamw_mult)
+
+    def set_torch_carnot_c(self, carnot_c: float) -> None:
+        """Propagate scalar Carnot lever `c` to Muon param groups for `(1 - c)` Subspace-Torch gating."""
+        if self.muon_opt is not None:
+            c_val = float(carnot_c)
+            for group in self.muon_opt.param_groups:
+                group["torch_carnot_c"] = c_val
+
     def current_lrs(self) -> dict[str, float]:
         lrs: dict[str, float] = {}
         if self.muon_opt is not None:

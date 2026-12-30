@@ -50,6 +50,7 @@ from polyglot.llm.sft import (
 from polyglot.llm.sft_trainer import (
     LLMSFTConfig,
     LLMSFTTrainer,
+    carve_out_sft_carnot_monitor,
     load_llm_sft_config,
     resolve_sft_output_dir,
 )
@@ -1062,3 +1063,450 @@ def test_token_weighted_grad_accum_exactness_and_sft_trainer_run(
         server.shutdown()
         server.server_close()
         srv_thread.join(timeout=3.0)
+
+
+# ---------------------------------------------------------------------------
+# 10. Seamless Horizon-Free Continuous SFT vs. WSD Control A/B Unit Tests
+# ---------------------------------------------------------------------------
+
+
+def test_seamless_sft_yaml_presets_and_output_dir_derivation() -> None:
+    quick_wsd = load_llm_sft_config(REPO_ROOT / "configs" / "sft_chat_quick.yaml")
+    full_wsd = load_llm_sft_config(REPO_ROOT / "configs" / "sft_full_nanochat_mix.yaml")
+    quick_seam_path = REPO_ROOT / "configs" / "sft_chat_quick_seamless.yaml"
+    full_seam_path = REPO_ROOT / "configs" / "sft_full_nanochat_mix_seamless.yaml"
+
+    assert quick_seam_path.is_file()
+    assert full_seam_path.is_file()
+
+    quick_seam = load_llm_sft_config(quick_seam_path)
+    full_seam = load_llm_sft_config(full_seam_path)
+
+    assert quick_wsd.training.seamless is False
+    assert full_wsd.training.seamless is False
+    assert quick_seam.training.seamless is True
+    assert full_seam.training.seamless is True
+    assert quick_seam.training.carnot_monitor_convs == 256
+    assert full_seam.training.carnot_monitor_convs == 256
+
+    # Identical mixture task specs and eval/save/ChatCORE cadences for clean A/B comparison
+    assert quick_seam.data.train_tasks == quick_wsd.data.train_tasks
+    assert quick_seam.data.val_tasks == quick_wsd.data.val_tasks
+    assert quick_seam.training.max_steps == 500
+    assert quick_seam.training.eval_every == 100
+    assert quick_seam.training.save_every == 250
+    assert quick_seam.training.chatcore_every == 250
+
+    assert full_seam.data.train_tasks == full_wsd.data.train_tasks
+    assert full_seam.data.val_tasks == full_wsd.data.val_tasks
+    assert full_seam.training.max_steps == -1
+    assert full_seam.training.eval_every == 200
+    assert full_seam.training.save_every == 400
+    assert full_seam.training.chatcore_every == 400
+
+    base_ref = "checkpoints_llm/llm_235m_d16_k2_equimuon_chefs_torch_60k/best.pt"
+    out_q_wsd = resolve_sft_output_dir(base_ref, quick_wsd.output_dir, preset_path=quick_wsd.preset_path)
+    out_q_seam = resolve_sft_output_dir(base_ref, quick_seam.output_dir, preset_path=quick_seam.preset_path)
+    out_f_wsd = resolve_sft_output_dir(base_ref, full_wsd.output_dir, preset_path=full_wsd.preset_path)
+    out_f_seam = resolve_sft_output_dir(base_ref, full_seam.output_dir, preset_path=full_seam.preset_path)
+
+    assert out_q_seam == Path(
+        "checkpoints_llm/sft_llm_235m_d16_k2_equimuon_chefs_torch_60k_chat_quick_seamless"
+    )
+    assert out_f_seam == Path(
+        "checkpoints_llm/sft_llm_235m_d16_k2_equimuon_chefs_torch_60k_full_nanochat_mix_seamless"
+    )
+    assert len({out_q_wsd, out_q_seam, out_f_wsd, out_f_seam}) == 4
+
+
+def test_seamless_sft_substrate_carveout_carnot_and_wsd_invariance(
+    tmp_path: Path,
+    chat_tokenizer: LLMTokenizer,
+) -> None:
+    torch.manual_seed(2026)
+    mcfg = LLMModelConfig(
+        vocab_size=chat_tokenizer.vocab_size,
+        d_model=64,
+        n_heads=4,
+        n_layers=4,
+        n_loops=2,
+        d_ff=128,
+        ffn_type="relu_sq",
+        max_seq_len=64,
+    )
+    chat_tokenizer.save(tmp_path / "tok")
+
+    # Build a synthetic PR-107-style pretrained checkpoint at step 60,000 with distinct W_EMA vs W_live,
+    # populated EquiMuon + NorMuon + Subspace-Torch (`torch_drift_buf`) state, Law-12 caps & Carnot c=0.0146.
+    ema_model = CausalTransformer(mcfg)
+    live_model = CausalTransformer(mcfg)
+    with torch.no_grad():
+        for p_ema, p_live in zip(ema_model.parameters(), live_model.parameters(), strict=True):
+            p_live.copy_(p_ema + 0.05 * torch.randn_like(p_ema))
+
+    base_cfg = PolyglotLLMConfig(
+        model=mcfg,
+        data=LLMDataConfig(
+            tokenizer_dir=str(tmp_path / "tok"),
+            sft_cache_dir=str(tmp_path / "sft_cache"),
+            seq_len=64,
+            buffer_size=8,
+        ),
+        optim=OptimConfig(
+            muon_backend="custom",
+            muon_ortho="polar_express",
+            muon_lr=0.0085,
+            adamw_lr=0.00085,
+            muon_ns_steps=5,
+            muon_normuon=True,
+            muon_beta2=0.95,
+            muon_equipartition=True,
+            muon_subspace_torch=True,
+            muon_torch_beta=0.997,
+            muon_torch_trace_norm=True,
+            muon_torch_alpha=0.55,
+            muon_torch_normalize_rms=True,
+            muon_torch_carnot_coupled=True,
+            muon_weight_decay=0.0,
+            adamw_weight_decay=0.0,
+        ),
+        training=LLMTrainingConfig(
+            output_dir=str(tmp_path / "pr107_mock"),
+            archive_dir=None,
+            device="cpu",
+            precision="fp32",
+            compile=False,
+            device_batch_size=2,
+            grad_accum_steps=2,
+            ema_shadow_decay=0.996,
+            ema_elastic_pull=0.04,
+            homeostatic_muon_norm=-2.05,  # negative auto-cap in config; exact cap stored in trainer_state!
+            homeostatic_adamw_norm=-1.60,
+            homeostatic_wd_gain=0.25,
+            carnot_control=True,
+            carnot_gap_min=0.015,
+            carnot_gap_max=0.145,
+            carnot_progress_scale=1.15,
+            carnot_damping=0.35,
+            carnot_min_slew_per_1k=0.70,
+            carnot_muon_knee_mult=1.00,
+            carnot_muon_phase2_power=0.70,
+            carnot_adamw_phase2_power=0.70,
+            carnot_min_mult=0.005,
+        ),
+    )
+
+    # Populate real non-zero momentum_buffer, second_momentum_buffer, and torch_drift_buf on live_model
+    base_opt = HybridMuonAdamW(live_model, base_cfg.optim, compile_muon=False)
+    x_dummy = torch.randint(0, 500, (2, 16))
+    y_dummy = torch.randint(0, 500, (2, 16))
+    out_dummy = live_model(x_dummy, labels=y_dummy)
+    assert out_dummy.loss is not None
+    out_dummy.loss.backward()
+    base_opt.step()
+    base_opt.zero_grad(set_to_none=True)
+
+    saved_live_sd = {k: v.detach().clone() for k, v in live_model.state_dict().items()}
+    saved_ema_list = [
+        p.detach().float().clone() for p in ema_model.parameters() if p.requires_grad
+    ]
+    assert base_opt.muon_opt is not None
+    saved_torch_drift_bufs = [
+        base_opt.muon_opt.state[p]["torch_drift_buf"].detach().clone()
+        for p in base_opt.routing.muon_params
+    ]
+    assert all(float(t.abs().sum().item()) > 0.0 for t in saved_torch_drift_bufs)
+
+    # Set reference caps slightly below current Frobenius norm so Law-12 homeostatic WD is active (> 0)
+    live_muon_frob = float(
+        torch.linalg.vector_norm(
+            torch.stack([p.detach().float().norm() for p in base_opt.routing.muon_params])
+        ).item()
+    )
+    ref_muon_cap = round(live_muon_frob * 0.96, 6)
+    ref_adamw_cap = 289.652
+    init_carnot_c = 0.0146
+
+    base_ckpt_path = tmp_path / "pr107_60k" / "best.pt"
+    save_llm_checkpoint(
+        base_ckpt_path,
+        model=ema_model,  # smooth W_EMA saved in model_state_dict
+        cfg=base_cfg,
+        tokenizer_meta=chat_tokenizer.metadata(),
+        optimizer=base_opt,
+        live_model_state_dict=saved_live_sd,
+        ema_shadow_fp32=saved_ema_list,
+        trainer_state={
+            "carnot_state_c": init_carnot_c,
+            "homeo_muon_cap": ref_muon_cap,
+            "homeo_adamw_cap": ref_adamw_cap,
+            "last_ema_beta_eff": 0.996,
+        },
+        step=60_000,
+        tokens_seen=1_966_080_000,
+        metrics={"carnot_c": init_carnot_c},
+    )
+
+    ds_map = _synthetic_hub_datasets()
+    common_overrides = [
+        f"training.base_checkpoint={base_ckpt_path}",
+        "training.archive_dir=null",
+        "training.device=cpu",
+        "training.compile=false",
+        "training.max_steps=4",
+        "training.device_batch_size=2",
+        "training.grad_accum_steps=2",
+        "training.val_batches=2",
+        "training.log_every=1",
+        "training.eval_every=2",
+        "training.save_every=4",
+        "training.chatcore_every=0",
+        "training.final_chatcore=false",
+        "training.sample_max_new_tokens=4",
+        "data.buffer_size=8",
+        # Include repeated tasks (`repeat: 2` and `repeat: 3`) to verify zero repeat-copy monitor leakage!
+        "data.train_tasks=[{'type': 'smoltalk', 'split': 'train', 'repeat': 1}, {'type': 'mmlu', 'subset': 'auxiliary_train', 'split': 'train', 'repeat': 3}, {'type': 'identity', 'count': 12, 'repeat': 2}]",
+        "data.val_tasks=[{'type': 'smoltalk', 'split': 'test', 'repeat': 1}]",
+    ]
+
+    # --- Arm B: Seamless Horizon-Free Continuous SFT ---
+    seam_cfg = load_llm_sft_config(
+        REPO_ROOT / "configs" / "sft_chat_quick_seamless.yaml",
+        overrides=[
+            *common_overrides,
+            f"training.output_dir={tmp_path / 'sft_seamless'}",
+            "training.carnot_monitor_convs=8",
+        ],
+    )
+    seam_trainer = LLMSFTTrainer(seam_cfg, dataset_overrides=ds_map)
+
+    # 1. Verify W_live vs W_EMA restoration & fallback order
+    assert seam_trainer.restored_live_weights is True
+    for k, p_cur in seam_trainer.raw_model.state_dict().items():
+        assert torch.equal(p_cur, saved_live_sd[k]), f"W_live mismatch on {k}"
+    assert len(seam_trainer._ema_shadow_fp32) == len(saved_ema_list)
+    for t_cur, t_exp in zip(seam_trainer._ema_shadow_fp32, saved_ema_list, strict=True):
+        assert torch.equal(t_cur, t_exp)
+    # Confirm W_live and W_EMA are genuinely distinct tensors at handoff
+    assert not torch.equal(
+        seam_trainer._ema_live_params[0].float(),
+        seam_trainer._ema_shadow_fp32[0],
+    )
+
+    # 2. Verify optimizer physics, torch_drift_buf warm-start, Law-12 caps (no double-inflation!), & Carnot handoff LR
+    assert seam_trainer.warmstarted_optimizer is True
+    assert seam_trainer.llm_cfg.optim.muon_equipartition is True
+    assert seam_trainer.llm_cfg.optim.muon_subspace_torch is True
+    assert seam_trainer.llm_cfg.optim.muon_torch_beta == pytest.approx(0.997)
+    assert seam_trainer.llm_cfg.optim.muon_torch_trace_norm is True
+    assert seam_trainer.llm_cfg.optim.muon_torch_alpha == pytest.approx(0.55)
+    assert seam_trainer.llm_cfg.optim.muon_torch_normalize_rms is True
+    assert seam_trainer.llm_cfg.optim.muon_torch_carnot_coupled is True
+    assert seam_trainer.ema_shadow_decay == pytest.approx(0.996)
+    assert seam_trainer.ema_elastic_pull == pytest.approx(0.04)
+
+    assert seam_trainer.optimizer.muon_opt is not None
+    for p_new, t_exp in zip(
+        seam_trainer.optimizer.routing.muon_params,
+        saved_torch_drift_bufs,
+        strict=True,
+    ):
+        assert torch.equal(
+            seam_trainer.optimizer.muon_opt.state[p_new]["torch_drift_buf"],
+            t_exp,
+        )
+
+    assert seam_trainer.homeo_muon_cap == pytest.approx(ref_muon_cap)
+    assert seam_trainer.homeo_adamw_cap == pytest.approx(ref_adamw_cap)
+    assert seam_trainer._homeo_muon_wd_eff > 0.0
+
+    expected_mult = init_carnot_c**0.70
+    expected_muon_lr = 0.0085 * expected_mult
+    expected_adamw_lr = 0.00085 * expected_mult
+    assert seam_trainer._carnot_c == pytest.approx(init_carnot_c)
+    assert seam_trainer.optimizer.current_lrs()["muon"] == pytest.approx(expected_muon_lr)
+    assert seam_trainer.optimizer.current_lrs()["adamw"] == pytest.approx(expected_adamw_lr)
+    assert seam_trainer.optimizer.current_lrs()["muon"] < 0.25 * 0.0085 * 0.25
+    assert seam_trainer.optimizer.muon_opt.param_groups[0]["torch_carnot_c"] == pytest.approx(
+        init_carnot_c
+    )
+
+    # 3. Verify zero Carnot monitor leakage into train_dataset (even across repeat=2 and repeat=3 tasks!)
+    assert seam_trainer.carnot_mon_dataset is not None
+    assert len(seam_trainer.carnot_mon_dataset) == 8
+    assert len(seam_trainer.carnot_mon_batches) >= 1
+    assert len(seam_trainer.carnot_mon_fingerprints) == 8
+    assert len(seam_trainer.train_dataset) < seam_trainer.raw_train_dataset_size
+
+    train_fps = {
+        json.dumps(seam_trainer.train_dataset[i]["messages"], sort_keys=True, ensure_ascii=False)
+        for i in range(len(seam_trainer.train_dataset))
+    }
+    assert seam_trainer.carnot_mon_fingerprints.isdisjoint(train_fps)
+
+    # 4. Run 4-step seamless training loop and verify EMA beta >= 0.99 on step 1 + Carnot thermal-gap adaptation
+    seam_final = seam_trainer.train()
+    assert seam_final["step"] == 4
+
+    seam_rows = [
+        json.loads(ln)
+        for ln in (seam_trainer.output_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    seam_train = [r for r in seam_rows if r["type"] == "train"]
+    seam_eval = [r for r in seam_rows if r["type"] == "eval"]
+    assert len(seam_train) == 4
+    assert [r["step"] for r in seam_eval] == [0, 2, 4]
+
+    # Step 1 uses exact Carnot handoff LR (zero warmup, zero 0.25x WSD jump!) and continuous EMA beta = 0.996!
+    assert seam_train[0]["muon_lr"] == pytest.approx(expected_muon_lr, rel=1e-5)
+    assert seam_train[0]["adamw_lr"] == pytest.approx(expected_adamw_lr, rel=1e-5)
+    assert seam_train[0]["ema_beta_eff"] == pytest.approx(0.996, abs=1e-6)
+    assert seam_train[0]["ema_beta_eff"] >= 0.99
+    for req_train_key in (
+        "carnot_c",
+        "ema_beta_eff",
+        "muon_frob",
+        "adamw_frob",
+        "homeo_muon_wd",
+        "homeo_adamw_wd",
+    ):
+        assert req_train_key in seam_train[0]
+
+    # Step 0 seeds monitor history without mutating handoff carnot_c; steps 2 & 4 adapt carnot_c!
+    assert seam_eval[0]["carnot_c"] == pytest.approx(init_carnot_c, abs=1e-6)
+    assert seam_eval[0]["carnot_mon_loss"] != seam_eval[0]["carnot_live_mon_loss"]
+    assert seam_eval[1]["carnot_c"] != pytest.approx(seam_eval[0]["carnot_c"])
+    for ev in seam_eval:
+        for req_eval_key in (
+            "carnot_c",
+            "carnot_mon_loss",
+            "carnot_live_mon_loss",
+            "carnot_thermal_gap",
+            "muon_frob",
+            "adamw_frob",
+            "homeo_muon_wd",
+            "homeo_adamw_wd",
+        ):
+            assert req_eval_key in ev
+
+    # Verify fallback to smooth `model_state_dict` (W_EMA) when `ema_shadow_fp32` is None in checkpoint
+    no_list_ckpt = tmp_path / "pr107_no_ema_list" / "best.pt"
+    save_llm_checkpoint(
+        no_list_ckpt,
+        model=ema_model,
+        cfg=base_cfg,
+        tokenizer_meta=chat_tokenizer.metadata(),
+        optimizer=base_opt,
+        live_model_state_dict=saved_live_sd,
+        ema_shadow_fp32=None,
+        trainer_state={"carnot_c": init_carnot_c, "homeo_muon_cap": ref_muon_cap},
+        step=60_000,
+    )
+    fallback_cfg = seam_cfg.apply_overrides(
+        [
+            f"training.base_checkpoint={no_list_ckpt}",
+            f"training.output_dir={tmp_path / 'sft_seamless_fallback'}",
+        ]
+    )
+    fallback_trainer = LLMSFTTrainer(fallback_cfg, dataset_overrides=ds_map)
+    for t_cur, t_exp in zip(fallback_trainer._ema_shadow_fp32, saved_ema_list, strict=True):
+        assert torch.equal(t_cur, t_exp)
+    for k, p_cur in fallback_trainer.raw_model.state_dict().items():
+        assert torch.equal(p_cur, saved_live_sd[k])
+
+    # --- Arm A Control: Verify `seamless=False` WSD behavior is 100% unchanged ---
+    wsd_cfg = load_llm_sft_config(
+        REPO_ROOT / "configs" / "sft_chat_quick.yaml",
+        overrides=[
+            *common_overrides,
+            f"training.output_dir={tmp_path / 'sft_wsd_control'}",
+        ],
+    )
+    wsd_trainer = LLMSFTTrainer(wsd_cfg, dataset_overrides=ds_map)
+    assert wsd_trainer.seamless is False
+    assert wsd_trainer.restored_live_weights is False
+    assert wsd_trainer.warmstarted_optimizer is False
+    assert wsd_trainer.llm_cfg.optim.muon_subspace_torch is False
+    assert wsd_trainer.carnot_mon_dataset is None
+    assert wsd_trainer.carnot_mon_batches == []
+    assert len(wsd_trainer.train_dataset) == wsd_trainer.raw_train_dataset_size
+    assert wsd_trainer.llm_cfg.optim.muon_lr == pytest.approx(0.0085 * 0.25)
+    # WSD loads smooth model_state_dict (W_EMA), NOT W_live
+    for k, p_cur in wsd_trainer.raw_model.state_dict().items():
+        assert torch.equal(p_cur, ema_model.state_dict()[k])
+
+    wsd_trainer.train()
+    assert wsd_trainer._last_ema_beta_eff == pytest.approx((1.0 + 3) / (10.0 + 3))
+
+    # Verify CLI `--seamless / --no-seamless` flags parse and toggle cleanly
+    runner = CliRunner()
+    help_res = runner.invoke(app, ["sft", "--help"])
+    assert help_res.exit_code == 0
+    assert "--seamless" in help_res.output and "--no-seamless" in help_res.output
+
+    custom_id_path = tmp_path / "cli_conversations.jsonl"
+    custom_id_path.write_text(
+        "\n".join(
+            json.dumps(
+                [
+                    {"role": "user", "content": f"CLI seamless question {i}?"},
+                    {"role": "assistant", "content": f"CLI seamless answer {i}."},
+                ]
+            )
+            for i in range(24)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    cli_out_dir = tmp_path / "sft_cli_seamless"
+    cli_sft = runner.invoke(
+        app,
+        [
+            "sft",
+            "--config",
+            str(REPO_ROOT / "configs" / "sft_chat_quick.yaml"),
+            "--base",
+            str(base_ckpt_path),
+            "--output-dir",
+            str(cli_out_dir),
+            "--device",
+            "cpu",
+            "--no-compile",
+            "--max-steps",
+            "2",
+            "--seamless",
+            "--set",
+            "training.archive_dir=null",
+            "--set",
+            "training.device_batch_size=2",
+            "--set",
+            "training.grad_accum_steps=1",
+            "--set",
+            "training.val_batches=1",
+            "--set",
+            "training.eval_every=2",
+            "--set",
+            "training.save_every=2",
+            "--set",
+            "training.chatcore_every=0",
+            "--set",
+            "training.final_chatcore=false",
+            "--set",
+            "training.sample_max_new_tokens=2",
+            "--set",
+            "training.carnot_monitor_convs=4",
+            "--set",
+            "data.buffer_size=4",
+            "--set",
+            f"data.train_tasks=[{{'type': 'custom_json', 'filepath': '{custom_id_path}', 'repeat': 1}}]",
+            "--set",
+            f"data.val_tasks=[{{'type': 'custom_json', 'filepath': '{custom_id_path}', 'repeat': 1}}]",
+        ],
+    )
+    assert cli_sft.exit_code == 0, cli_sft.output
+    cli_saved_sft = load_llm_sft_config(cli_out_dir / "sft_config.yaml")
+    assert cli_saved_sft.training.seamless is True
+    assert cli_saved_sft.training.ema_shadow_decay == pytest.approx(0.996)
+    cli_saved_llm = PolyglotLLMConfig.from_yaml(cli_out_dir / "config.yaml")
+    assert cli_saved_llm.optim.muon_subspace_torch is True
