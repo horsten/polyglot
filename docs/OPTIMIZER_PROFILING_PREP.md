@@ -56,3 +56,45 @@ Use the resulting `reports/gpu_profile/profile_{47m_pr105b,110m_pr97,235m_pr107}
   1. Difference between `base` (`BOSBestFitStream`) and `--ablate` variant `synthetic_data` (`profiler.synthetic_data=true`) in `data_h2d` (`1a`) and `baseline_ms_per_step`.
   2. `trace.total_host_device_syncs_per_step` and `CPU Bubble %`.
 - **Target Transformation**: Prefetch `next_x, next_y` immediately after queuing `grad_scaler.scale(scaled_loss).backward()`, increase `_staging_ring_size` from `4 -> max(8, 2 * grad_accum_steps)`, and deduplicate `is_log_step` `.item()` syncs into a single stacked D2H scalar vector transfer.
+
+
+---
+
+## 3. Empirical Multi-Scale RTX 4090 GPU Profile Results (`commits a8b6c27, f769f0e`)
+
+Executed via `./scripts/run_gpu_training_profile.sh` (`CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1`, `bf16`, `compile=True`, `deterministic=True`, `BOSBestFitStream`, instrumentation overhead `+0.16% .. +0.40%`):
+
+### 3.1 Cross-Scale Un-Instrumented Baseline & Sub-Phase Roll-Up (`32,768 tok/step`)
+
+| Scale (`Config`) | Baseline `ms/step` | `tok/s` | `MFU %` | Peak VRAM | Data `1a` | Forward `2a + 2b` | Backward `3a` | `Muon` `5a..5d` (`%`) | `AdamW` `5e` | Post-Step `6a..6c` | Launches / Step |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`47M` (`PR-105b`, `K=3`)** | **`211.59`** | **`154,868`** | **`63.99%`** | `8.48 GiB` | `0.48 ms` | `67.32 ms` (`58.15 + 9.17`) | `130.87 ms` | **`11.40 ms` (`5.4%`)** | `0.53 ms` | `1.77 ms` | `2,965` |
+| **`110M` (`PR-97`, `K=3`, no Torch)** | **`562.50`** | **`58,254`** | **`63.89%`** | `9.31 GiB` | `0.09 ms` | `165.62 ms` (`153.07 + 12.55`) | `357.17 ms` | **`36.14 ms` (`6.4%`)** *(with Torch: **`46.92 ms` / `8.2%`**)* | `0.80 ms` | `4.00 ms` | `8,109` |
+| **`235M` (`PR-107`, `K=2`, with Torch)** | **`863.17`** | **`37,962`** | **`65.35%`** | `13.90 GiB` | `0.08 ms` | `243.86 ms` (`227.34 + 16.52`) | `495.19 ms` | **`115.84 ms` (`13.4%`)** | `1.05 ms` | `8.46 ms` | `7,567` |
+
+### 3.2 `235M` Flagship (`PR-107`) 13-Sub-Phase & `--ablate` Breakdown
+
+- **Optimizer & Post-Step Breakdown (`125.35 ms/step` = `14.5%` of total step, `792` kernel launches/step)**:
+  - `5a. muon_stack_momentum`: **`9.62 ms`** (`1.1%`, `144.6` launches, `13.69 ms` CPU dispatch)
+  - `5b. muon_polar_express` (`ns = 8, l0 = 1e-4`): **`72.42 ms`** (`8.4%`, `230.2` launches; `ns = 5` is `47.50 ms`, `-24.92 ms`)
+  - `5c. muon_subspace_torch`: **`22.54 ms`** (`2.6%`, `63.4` launches; `no_torch` saves `-20.24 ms/step` — Kineto trace confirmed `CatArrayBatchedCopy` `1.70 ms` + BF16→FP32 copy `1.35 ms` + TF32 `s1688gemm` instead of BF16 `s16816gemm` Tensor Cores!)
+  - `5d. muon_normuon_equi_scatter`: **`11.26 ms`** (`1.3%`, `312.6` launches, `24.02 ms` CPU dispatch; `no_equimuon` is `-2.53 ms`)
+  - `5e. adamw_step`: **`1.05 ms`** (`0.12%`, `4.0` launches — PyTorch C++ `AdamW(fused=True)` is already optimal; no custom `AdamW` kernel needed)
+  - `6a. homeostatic_audit`: **`2.26 ms`** (`0.3%`, `23.4` launches — re-computes `_foreach_norm(muon_params)` already computed by `EquiMuon` in `5d`)
+  - `6b. ema_belay`: **`6.18 ms`** (`0.7%`, `9.8` launches — `5` `multi_tensor_apply` passes moving `~7.45 GB/step` of FP32 HBM traffic)
+- **Red Herrings Eliminated Empirically**:
+  - `synthetic_data` (`BOSBestFitStream` vs. zero-cost synthetic tensors): `+0.1%` (`864.45` vs. `863.17 ms`) — zero dataloader bottleneck.
+  - `loss_chunk_tokens = 8192` vs. `2048`: `-0.83 ms` (`-0.1%`) — `2048` is already near-optimal while saving `~0.8 GiB` peak VRAM.
+  - `torch.compile(mode="max-autotune-no-cudagraphs")` vs. `mode="default"` on `235M` Forward+Backward: `726.47 ms` vs. `728.73 ms` (`-2.26 ms` = `-0.3%`, `0` ULP identical loss).
+  - `training.deterministic: false` (`non_deterministic` ablation): `-3.85 ms` (`-1.8%`) at `47M`, `-27.26 ms` (`-4.8%`) at `110M`, and **`-11.34 ms` (`-1.3%`) at `235M`**. Because the `235M` determinism cost is only `1.3%`, `training.deterministic: true` remains the unconditional default (`0`-ULP continuation parity), with `deterministic: false` requiring an explicit YAML override.
+
+### 3.3 Approved Deterministic Fused-Kernel Implementation Plan & Mandatory GPU Gates
+
+1. **Persistent 3D Bucket State + `0-D` Tensor `@torch.compile(dynamic=False)` Fused `Muon / EquiMuon / BF16-Gram Subspace-Torch` (`5a + 5c + 5d`, currently `43.42 ms/step` & `521` launches at `235M`)**:
+   - Store `momentum_buffer` (FP32), `second_momentum_buffer` (FP32), and `torch_drift_buf` (`o_bar`, FP32) as persistent 3D `[B_shape, R, C]` bucket tensors, transparently unbinding to 2D per-parameter dicts inside `state_dict()` and stacking inside `load_state_dict()` so all pre-existing and resumed `.pt` checkpoints remain **100% bit-compatible**.
+   - Execute `Subspace-Torch` Gram projections (`o_bar_bf16 @ o_bar_bf16.mT` and `gram_hat_bf16 @ ortho_bf16`) on **BF16 Tensor Cores** while keeping `o_bar.lerp_` in FP32, pass `0-D` CPU tensor scalars (`lr_t, wd_t, momentum_t, beta2_t, carnot_c_t, step_t`) so WSD/Carnot schedules never trigger Dynamo recompiles, and use pre-allocated `baddbmm` inside `Polar Express` (`5b`).
+2. **Fused Single-Pass `(Law-12 Homeostatic WD + Elastic Belay + Neocortex EMA)` + Shared `EquiMuon` `||W_i||_F` (`6a + 6b`, currently `8.43 ms/step` at `235M`)**:
+   - Export `EquiMuon`'s already-computed total/per-matrix Frobenius norm directly to `LLMTrainer._refresh_homeostatic_norms` (zero duplicate norm scan) and fuse the three elementwise FP32 recurrences on `(W_live, W_EMA)` into a single compiled/multi-tensor pass (`7.45 GB -> 2.82 GB` HBM RMW traffic).
+3. **Mandatory Live CUDA Acceptance Gates (`RTX 4090`, `bf16`, `compile=True`, `deterministic=True`)**:
+   - **Gate 1 (`0`-ULP CUDA Stop/Resume Bit-Parity)**: Uninterrupted `0 -> 2N` vs. `0 -> N` + checkpoint save/load resume `N -> 2N` with `EquiMuon + (1-c) Trace-Norm Subspace-Torch + Homeostatic + EMA Belay + Carnot v4.3` active MUST satisfy `torch.equal` (`0` ULP) across `model_state_dict`, `live_model_state_dict`, `ema_shadow_fp32`, and `optimizer_state_dict`.
+   - **Gate 2 (Matched-Seed A/B Throughput & Trajectory Equivalence)**: Re-run `polyglot-llm profile` across `47M / 110M / 235M` + matched-seed `A` (reference) vs. `B` (fused) step-by-step loss & tensor comparison.
