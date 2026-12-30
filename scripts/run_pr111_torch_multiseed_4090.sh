@@ -26,11 +26,15 @@ for CFG in \
   CKPT_DIR="checkpoints_llm/${RUN_NAME}"
   ARCH_DIR="/run/media/th/Library/scratch/polyglot/checkpoints_llm/${RUN_NAME}"
 
-  echo "--- [$(date -Is)] Training ${RUN_NAME} ---" | tee -a "$LOG"
-  uv run polyglot-llm train --config "$CFG" --device cuda:0 2>&1 | tee -a "$LOG"
+  if [ ! -e "${CKPT_DIR}/best.pt" ]; then
+    echo "--- [$(date -Is)] Training ${RUN_NAME} ---" | tee -a "$LOG"
+    uv run polyglot-llm train --config "$CFG" --device cuda:0 2>&1 | tee -a "$LOG"
+  else
+    echo "--- [$(date -Is)] Skipping already-completed ${RUN_NAME} (${CKPT_DIR}/best.pt exists) ---" | tee -a "$LOG"
+  fi
 
   mkdir -p "$ARCH_DIR"
-  for PT in best.pt latest.pt; do
+  for PT in best.pt latest.pt best_core.pt; do
     if [ -f "${CKPT_DIR}/${PT}" ] && [ ! -L "${CKPT_DIR}/${PT}" ]; then
       ionice -c 3 cp -f "${CKPT_DIR}/${PT}" "${ARCH_DIR}/${PT}"
       rm -f "${CKPT_DIR}/${PT}"
@@ -44,8 +48,9 @@ echo "--- [$(date -Is)] Running Unified Same-GPU 2.10M VAL + 48-Matrix SVD + 5,5
 import json, math, sys, torch
 from pathlib import Path
 from polyglot.llm.checkpoint import load_llm_checkpoint
-from polyglot.llm.data import load_val_batches
-from polyglot.llm.eval import evaluate_bpb_and_calibration, evaluate_core_suite
+from polyglot.llm.data import build_fixed_eval_batches, discover_climbmix_shards
+from polyglot.llm.eval import evaluate_core_benchmark, evaluate_nll_and_bpb
+from polyglot.llm.trainer import resolve_llm_tokenizer
 
 out_dir = Path(sys.argv[1])
 dev = torch.device("cuda:0")
@@ -56,24 +61,43 @@ pairs = [
     (44, "checkpoints_llm/llm_47m_k3_global_cap_equimuon_s44_6k/best.pt", "checkpoints_llm/llm_47m_k3_equimuon_subspace_torch_tracenorm_carnot_s44_6k/best.pt"),
 ]
 
-_, tok0, cfg0, _ = load_llm_checkpoint(Path(pairs[0][1]), device="cpu", include_optimizer=False)
-val_2m = load_val_batches(cfg0.data, tok0, eval_tokens=2_097_152, device_batch_size=16)
+_, cfg0, meta0 = load_llm_checkpoint(Path(pairs[0][1]), device="cpu", include_optimizer=False)
+tok0 = resolve_llm_tokenizer(cfg0, meta0)
+_, val_shard = discover_climbmix_shards(cfg0.data.data_dir, cfg0.data.extra_data_dirs)
+num_seqs = 2_097_152 // int(cfg0.data.seq_len)
+val_2m = build_fixed_eval_batches(
+    [val_shard],
+    tok0,
+    num_sequences=num_seqs,
+    seq_len=int(cfg0.data.seq_len),
+    batch_size=16,
+    seed=0,
+)
+token_bytes = tok0.compute_token_bytes(dev)
 
 def audit_ckpt(p_str: str) -> dict:
     p = Path(p_str)
-    m, tok, cfg, meta = load_llm_checkpoint(p, device=dev, include_optimizer=False)
+    m, cfg, meta = load_llm_checkpoint(p, device=dev, include_optimizer=False)
+    tok = resolve_llm_tokenizer(cfg, meta)
     m.eval()
-    bpb_res = evaluate_bpb_and_calibration(m, val_2m, tok, device=dev, precision="bf16")
-    core_res = evaluate_core_suite(
+    bpb_res = evaluate_nll_and_bpb(
+        m,
+        val_2m,
+        token_bytes,
+        device=dev,
+        precision="bf16",
+        fit_temperature=True,
+    )
+    core_res = evaluate_core_benchmark(
         m,
         tok,
-        eval_bundle_dir=Path(cfg.data.eval_bundle_dir),
+        Path(cfg.data.eval_bundle_dir),
         device=dev,
         precision="bf16",
         max_per_task=250,
     )
-    tasks = core_res["centered_by_task"]
-    c22 = float(core_res["core_centered"])
+    tasks = core_res.centered_results
+    c22 = float(core_res.core_metric)
     c20 = sum(v for k, v in tasks.items() if k not in ("boolq", "commonsense_qa")) / 20.0
 
     sd = {k: v.detach().cpu() for k, v in m.state_dict().items()}
@@ -94,9 +118,9 @@ def audit_ckpt(p_str: str) -> dict:
     torch.cuda.empty_cache()
     return {
         "step": meta["step"],
-        "val_bpb_2m": float(bpb_res["val_bpb"]),
-        "val_nll_2m": float(bpb_res["val_loss"]),
-        "t_star": float(bpb_res["t_star"]),
+        "val_bpb_2m": float(bpb_res.bpb),
+        "val_nll_2m": float(bpb_res.nll),
+        "t_star": float(bpb_res.t_star) if bpb_res.t_star is not None else 1.0,
         "core_22": c22,
         "clean_20": c20,
         "boolq": float(tasks["boolq"]),
