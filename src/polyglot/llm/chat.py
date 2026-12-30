@@ -19,6 +19,7 @@ from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
+import inspect
 import math
 from pathlib import Path
 import re
@@ -42,12 +43,14 @@ from polyglot.llm.sft import (
     Task,
 )
 from polyglot.llm.tokenizer import LLMTokenizer
+from polyglot.model.causal import CausalCache, CausalTransformer
 
 __all__ = [
     "CHATCORE_ALL_TASKS",
     "CHATCORE_CATEGORICAL_TASKS",
     "CHATCORE_BASELINES",
     "ChatCoreEvalResult",
+    "build_default_chatcore_task",
     "format_model_arch_summary",
     "use_calculator",
     "LLMChatEngine",
@@ -275,6 +278,7 @@ class _RowGenerationState:
         "forced_tokens",
         "in_python_block",
         "python_expr_tokens",
+        "num_generated",
         "completed",
     )
 
@@ -282,11 +286,12 @@ class _RowGenerationState:
         self.forced_tokens: deque[int] = deque()
         self.in_python_block: bool = False
         self.python_expr_tokens: list[int] = []
+        self.num_generated: int = 0
         self.completed: bool = False
 
 
 class LLMChatEngine:
-    """KV-cached streaming generation engine with live Python calculator tool injection."""
+    """Unified KV-cached single-prompt streaming and multi-prompt batched generation engine."""
 
     def __init__(
         self,
@@ -295,6 +300,7 @@ class LLMChatEngine:
         *,
         device: str | torch.device | None = None,
         precision: PrecisionType | None = None,
+        compile_decode: bool | None = None,
     ) -> None:
         self.model: Any = getattr(model, "_orig_mod", model)
         self.tokenizer: LLMTokenizer = tokenizer
@@ -310,6 +316,31 @@ class LLMChatEngine:
             self.precision: PrecisionType = "fp32"
         else:
             self.precision = precision if precision is not None else "bf16"
+
+        # Enable static-shape `T = 1` compiled decode only on un-overridden `CausalTransformer`
+        # instances (preserving custom subclass `forward()` overrides in unit-test stubs).
+        self._can_static_decode: bool = (
+            isinstance(self.model, CausalTransformer)
+            and type(self.model).forward is CausalTransformer.forward
+        )
+        want_compile = (
+            (self.device.type == "cuda")
+            if compile_decode is None
+            else bool(compile_decode)
+        )
+        self.compile_decode: bool = want_compile and self._can_static_decode
+
+        try:
+            sig = inspect.signature(self.model.forward)
+            self._supports_kv_capacity: bool = (
+                "kv_cache_capacity" in sig.parameters
+                or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in sig.parameters.values()
+                )
+            )
+        except (TypeError, ValueError):
+            self._supports_kv_capacity = False
 
         self.bos_id: int = tokenizer.bos_token_id
         specials = tokenizer.special_tokens_set
@@ -379,6 +410,105 @@ class LLMChatEngine:
             return [self.bos_id, *tokens[-(max_prompt_len - 1) :]]
         return tokens[-max_prompt_len:]
 
+    def _prefill_model(
+        self,
+        prefill_inp: torch.Tensor,
+        *,
+        amp_ctx: Any,
+        kv_capacity: int,
+    ) -> tuple[torch.Tensor, Any]:
+        with amp_ctx:
+            if self._supports_kv_capacity:
+                out = self.model(
+                    prefill_inp,
+                    use_cache=True,
+                    kv_cache_capacity=kv_capacity,
+                )
+            else:
+                out = self.model(prefill_inp, use_cache=True)
+        logits_3d = out.logits if hasattr(out, "logits") else out
+        assert isinstance(logits_3d, torch.Tensor)
+        cache = getattr(out, "cache", None)
+        return logits_3d[:, -1, :], cache
+
+    def _step_model(
+        self,
+        step_inp: torch.Tensor,
+        *,
+        cache: Any,
+        amp_ctx: Any,
+        pos_vec: torch.Tensor | None,
+        arange_cap: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, Any]:
+        if (
+            self.compile_decode
+            and isinstance(cache, CausalCache)
+            and cache.has_static_buffers
+            and pos_vec is not None
+            and arange_cap is not None
+        ):
+            with amp_ctx:
+                logits_2d = self.model.decode_one_token(
+                    step_inp,
+                    cache,
+                    pos_vec=pos_vec,
+                    arange_cap=arange_cap,
+                    compile_step=True,
+                )
+            return logits_2d, cache
+
+        with amp_ctx:
+            out = self.model(step_inp, cache=cache, use_cache=True)
+        logits_3d = out.logits if hasattr(out, "logits") else out
+        assert isinstance(logits_3d, torch.Tensor)
+        return logits_3d[:, -1, :], getattr(out, "cache", None)
+
+    def _consume_generated_token(
+        self,
+        st: _RowGenerationState,
+        sampled_tok: int,
+    ) -> tuple[int, int, bool]:
+        """Advance a single row's calculator/terminal state and return `(tok, mask_val, is_terminal)`."""
+        is_forced = len(st.forced_tokens) > 0
+        mask_val = 0 if is_forced else 1
+        next_tok = st.forced_tokens.popleft() if is_forced else sampled_tok
+        st.num_generated += 1
+
+        if next_tok == self.bos_id or (
+            self.assistant_end_id is not None and next_tok == self.assistant_end_id
+        ):
+            st.completed = True
+            st.in_python_block = False
+            st.python_expr_tokens.clear()
+            return next_tok, mask_val, True
+
+        if self.python_start_id is not None and next_tok == self.python_start_id:
+            st.in_python_block = True
+            st.python_expr_tokens.clear()
+        elif (
+            self.python_end_id is not None
+            and next_tok == self.python_end_id
+            and st.in_python_block
+        ):
+            st.in_python_block = False
+            if st.python_expr_tokens:
+                expr = self.tokenizer.decode(st.python_expr_tokens)
+                calc_res = use_calculator(expr)
+                if (
+                    calc_res is not None
+                    and self.output_start_id is not None
+                    and self.output_end_id is not None
+                ):
+                    res_ids = self.tokenizer.encode(calc_res)
+                    st.forced_tokens.append(self.output_start_id)
+                    st.forced_tokens.extend(res_ids)
+                    st.forced_tokens.append(self.output_end_id)
+            st.python_expr_tokens.clear()
+        elif st.in_python_block:
+            st.python_expr_tokens.append(next_tok)
+
+        return next_tok, mask_val, False
+
     @torch.inference_mode()
     def generate(
         self,
@@ -403,6 +533,11 @@ class LLMChatEngine:
             max_new_tokens=max_new_tokens,
         )
         seq_limit = self.max_seq_len
+        kv_cap = (
+            seq_limit
+            if self.compile_decode
+            else min(seq_limit, len(eff_prompt) + max_new_tokens)
+        )
 
         was_training = bool(getattr(self.model, "training", False))
         if was_training:
@@ -413,15 +548,25 @@ class LLMChatEngine:
             rng = torch.Generator(device=self.device)
             rng.manual_seed(int(seed))
 
+        pos_vec = (
+            torch.zeros(1, dtype=torch.long, device=self.device)
+            if self.compile_decode
+            else None
+        )
+        arange_cap = (
+            torch.arange(kv_cap, dtype=torch.long, device=self.device)
+            if self.compile_decode
+            else None
+        )
+
         amp_ctx = get_autocast_context(self.device, self.precision)
         try:
             prefill_inp = torch.tensor([eff_prompt], dtype=torch.long, device=self.device)
-            with amp_ctx:
-                out = self.model(prefill_inp, use_cache=True)
-            logits_3d = out.logits if hasattr(out, "logits") else out
-            assert isinstance(logits_3d, torch.Tensor)
-            cache = getattr(out, "cache", None)
-            logits = logits_3d[:, -1, :]
+            logits, cache = self._prefill_model(
+                prefill_inp,
+                amp_ctx=amp_ctx,
+                kv_capacity=kv_cap,
+            )
 
             if num_samples > 1:
                 logits = logits.expand(num_samples, -1).contiguous()
@@ -451,50 +596,12 @@ class LLMChatEngine:
                         token_column.append(self.bos_id)
                         token_masks.append(0)
                         continue
-
-                    is_forced = len(st.forced_tokens) > 0
-                    token_masks.append(0 if is_forced else 1)
-                    next_tok = (
-                        st.forced_tokens.popleft() if is_forced else sampled_tokens[row_i]
+                    next_tok, mask_val, _ = self._consume_generated_token(
+                        st,
+                        sampled_tokens[row_i],
                     )
                     token_column.append(next_tok)
-
-                    if next_tok == self.bos_id or (
-                        self.assistant_end_id is not None
-                        and next_tok == self.assistant_end_id
-                    ):
-                        st.completed = True
-                        st.in_python_block = False
-                        st.python_expr_tokens.clear()
-                        continue
-
-                    if (
-                        self.python_start_id is not None
-                        and next_tok == self.python_start_id
-                    ):
-                        st.in_python_block = True
-                        st.python_expr_tokens.clear()
-                    elif (
-                        self.python_end_id is not None
-                        and next_tok == self.python_end_id
-                        and st.in_python_block
-                    ):
-                        st.in_python_block = False
-                        if st.python_expr_tokens:
-                            expr = self.tokenizer.decode(st.python_expr_tokens)
-                            calc_res = use_calculator(expr)
-                            if (
-                                calc_res is not None
-                                and self.output_start_id is not None
-                                and self.output_end_id is not None
-                            ):
-                                res_ids = self.tokenizer.encode(calc_res)
-                                st.forced_tokens.append(self.output_start_id)
-                                st.forced_tokens.extend(res_ids)
-                                st.forced_tokens.append(self.output_end_id)
-                        st.python_expr_tokens.clear()
-                    elif st.in_python_block:
-                        st.python_expr_tokens.append(next_tok)
+                    token_masks.append(mask_val)
 
                 yield token_column, token_masks
                 num_generated += 1
@@ -507,15 +614,345 @@ class LLMChatEngine:
                 step_inp = torch.tensor(
                     token_column, dtype=torch.long, device=self.device
                 ).unsqueeze(1)
-                with amp_ctx:
-                    out = self.model(step_inp, cache=cache, use_cache=True)
-                logits_3d = out.logits if hasattr(out, "logits") else out
-                assert isinstance(logits_3d, torch.Tensor)
-                cache = getattr(out, "cache", None)
-                logits = logits_3d[:, -1, :]
+                logits, cache = self._step_model(
+                    step_inp,
+                    cache=cache,
+                    amp_ctx=amp_ctx,
+                    pos_vec=pos_vec,
+                    arange_cap=arange_cap,
+                )
         finally:
             if was_training:
                 self.model.train()
+
+    @torch.inference_mode()
+    def generate_prompts(
+        self,
+        prompt_tokens_list: Sequence[Sequence[int]],
+        *,
+        num_samples: int = 1,
+        max_new_tokens: int = 512,
+        temperature: float = 0.0,
+        top_k: int | None = 50,
+        seed: int | None = 42,
+        batch_size: int = 32,
+    ) -> tuple[list[list[list[int]]], list[list[list[int]]]]:
+        """Decode multiple variable-length prompts in prefix-aligned KV-cached batches with active-row compaction.
+
+        Preserves exact causal token positions (`0 .. L_r - 1`) without left-padding RoPE shifts:
+        prefills `(B, L_min)` in one parallel pass, advances longer prompts through `eff_prompt[r][pos]`
+        while shorter prompts begin generating immediately, supports live per-row calculator tool
+        injection (`<|python_start|>...<|python_end|>` -> `<|output_start|>...<|output_end|>`), and
+        compacts finished rows out of the active batch (`cache.reorder_beams`).
+        """
+        if num_samples < 1:
+            raise ValueError(f"num_samples must be >= 1, got {num_samples}")
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        if temperature < 0.0:
+            raise ValueError(f"temperature must be >= 0.0, got {temperature}")
+        if not prompt_tokens_list:
+            return [], []
+
+        base_prompts: list[list[int]] = [[int(t) for t in p] for p in prompt_tokens_list]
+        if any(len(bp) == 0 for bp in base_prompts):
+            raise ValueError("Every prompt in `prompt_tokens_list` must be non-empty.")
+
+        num_prompts = len(base_prompts)
+        if max_new_tokens <= 0:
+            empty_seqs = [
+                [list(bp) for _ in range(num_samples)] for bp in base_prompts
+            ]
+            empty_masks = [
+                [[0] * len(bp) for _ in range(num_samples)] for bp in base_prompts
+            ]
+            return empty_seqs, empty_masks
+
+        eff_per_prompt = [
+            self.prepare_prompt_tokens(bp, max_new_tokens=max_new_tokens)
+            for bp in base_prompts
+        ]
+        seq_limit = self.max_seq_len
+
+        flat_jobs: list[tuple[int, int]] = [
+            (p_idx, s_idx)
+            for p_idx in range(num_prompts)
+            for s_idx in range(num_samples)
+        ]
+        total_rows = len(flat_jobs)
+        eff_bsz = int(batch_size)
+
+        # Length-bucket only when splitting across multiple mini-batches so single-batch calls
+        # preserve natural row order while multi-batch runs maximize parallel `L_min` prefill.
+        if total_rows <= eff_bsz:
+            ordered_flat = list(range(total_rows))
+        else:
+            ordered_flat = sorted(
+                range(total_rows),
+                key=lambda flat_i: len(eff_per_prompt[flat_jobs[flat_i][0]]),
+            )
+
+        all_sequences: list[list[list[int]]] = [
+            [[] for _ in range(num_samples)] for _ in range(num_prompts)
+        ]
+        all_masks: list[list[list[int]]] = [
+            [[] for _ in range(num_samples)] for _ in range(num_prompts)
+        ]
+
+        was_training = bool(getattr(self.model, "training", False))
+        if was_training:
+            self.model.eval()
+
+        rng: torch.Generator | None = None
+        if seed is not None:
+            rng = torch.Generator(device=self.device)
+            rng.manual_seed(int(seed))
+
+        pos_vec = (
+            torch.zeros(1, dtype=torch.long, device=self.device)
+            if self.compile_decode
+            else None
+        )
+        shared_arange = (
+            torch.arange(seq_limit, dtype=torch.long, device=self.device)
+            if self.compile_decode
+            else None
+        )
+
+        amp_ctx = get_autocast_context(self.device, self.precision)
+        try:
+            for chunk_start in range(0, total_rows, eff_bsz):
+                chunk_indices = ordered_flat[chunk_start : chunk_start + eff_bsz]
+                chunk_bsz = len(chunk_indices)
+
+                eff_prompts: list[list[int]] = []
+                chunk_seqs: list[list[int]] = []
+                chunk_masks: list[list[int]] = []
+                lengths: list[int] = []
+                row_max_new: list[int] = []
+
+                for flat_i in chunk_indices:
+                    p_idx, _ = flat_jobs[flat_i]
+                    bp = base_prompts[p_idx]
+                    ep = eff_per_prompt[p_idx]
+                    l_ep = len(ep)
+                    eff_prompts.append(ep)
+                    chunk_seqs.append(list(bp))
+                    chunk_masks.append([0] * len(bp))
+                    lengths.append(l_ep)
+                    row_max_new.append(
+                        min(int(max_new_tokens), max(1, seq_limit - l_ep + 1))
+                    )
+
+                l_min = min(lengths)
+                max_total_pos = max(
+                    l_r + max_n for l_r, max_n in zip(lengths, row_max_new, strict=True)
+                )
+                kv_cap = (
+                    seq_limit
+                    if self.compile_decode
+                    else min(seq_limit, max_total_pos)
+                )
+
+                prefill_inp = torch.tensor(
+                    [ep[:l_min] for ep in eff_prompts],
+                    dtype=torch.long,
+                    device=self.device,
+                )
+                logits, cache = self._prefill_model(
+                    prefill_inp,
+                    amp_ctx=amp_ctx,
+                    kv_capacity=kv_cap,
+                )
+
+                row_states = [_RowGenerationState() for _ in range(chunk_bsz)]
+                slot_map: list[int | None] = list(range(chunk_bsz))
+                cur_tensor_bsz = chunk_bsz
+                can_reorder = cache is None or hasattr(cache, "reorder_beams")
+
+                for pos in range(l_min, max_total_pos):
+                    any_needs_sample = False
+                    for r in slot_map:
+                        if (
+                            r is not None
+                            and pos >= lengths[r]
+                            and len(row_states[r].forced_tokens) == 0
+                        ):
+                            any_needs_sample = True
+                            break
+
+                    sampled_tokens = (
+                        _sample_next_tokens(
+                            logits,
+                            rng=rng,
+                            temperature=temperature,
+                            top_k=top_k,
+                        )
+                        if any_needs_sample
+                        else None
+                    )
+
+                    step_col = [self.bos_id] * cur_tensor_bsz
+                    for slot_i in range(cur_tensor_bsz):
+                        r = slot_map[slot_i]
+                        if r is None:
+                            continue
+                        if pos < lengths[r]:
+                            step_col[slot_i] = eff_prompts[r][pos]
+                            continue
+
+                        st = row_states[r]
+                        samp_tok = (
+                            sampled_tokens[slot_i]
+                            if sampled_tokens is not None
+                            else 0
+                        )
+                        next_tok, mask_val, is_terminal = self._consume_generated_token(
+                            st,
+                            samp_tok,
+                        )
+                        if is_terminal:
+                            slot_map[slot_i] = None
+                            continue
+
+                        chunk_seqs[r].append(next_tok)
+                        chunk_masks[r].append(mask_val)
+                        if st.num_generated >= row_max_new[r]:
+                            st.completed = True
+                            slot_map[slot_i] = None
+                        else:
+                            step_col[slot_i] = next_tok
+
+                    live_slots = [
+                        s for s, r in enumerate(slot_map) if r is not None
+                    ]
+                    if not live_slots or pos >= seq_limit or (pos + 1 >= max_total_pos):
+                        break
+
+                    n_live = len(live_slots)
+                    if can_reorder and n_live < cur_tensor_bsz:
+                        if not self.compile_decode:
+                            keep_idx = torch.tensor(
+                                live_slots,
+                                dtype=torch.long,
+                                device=self.device,
+                            )
+                            if cache is not None:
+                                cache = cache.reorder_beams(keep_idx)
+                            slot_map = [slot_map[s] for s in live_slots]
+                            step_col = [step_col[s] for s in live_slots]
+                            cur_tensor_bsz = n_live
+                        else:
+                            pow2_live = 1 << (n_live - 1).bit_length()
+                            if pow2_live <= cur_tensor_bsz // 4:
+                                pad_n = pow2_live - n_live
+                                select_slots = live_slots + [live_slots[0]] * pad_n
+                                keep_idx = torch.tensor(
+                                    select_slots,
+                                    dtype=torch.long,
+                                    device=self.device,
+                                )
+                                if cache is not None:
+                                    cache = cache.reorder_beams(keep_idx)
+                                slot_map = [slot_map[s] for s in live_slots] + [None] * pad_n
+                                step_col = (
+                                    [step_col[s] for s in live_slots]
+                                    + [self.bos_id] * pad_n
+                                )
+                                cur_tensor_bsz = pow2_live
+
+                    step_inp = torch.tensor(
+                        step_col, dtype=torch.long, device=self.device
+                    ).unsqueeze(1)
+                    logits, cache = self._step_model(
+                        step_inp,
+                        cache=cache,
+                        amp_ctx=amp_ctx,
+                        pos_vec=pos_vec,
+                        arange_cap=shared_arange,
+                    )
+                    can_reorder = cache is None or hasattr(cache, "reorder_beams")
+
+                for r, flat_i in enumerate(chunk_indices):
+                    p_idx, s_idx = flat_jobs[flat_i]
+                    all_sequences[p_idx][s_idx] = chunk_seqs[r]
+                    all_masks[p_idx][s_idx] = chunk_masks[r]
+        finally:
+            if was_training:
+                self.model.train()
+
+        return all_sequences, all_masks
+
+    def format_reply_tokens(
+        self,
+        generated_ids: Sequence[int],
+        *,
+        calc_inline: bool = True,
+    ) -> str:
+        """Format generated assistant token IDs into display text (with optional `[calc: expr = out]` tags)."""
+        mode = "text"
+        pending_text_ids: list[int] = []
+        py_ids: list[int] = []
+        out_ids: list[int] = []
+        chunks: list[str] = []
+
+        def _flush_text() -> None:
+            if pending_text_ids:
+                chunks.append(self.tokenizer.decode(pending_text_ids))
+                pending_text_ids.clear()
+
+        for raw_tok in generated_ids:
+            tok = int(raw_tok)
+            if tok == self.bos_id or (
+                self.assistant_end_id is not None and tok == self.assistant_end_id
+            ):
+                break
+            if self.python_start_id is not None and tok == self.python_start_id:
+                _flush_text()
+                mode = "python"
+                py_ids.clear()
+                continue
+            if (
+                self.python_end_id is not None
+                and tok == self.python_end_id
+                and mode == "python"
+            ):
+                expr_str = self.tokenizer.decode(py_ids)
+                py_ids.clear()
+                mode = "text"
+                if calc_inline:
+                    chunks.append(f" [calc: {expr_str}")
+                continue
+            if self.output_start_id is not None and tok == self.output_start_id:
+                _flush_text()
+                mode = "output"
+                out_ids.clear()
+                continue
+            if (
+                self.output_end_id is not None
+                and tok == self.output_end_id
+                and mode == "output"
+            ):
+                out_str = self.tokenizer.decode(out_ids)
+                out_ids.clear()
+                mode = "text"
+                if calc_inline:
+                    chunks.append(f" = {out_str}] ")
+                continue
+
+            if mode == "python":
+                py_ids.append(tok)
+            elif mode == "output":
+                out_ids.append(tok)
+            else:
+                pending_text_ids.append(tok)
+                piece = self.tokenizer.decode(pending_text_ids)
+                if not piece.endswith("\ufffd"):
+                    pending_text_ids.clear()
+                    chunks.append(piece)
+
+        _flush_text()
+        return "".join(chunks)
 
     def generate_batch(
         self,
@@ -843,8 +1280,9 @@ def run_generative_eval(
     top_k: int | None = 50,
     max_problems: int | None = None,
     seed: int = 42,
+    batch_size: int = 32,
 ) -> tuple[float, int, int]:
-    """Evaluate a generative chat task (`GSM8K`, `SpellingBee`, `HumanEval`) via `LLMChatEngine`."""
+    """Evaluate a generative chat task (`GSM8K`, `SpellingBee`, `HumanEval`) via batched `LLMChatEngine`."""
     total_available = len(task_object)
     num_problems = (
         total_available
@@ -854,33 +1292,37 @@ def run_generative_eval(
     if num_problems <= 0:
         return 0.0, 0, 0
 
+    conversations = [task_object[idx] for idx in range(num_problems)]
+    encoded_prompts = [tokenizer.render_for_completion(conv) for conv in conversations]
+    all_sequences, _ = engine.generate_prompts(
+        encoded_prompts,
+        num_samples=num_samples,
+        max_new_tokens=max_new_tokens,
+        temperature=temperature,
+        top_k=top_k,
+        seed=seed,
+        batch_size=max(1, int(batch_size)),
+    )
+
     num_passed = 0
-    total = 0
-    for idx in range(num_problems):
-        conv = task_object[idx]
-        encoded_prompt = tokenizer.render_for_completion(conv)
-        sequences, _ = engine.generate_batch(
-            encoded_prompt,
-            num_samples=num_samples,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            top_k=top_k,
-            seed=seed + idx,
-        )
+    for conv, encoded_prompt, sequences in zip(
+        conversations, encoded_prompts, all_sequences, strict=True
+    ):
         prefix_len = len(encoded_prompt)
         completions = [tokenizer.decode(seq[prefix_len:]) for seq in sequences]
         passed = any(bool(task_object.evaluate(conv, comp)) for comp in completions)
         num_passed += int(passed)
-        total += 1
 
+    total = num_problems
     return (num_passed / total if total > 0 else 0.0), num_passed, total
 
 
-def _build_default_chatcore_task(
+def build_default_chatcore_task(
     task_name: str,
     *,
     sft_cache_dir: str | Path,
 ) -> Task:
+    """Instantiate a canonical `ChatCORE` benchmark `Task` from cached Parquet/Arrow shards."""
     builders: dict[str, Callable[[], Task]] = {
         "ARC-Easy": partial(ARC, subset="ARC-Easy", split="test", cache_dir=sft_cache_dir),
         "ARC-Challenge": partial(
@@ -900,6 +1342,9 @@ def _build_default_chatcore_task(
     return builders[task_name]()
 
 
+_build_default_chatcore_task = build_default_chatcore_task
+
+
 def evaluate_chatcore(
     model: nn.Module,
     tokenizer: LLMTokenizer,
@@ -908,6 +1353,7 @@ def evaluate_chatcore(
     device: str | torch.device | None = None,
     precision: PrecisionType = "bf16",
     batch_size: int = 16,
+    gen_batch_size: int | None = None,
     max_cat: int = -1,
     max_gen: int = 64,
     num_samples: int = 1,
@@ -917,6 +1363,7 @@ def evaluate_chatcore(
     sft_cache_dir: str | Path = _DEFAULT_SFT_CACHE_DIR,
     task_overrides: Mapping[str, Task] | None = None,
     progress_callback: Callable[[str, float, int, int], None] | None = None,
+    compile_decode: bool | None = None,
 ) -> ChatCoreEvalResult:
     """Evaluate `ChatCORE` across categorical and generative tasks with `nanochat` centered scoring."""
     t0 = time.perf_counter()
@@ -929,6 +1376,12 @@ def evaluate_chatcore(
         tokenizer,
         device=device,
         precision=precision,
+        compile_decode=compile_decode,
+    )
+    eff_gen_bsz = (
+        max(32, int(batch_size))
+        if gen_batch_size is None
+        else max(1, int(gen_batch_size))
     )
 
     raw_results: dict[str, float] = {}
@@ -940,7 +1393,7 @@ def evaluate_chatcore(
         task_obj = (
             task_overrides[task_name]
             if (task_overrides is not None and task_name in task_overrides)
-            else _build_default_chatcore_task(task_name, sft_cache_dir=sft_cache_dir)
+            else build_default_chatcore_task(task_name, sft_cache_dir=sft_cache_dir)
         )
         if task_obj.eval_type == "categorical":
             limit = None if max_cat < 0 else int(max_cat)
@@ -964,6 +1417,7 @@ def evaluate_chatcore(
                 temperature=temperature,
                 top_k=top_k,
                 max_problems=limit,
+                batch_size=eff_gen_bsz,
             )
         else:
             raise ValueError(

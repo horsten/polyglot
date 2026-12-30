@@ -37,19 +37,42 @@ class CausalCache:
 
     self_caches: list[KVCache | None]
     seq_len: int = 0
+    capacity: int | None = None
 
     @classmethod
-    def empty(cls, n_layers: int) -> CausalCache:
+    def empty(cls, n_layers: int, *, capacity: int | None = None) -> CausalCache:
         return cls(
             self_caches=[None] * n_layers,
             seq_len=0,
+            capacity=capacity,
         )
 
+    @property
+    def has_static_buffers(self) -> bool:
+        """Return `True` when all layer caches hold pre-allocated backing `(_k_buf, _v_buf)`."""
+        if not self.self_caches:
+            return False
+        return all(
+            c is not None and c._k_buf is not None and c._v_buf is not None
+            for c in self.self_caches
+        )
+
+    def advance_static_views(self, new_seq_len: int) -> None:
+        """Update `(k, v)` slice views and cursors after an in-place static-buffer decode step."""
+        self.seq_len = int(new_seq_len)
+        for c in self.self_caches:
+            if c is not None and c._k_buf is not None and c._v_buf is not None:
+                c.k = c._k_buf[:, :, :new_seq_len, :]
+                c.v = c._v_buf[:, :, :new_seq_len, :]
+                if c._cursor is not None:
+                    c._cursor[0] = int(new_seq_len)
+
     def reorder_beams(self, beam_idx: torch.Tensor) -> CausalCache:
-        """Reorder cached key/value states across active hypotheses during beam search."""
+        """Reorder cached key/value states across active hypotheses during beam search / compaction."""
         return CausalCache(
             self_caches=[c.reorder(beam_idx) if c is not None else None for c in self.self_caches],
             seq_len=self.seq_len,
+            capacity=self.capacity,
         )
 
 
@@ -82,6 +105,7 @@ class CausalLayer(nn.Module):
         rope: RotaryEmbedding | None = None,
         kv_cache: KVCache | None = None,
         use_cache: bool = False,
+        kv_cache_capacity: int | None = None,
         attn_norm_override: nn.Module | None = None,
         ffn_norm_override: nn.Module | None = None,
     ) -> tuple[torch.Tensor, KVCache | None]:
@@ -94,10 +118,39 @@ class CausalLayer(nn.Module):
             rope=rope,
             kv_cache=kv_cache,
             use_cache=use_cache,
+            kv_cache_capacity=kv_cache_capacity,
         )
         x = x + self.resid_dropout(attn_out)
         x = x + self.resid_dropout(self.ffn(f_norm(x)))
         return x, next_cache
+
+    def forward_static_step(
+        self,
+        x: torch.Tensor,
+        *,
+        cos: torch.Tensor | None,
+        sin: torch.Tensor | None,
+        attn_mask: torch.Tensor,
+        k_buf: torch.Tensor,
+        v_buf: torch.Tensor,
+        pos_vec: torch.Tensor,
+        attn_norm_override: nn.Module | None = None,
+        ffn_norm_override: nn.Module | None = None,
+    ) -> torch.Tensor:
+        """Execute a static-shape `q_len == 1` inference decode step (`dropout = 0`)."""
+        a_norm = self.self_attn_norm if attn_norm_override is None else attn_norm_override
+        f_norm = self.ffn_norm if ffn_norm_override is None else ffn_norm_override
+        attn_out = self.self_attn.forward_static_step(
+            a_norm(x),
+            cos=cos,
+            sin=sin,
+            attn_mask=attn_mask,
+            k_buf=k_buf,
+            v_buf=v_buf,
+            pos_vec=pos_vec,
+        )
+        x = x + attn_out
+        return x + self.ffn(f_norm(x))
 
     def forward_ffn_only(
         self,
@@ -210,6 +263,7 @@ class CausalTransformer(nn.Module):
         key_padding_mask: torch.Tensor | None = None,
         cache: CausalCache | None = None,
         use_cache: bool = False,
+        kv_cache_capacity: int | None = None,
         loss_reduction: Literal["mean", "none"] = "mean",
         return_logits: bool = True,
         loss_chunk_tokens: int = 2048,
@@ -226,6 +280,7 @@ class CausalTransformer(nn.Module):
         key_padding_mask: torch.Tensor | None = None,
         cache: CausalCache | None = None,
         use_cache: bool = False,
+        kv_cache_capacity: int | None = None,
         loss_reduction: Literal["mean", "none"] = "mean",
         return_logits: bool = True,
         loss_chunk_tokens: int = 2048,
@@ -241,6 +296,7 @@ class CausalTransformer(nn.Module):
         key_padding_mask: torch.Tensor | None = None,
         cache: CausalCache | None = None,
         use_cache: bool = False,
+        kv_cache_capacity: int | None = None,
         loss_reduction: Literal["mean", "none"] = "mean",
         return_logits: bool = True,
         loss_chunk_tokens: int = 2048,
@@ -248,13 +304,18 @@ class CausalTransformer(nn.Module):
     ) -> CausalLMOutput | torch.Tensor:
         """Run causal language model forward pass (with optional KV caching and FP32 CE loss)."""
         offset = cache.seq_len if cache is not None else 0
+        eff_kv_cap = (
+            kv_cache_capacity
+            if kv_cache_capacity is not None
+            else (cache.capacity if cache is not None else None)
+        )
         x = self.token_embedding(input_ids) * self.embed_scale
         if self.input_pos is not None:
             x = self.input_pos(x, offset=offset)
         x = self.embed_dropout(x)
 
         n_eff = self.cfg.effective_layers
-        next_cache = CausalCache.empty(n_eff) if use_cache else None
+        next_cache = CausalCache.empty(n_eff, capacity=eff_kv_cap) if use_cache else None
 
         if (self.cfg.n_loops <= 1 and self.cfg.ffn_extra_loops <= 0) or len(self.layers) == 0:
             for idx, layer in enumerate(self.layers):
@@ -265,6 +326,7 @@ class CausalTransformer(nn.Module):
                     rope=self.rope,
                     kv_cache=self_kv,
                     use_cache=use_cache,
+                    kv_cache_capacity=eff_kv_cap,
                 )
                 if next_cache is not None:
                     next_cache.self_caches[idx] = new_self_kv
@@ -279,6 +341,7 @@ class CausalTransformer(nn.Module):
                 rope=self.rope,
                 kv_cache=self_kv,
                 use_cache=use_cache,
+                kv_cache_capacity=eff_kv_cap,
             )
             if next_cache is not None:
                 next_cache.self_caches[eff_idx] = new_self_kv
@@ -296,6 +359,7 @@ class CausalTransformer(nn.Module):
                             rope=self.rope,
                             kv_cache=self_kv,
                             use_cache=use_cache,
+                            kv_cache_capacity=eff_kv_cap,
                         )
                     else:
                         pair = self.loop_norms[pass_idx - 1][inner_idx]  # type: ignore[index]
@@ -305,6 +369,7 @@ class CausalTransformer(nn.Module):
                             rope=self.rope,
                             kv_cache=self_kv,
                             use_cache=use_cache,
+                            kv_cache_capacity=eff_kv_cap,
                             attn_norm_override=pair[0],  # type: ignore[index]
                             ffn_norm_override=pair[1],  # type: ignore[index]
                         )
@@ -326,6 +391,7 @@ class CausalTransformer(nn.Module):
                 rope=self.rope,
                 kv_cache=self_kv,
                 use_cache=use_cache,
+                kv_cache_capacity=eff_kv_cap,
             )
             if next_cache is not None:
                 next_cache.self_caches[eff_idx] = new_self_kv
@@ -341,6 +407,7 @@ class CausalTransformer(nn.Module):
                             rope=self.rope,
                             kv_cache=self_kv,
                             use_cache=use_cache,
+                            kv_cache_capacity=eff_kv_cap,
                         )
                     else:
                         pair = self.loop_norms[pass_idx - 1][inner_idx]  # type: ignore[index]
@@ -350,6 +417,7 @@ class CausalTransformer(nn.Module):
                             rope=self.rope,
                             kv_cache=self_kv,
                             use_cache=use_cache,
+                            kv_cache_capacity=eff_kv_cap,
                             attn_norm_override=pair[0],  # type: ignore[index]
                             ffn_norm_override=pair[1],  # type: ignore[index]
                         )
@@ -512,7 +580,8 @@ class CausalTransformer(nn.Module):
                 rng.manual_seed(int(seed))
 
             inp = torch.tensor([ids], dtype=torch.long, device=device)
-            out = self.forward(inp, use_cache=True)
+            total_cap = len(ids) + max_new_tokens
+            out = self.forward(inp, use_cache=True, kv_cache_capacity=total_cap)
             assert out.logits is not None
             cache = out.cache
             last_logits = out.logits[0, -1, :]
@@ -540,6 +609,188 @@ class CausalTransformer(nn.Module):
         finally:
             if was_training:
                 self.train()
+
+    def _forward_static_step(
+        self,
+        step_inp: torch.Tensor,
+        pos_vec: torch.Tensor,
+        arange_cap: torch.Tensor,
+        k_bufs: list[torch.Tensor],
+        v_bufs: list[torch.Tensor],
+    ) -> torch.Tensor:
+        """Pure tensor `T = 1` causal decode step with 100% static shapes for `torch.compile`."""
+        attn_mask = (arange_cap <= pos_vec)[None, None, None, :]
+        x = self.token_embedding(step_inp) * self.embed_scale
+        if self.input_pos is not None:
+            if hasattr(self.input_pos, "pe"):
+                pe_tbl: torch.Tensor = self.input_pos.pe  # type: ignore[assignment]
+                x = x + pe_tbl.index_select(1, pos_vec).to(dtype=x.dtype)
+            elif hasattr(self.input_pos, "embedding"):
+                emb_mod: nn.Embedding = self.input_pos.embedding  # type: ignore[assignment]
+                x = x + emb_mod(pos_vec).unsqueeze(0)
+
+        cos: torch.Tensor | None = None
+        sin: torch.Tensor | None = None
+        if self.rope is not None:
+            cos = self.rope.cos_cached.index_select(2, pos_vec)
+            sin = self.rope.sin_cached.index_select(2, pos_vec)
+
+        if (self.cfg.n_loops <= 1 and self.cfg.ffn_extra_loops <= 0) or len(self.layers) == 0:
+            for idx, layer in enumerate(self.layers):
+                x = layer.forward_static_step(
+                    x,
+                    cos=cos,
+                    sin=sin,
+                    attn_mask=attn_mask,
+                    k_buf=k_bufs[idx],
+                    v_buf=v_bufs[idx],
+                    pos_vec=pos_vec,
+                )
+        elif len(self.layers) >= 3:
+            eff_idx = 0
+            x = self.layers[0].forward_static_step(
+                x,
+                cos=cos,
+                sin=sin,
+                attn_mask=attn_mask,
+                k_buf=k_bufs[eff_idx],
+                v_buf=v_bufs[eff_idx],
+                pos_vec=pos_vec,
+            )
+            eff_idx += 1
+
+            n_inner = len(self.layers) - 2
+            for pass_idx in range(self.cfg.n_loops):
+                for inner_idx in range(n_inner):
+                    layer = self.layers[inner_idx + 1]
+                    if pass_idx == 0 or self.loop_norms is None:
+                        x = layer.forward_static_step(
+                            x,
+                            cos=cos,
+                            sin=sin,
+                            attn_mask=attn_mask,
+                            k_buf=k_bufs[eff_idx],
+                            v_buf=v_bufs[eff_idx],
+                            pos_vec=pos_vec,
+                        )
+                    else:
+                        pair = self.loop_norms[pass_idx - 1][inner_idx]  # type: ignore[index]
+                        x = layer.forward_static_step(
+                            x,
+                            cos=cos,
+                            sin=sin,
+                            attn_mask=attn_mask,
+                            k_buf=k_bufs[eff_idx],
+                            v_buf=v_bufs[eff_idx],
+                            pos_vec=pos_vec,
+                            attn_norm_override=pair[0],  # type: ignore[index]
+                            ffn_norm_override=pair[1],  # type: ignore[index]
+                        )
+                    eff_idx += 1
+
+            if self.cfg.ffn_extra_loops > 0 and self.ffn_loop_norms is not None:
+                for ffn_pass_idx in range(self.cfg.ffn_extra_loops):
+                    for inner_idx in range(n_inner):
+                        layer = self.layers[inner_idx + 1]
+                        fn_override = self.ffn_loop_norms[ffn_pass_idx][inner_idx]  # type: ignore[index]
+                        x = layer.forward_ffn_only(x, ffn_norm_override=fn_override)
+
+            x = self.layers[-1].forward_static_step(
+                x,
+                cos=cos,
+                sin=sin,
+                attn_mask=attn_mask,
+                k_buf=k_bufs[eff_idx],
+                v_buf=v_bufs[eff_idx],
+                pos_vec=pos_vec,
+            )
+        else:
+            eff_idx = 0
+            for pass_idx in range(self.cfg.n_loops):
+                for inner_idx, layer in enumerate(self.layers):
+                    if pass_idx == 0 or self.loop_norms is None:
+                        x = layer.forward_static_step(
+                            x,
+                            cos=cos,
+                            sin=sin,
+                            attn_mask=attn_mask,
+                            k_buf=k_bufs[eff_idx],
+                            v_buf=v_bufs[eff_idx],
+                            pos_vec=pos_vec,
+                        )
+                    else:
+                        pair = self.loop_norms[pass_idx - 1][inner_idx]  # type: ignore[index]
+                        x = layer.forward_static_step(
+                            x,
+                            cos=cos,
+                            sin=sin,
+                            attn_mask=attn_mask,
+                            k_buf=k_bufs[eff_idx],
+                            v_buf=v_bufs[eff_idx],
+                            pos_vec=pos_vec,
+                            attn_norm_override=pair[0],  # type: ignore[index]
+                            ffn_norm_override=pair[1],  # type: ignore[index]
+                        )
+                    eff_idx += 1
+            if self.cfg.ffn_extra_loops > 0 and self.ffn_loop_norms is not None:
+                for ffn_pass_idx in range(self.cfg.ffn_extra_loops):
+                    for inner_idx, layer in enumerate(self.layers):
+                        fn_override = self.ffn_loop_norms[ffn_pass_idx][inner_idx]  # type: ignore[index]
+                        x = layer.forward_ffn_only(x, ffn_norm_override=fn_override)
+
+        hidden = self.final_norm(x)
+        return self.lm_head(hidden[:, 0, :])
+
+    def decode_one_token(
+        self,
+        step_inp: torch.Tensor,
+        cache: CausalCache,
+        *,
+        pos_vec: torch.Tensor,
+        arange_cap: torch.Tensor,
+        compile_step: bool = False,
+    ) -> torch.Tensor:
+        """Decode one token (`step_inp` of shape `(B, 1)`) in-place on pre-allocated `CausalCache`."""
+        cur_pos = cache.seq_len
+        cap = int(arange_cap.size(0))
+        if self.rope is not None and cap > self.rope.max_seq_len:
+            self.rope._build_cache(max(cap, self.rope.max_seq_len * 2))
+        if self.input_pos is not None and hasattr(self.input_pos, "pe"):
+            pe_cur: torch.Tensor = self.input_pos.pe  # type: ignore[assignment]
+            if cap > pe_cur.size(1):
+                self.input_pos.pe = self.input_pos._make_table(  # type: ignore[attr-defined]
+                    max(cap, pe_cur.size(1) * 2),
+                    self.cfg.d_model,
+                    step_inp.device,
+                )
+
+        k_bufs: list[torch.Tensor] = []
+        v_bufs: list[torch.Tensor] = []
+        need_non_inf_clone = not torch.is_inference_mode_enabled()
+        for kv in cache.self_caches:
+            assert kv is not None and kv._k_buf is not None and kv._v_buf is not None
+            if need_non_inf_clone and kv._k_buf.is_inference():
+                kv._k_buf = kv._k_buf.clone()
+                kv._v_buf = kv._v_buf.clone()
+            k_bufs.append(kv._k_buf)
+            v_bufs.append(kv._v_buf)
+
+        pos_vec.fill_(cur_pos)
+        if compile_step:
+            fn = self.__dict__.get("_compiled_static_step_fn")
+            if fn is None:
+                torch._dynamo.config.cache_size_limit = max(
+                    64, torch._dynamo.config.cache_size_limit
+                )
+                fn = torch.compile(self._forward_static_step, dynamic=False)
+                self.__dict__["_compiled_static_step_fn"] = fn
+            logits_2d: torch.Tensor = fn(step_inp, pos_vec, arange_cap, k_bufs, v_bufs)
+        else:
+            logits_2d = self._forward_static_step(
+                step_inp, pos_vec, arange_cap, k_bufs, v_bufs
+            )
+        cache.advance_static_views(cur_pos + 1)
+        return logits_2d
 
     @torch.no_grad()
     def generate_batch(
@@ -607,7 +858,6 @@ class CausalTransformer(nn.Module):
                 rngs = [None] * bsz
 
             results: list[list[int]] = [list(p) for p in cleaned_prompts]
-            finished = [False] * bsz
             max_total_len = max(l + max_new_tokens for l in lengths)
 
             prefill = torch.tensor(
@@ -615,36 +865,44 @@ class CausalTransformer(nn.Module):
                 dtype=torch.long,
                 device=device,
             )
-            out = self.forward(prefill, use_cache=True)
+            out = self.forward(prefill, use_cache=True, kv_cache_capacity=max_total_len)
             assert out.logits is not None
             cache = out.cache
             last_logits = out.logits[:, -1, :]
+            active_rows = list(range(bsz))
 
             for pos in range(min_prompt_len, max_total_len):
-                next_col = [0] * bsz
-                for b in range(bsz):
-                    if pos < lengths[b]:
-                        next_col[b] = cleaned_prompts[b][pos]
-                    elif not finished[b]:
-                        if pos - lengths[b] >= max_new_tokens:
-                            finished[b] = True
-                        else:
-                            tok_id = self._sample_single_token(
-                                last_logits[b],
-                                temperature=temperature,
-                                top_k=top_k,
-                                generator=rngs[b],
-                            )
-                            if eos_id is not None and tok_id == eos_id:
-                                finished[b] = True
-                            else:
-                                results[b].append(tok_id)
-                                next_col[b] = tok_id
-                                if len(results[b]) - lengths[b] >= max_new_tokens:
-                                    finished[b] = True
+                keep_slots: list[int] = []
+                next_active_rows: list[int] = []
+                next_col: list[int] = []
 
-                if all(finished) or (pos + 1 >= max_total_len):
+                for slot_i, b in enumerate(active_rows):
+                    if pos < lengths[b]:
+                        keep_slots.append(slot_i)
+                        next_active_rows.append(b)
+                        next_col.append(cleaned_prompts[b][pos])
+                    elif pos - lengths[b] < max_new_tokens:
+                        tok_id = self._sample_single_token(
+                            last_logits[slot_i],
+                            temperature=temperature,
+                            top_k=top_k,
+                            generator=rngs[b],
+                        )
+                        if eos_id is not None and tok_id == eos_id:
+                            continue
+                        results[b].append(tok_id)
+                        if len(results[b]) - lengths[b] < max_new_tokens:
+                            keep_slots.append(slot_i)
+                            next_active_rows.append(b)
+                            next_col.append(tok_id)
+
+                if not keep_slots or (pos + 1 >= max_total_len):
                     break
+
+                if len(keep_slots) < len(active_rows) and cache is not None:
+                    keep_idx = torch.tensor(keep_slots, dtype=torch.long, device=device)
+                    cache = cache.reorder_beams(keep_idx)
+                active_rows = next_active_rows
 
                 step_inp = torch.tensor(next_col, dtype=torch.long, device=device).unsqueeze(1)
                 out = self.forward(step_inp, cache=cache, use_cache=True)

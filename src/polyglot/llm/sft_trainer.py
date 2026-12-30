@@ -52,6 +52,7 @@ from polyglot.llm.chat import (
     CHATCORE_ALL_TASKS,
     ChatCoreEvalResult,
     LLMChatEngine,
+    build_default_chatcore_task,
     evaluate_chatcore,
     format_model_arch_summary,
 )
@@ -634,6 +635,9 @@ class LLMSFTTrainer:
         self.cfg = cfg
         self.console = console or Console()
         self.chatcore_task_overrides = chatcore_task_overrides
+        self._cached_chatcore_tasks: dict[str, Task] = (
+            dict(chatcore_task_overrides) if chatcore_task_overrides is not None else {}
+        )
         self.seamless: bool = bool(self.cfg.training.seamless)
 
         if not self.cfg.training.base_checkpoint:
@@ -1728,31 +1732,39 @@ class LLMSFTTrainer:
             device=self.device,
             precision=self.precision,
         )
-        samples: list[dict[str, Any]] = []
+        valid_entries: list[tuple[str, str, list[int]]] = []
         for idx, item in enumerate(prompts):
             pid = str(item.get("id", f"sample_{idx:02d}"))
             msgs = item.get("messages")
             if not isinstance(msgs, list) or not msgs:
                 continue
-            reply_chunks: list[str] = []
-            for evt in engine.stream_reply(
-                msgs,
-                temperature=0.0,
-                top_k=1,
-                max_new_tokens=self.cfg.training.sample_max_new_tokens,
-                seed=42 + idx,
-            ):
-                if evt["kind"] == "text":
-                    reply_chunks.append(evt["text"])
-                elif evt["kind"] == "python_expr":
-                    reply_chunks.append(f" [calc: {evt['text']}")
-                elif evt["kind"] == "python_output":
-                    reply_chunks.append(f" = {evt['text']}] ")
+            conv = {"messages": [dict(m) for m in msgs]}
+            raw_prompt_ids = self.tokenizer.render_for_completion(conv)
+            valid_entries.append((pid, str(msgs[-1].get("content", "")), raw_prompt_ids))
+
+        if not valid_entries:
+            return []
+
+        all_seqs, _ = engine.generate_prompts(
+            [entry[2] for entry in valid_entries],
+            num_samples=1,
+            max_new_tokens=self.cfg.training.sample_max_new_tokens,
+            temperature=0.0,
+            top_k=1,
+            seed=42,
+            batch_size=len(valid_entries),
+        )
+        samples: list[dict[str, Any]] = []
+        for (pid, prompt_str, raw_prompt_ids), seq_group in zip(
+            valid_entries, all_seqs, strict=True
+        ):
+            gen_ids = seq_group[0][len(raw_prompt_ids) :]
+            response_text = engine.format_reply_tokens(gen_ids, calc_inline=True).strip()
             samples.append(
                 {
                     "id": pid,
-                    "prompt": str(msgs[-1].get("content", "")),
-                    "response": "".join(reply_chunks).strip(),
+                    "prompt": prompt_str,
+                    "response": response_text,
                 }
             )
         return samples
@@ -1761,6 +1773,23 @@ class LLMSFTTrainer:
         raw = self.cfg.training.chatcore_tasks
         tasks = [t.strip() for t in raw.split(",") if t.strip()]
         return tasks if tasks else list(CHATCORE_ALL_TASKS)
+
+    def _resolve_chatcore_tasks(self, task_names: Sequence[str]) -> dict[str, Task]:
+        """Resolve and cache `ChatCORE` `Task` datasets once per `LLMSFTTrainer` instance."""
+        for task_name in task_names:
+            if (
+                self.chatcore_task_overrides is not None
+                and task_name in self.chatcore_task_overrides
+            ):
+                self._cached_chatcore_tasks[task_name] = self.chatcore_task_overrides[
+                    task_name
+                ]
+            elif task_name not in self._cached_chatcore_tasks:
+                self._cached_chatcore_tasks[task_name] = build_default_chatcore_task(
+                    task_name,
+                    sft_cache_dir=self.sft_cache_dir,
+                )
+        return self._cached_chatcore_tasks
 
     def _save_checkpoints(
         self,
@@ -1997,17 +2026,43 @@ class LLMSFTTrainer:
                     if is_last_step
                     else self.cfg.training.chatcore_max_gen
                 )
+                cc_tasks = self._parse_chatcore_tasks()
+                resolved_cc_tasks = self._resolve_chatcore_tasks(cc_tasks)
+                cat_bsz = max(1, self.cfg.training.device_batch_size * 2)
+                gen_bsz = max(32, cat_bsz)
+                cc_t0 = time.perf_counter()
+                last_task_t = cc_t0
+                done_tasks = 0
+                total_tasks = len(cc_tasks)
+
+                def _on_chatcore_task(
+                    t_name: str, acc: float, n_pass: int, n_tot: int
+                ) -> None:
+                    nonlocal last_task_t, done_tasks
+                    now = time.perf_counter()
+                    dt_task = now - last_task_t
+                    dt_tot = now - cc_t0
+                    last_task_t = now
+                    done_tasks += 1
+                    self.console.print(
+                        f"  [dim]ChatCORE [{done_tasks}/{total_tasks}][/dim] "
+                        f"{t_name:<14s} {100.0 * acc:6.2f}% ({n_pass}/{n_tot}) "
+                        f"[dim]({dt_task:.1f}s | {dt_tot:.1f}s elapsed)[/dim]"
+                    )
+
                 cc_res: ChatCoreEvalResult = evaluate_chatcore(
                     self.raw_model,
                     self.tokenizer,
-                    tasks=self._parse_chatcore_tasks(),
+                    tasks=cc_tasks,
                     device=self.device,
                     precision=self.precision,
-                    batch_size=max(1, self.cfg.training.device_batch_size * 2),
+                    batch_size=cat_bsz,
+                    gen_batch_size=gen_bsz,
                     max_cat=max_cat,
                     max_gen=max_gen,
                     sft_cache_dir=self.sft_cache_dir,
-                    task_overrides=self.chatcore_task_overrides,
+                    task_overrides=resolved_cc_tasks,
+                    progress_callback=_on_chatcore_task,
                 )
                 self.best_chatcore = max(self.best_chatcore, cc_res.chatcore)
                 eval_record["chatcore"] = round(cc_res.chatcore, 6)
