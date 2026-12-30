@@ -1524,6 +1524,7 @@ def backfill_llm_core_for_runs(
         else:
             resolved_runs.append(_parse_single_llm_run(Path(item), {}, {}, []))
 
+    use_default_loader = load_llm_checkpoint is None
     loader_fn = load_llm_checkpoint
     if loader_fn is None:
         from polyglot.llm.checkpoint import load_llm_checkpoint as _default_loader
@@ -1537,6 +1538,7 @@ def backfill_llm_core_for_runs(
         eval_fn = _default_eval
 
     resolved_dev: Any = None
+    reusable_models: dict[str, Any] = {}
 
     def _get_dev() -> Any:
         nonlocal resolved_dev
@@ -1648,11 +1650,28 @@ def backfill_llm_core_for_runs(
 
             t0_eval = time.perf_counter()
             dev = _get_dev()
-            model, ckpt_cfg, meta = loader_fn(
+            loaded_model, ckpt_cfg, meta = loader_fn(
                 ckpt_path,
-                device=dev,
+                device="cpu" if use_default_loader else dev,
                 include_optimizer=False,
             )
+            if use_default_loader and isinstance(ckpt_cfg, PolyglotLLMConfig):
+                arch_key = json.dumps(ckpt_cfg.model.to_dict(), sort_keys=True)
+                cached_model = reusable_models.get(arch_key)
+                if cached_model is None:
+                    loaded_model.to(dev)
+                    loaded_model.eval()
+                    reusable_models[arch_key] = loaded_model
+                    model = loaded_model
+                    loaded_model = None
+                else:
+                    cached_model.load_state_dict(loaded_model.state_dict(), strict=True)
+                    del loaded_model
+                    loaded_model = None
+                    model = cached_model
+            else:
+                model = loaded_model
+                loaded_model = None
             if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
                 try:
                     fd = os.open(ckpt_path, os.O_RDONLY)
@@ -1746,13 +1765,16 @@ def backfill_llm_core_for_runs(
                         f"[green]COREv2={v2_s}[/green] | COREnc={nc_s} [dim]({dt_eval:.1f}s)[/dim]"
                     )
             finally:
-                del model
+                if not use_default_loader:
+                    del model
                 gc.collect()
 
         if cache_dirty:
             _save_core_backfill_cache(run.run_dir, cache)
         _merge_cached_core_backfill_into_run(run)
 
+    reusable_models.clear()
+    gc.collect()
     return stats
 
 

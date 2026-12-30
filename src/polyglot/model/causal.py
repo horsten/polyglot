@@ -106,6 +106,8 @@ class CausalLayer(nn.Module):
         kv_cache: KVCache | None = None,
         use_cache: bool = False,
         kv_cache_capacity: int | None = None,
+        position_ids: torch.Tensor | None = None,
+        attn_mask_override: torch.Tensor | None = None,
         attn_norm_override: nn.Module | None = None,
         ffn_norm_override: nn.Module | None = None,
     ) -> tuple[torch.Tensor, KVCache | None]:
@@ -119,6 +121,8 @@ class CausalLayer(nn.Module):
             kv_cache=kv_cache,
             use_cache=use_cache,
             kv_cache_capacity=kv_cache_capacity,
+            position_ids=position_ids,
+            attn_mask_override=attn_mask_override,
         )
         x = x + self.resid_dropout(attn_out)
         x = x + self.resid_dropout(self.ffn(f_norm(x)))
@@ -268,6 +272,8 @@ class CausalTransformer(nn.Module):
         return_logits: bool = True,
         loss_chunk_tokens: int = 2048,
         return_pre_norm_hidden: Literal[False] = False,
+        position_ids: torch.Tensor | None = None,
+        attn_mask_override: torch.Tensor | None = None,
     ) -> CausalLMOutput: ...
 
     @overload
@@ -285,6 +291,8 @@ class CausalTransformer(nn.Module):
         return_logits: bool = True,
         loss_chunk_tokens: int = 2048,
         return_pre_norm_hidden: Literal[True],
+        position_ids: torch.Tensor | None = None,
+        attn_mask_override: torch.Tensor | None = None,
     ) -> torch.Tensor: ...
 
     def forward(
@@ -301,6 +309,8 @@ class CausalTransformer(nn.Module):
         return_logits: bool = True,
         loss_chunk_tokens: int = 2048,
         return_pre_norm_hidden: bool = False,
+        position_ids: torch.Tensor | None = None,
+        attn_mask_override: torch.Tensor | None = None,
     ) -> CausalLMOutput | torch.Tensor:
         """Run causal language model forward pass (with optional KV caching and FP32 CE loss)."""
         offset = cache.seq_len if cache is not None else 0
@@ -311,7 +321,7 @@ class CausalTransformer(nn.Module):
         )
         x = self.token_embedding(input_ids) * self.embed_scale
         if self.input_pos is not None:
-            x = self.input_pos(x, offset=offset)
+            x = self.input_pos(x, offset=offset, position_ids=position_ids)
         x = self.embed_dropout(x)
 
         n_eff = self.cfg.effective_layers
@@ -327,6 +337,8 @@ class CausalTransformer(nn.Module):
                     kv_cache=self_kv,
                     use_cache=use_cache,
                     kv_cache_capacity=eff_kv_cap,
+                    position_ids=position_ids,
+                    attn_mask_override=attn_mask_override,
                 )
                 if next_cache is not None:
                     next_cache.self_caches[idx] = new_self_kv
@@ -342,6 +354,8 @@ class CausalTransformer(nn.Module):
                 kv_cache=self_kv,
                 use_cache=use_cache,
                 kv_cache_capacity=eff_kv_cap,
+                position_ids=position_ids,
+                attn_mask_override=attn_mask_override,
             )
             if next_cache is not None:
                 next_cache.self_caches[eff_idx] = new_self_kv
@@ -360,6 +374,8 @@ class CausalTransformer(nn.Module):
                             kv_cache=self_kv,
                             use_cache=use_cache,
                             kv_cache_capacity=eff_kv_cap,
+                            position_ids=position_ids,
+                            attn_mask_override=attn_mask_override,
                         )
                     else:
                         pair = self.loop_norms[pass_idx - 1][inner_idx]  # type: ignore[index]
@@ -370,6 +386,8 @@ class CausalTransformer(nn.Module):
                             kv_cache=self_kv,
                             use_cache=use_cache,
                             kv_cache_capacity=eff_kv_cap,
+                            position_ids=position_ids,
+                            attn_mask_override=attn_mask_override,
                             attn_norm_override=pair[0],  # type: ignore[index]
                             ffn_norm_override=pair[1],  # type: ignore[index]
                         )
@@ -392,6 +410,8 @@ class CausalTransformer(nn.Module):
                 kv_cache=self_kv,
                 use_cache=use_cache,
                 kv_cache_capacity=eff_kv_cap,
+                position_ids=position_ids,
+                attn_mask_override=attn_mask_override,
             )
             if next_cache is not None:
                 next_cache.self_caches[eff_idx] = new_self_kv
@@ -408,6 +428,8 @@ class CausalTransformer(nn.Module):
                             kv_cache=self_kv,
                             use_cache=use_cache,
                             kv_cache_capacity=eff_kv_cap,
+                            position_ids=position_ids,
+                            attn_mask_override=attn_mask_override,
                         )
                     else:
                         pair = self.loop_norms[pass_idx - 1][inner_idx]  # type: ignore[index]
@@ -418,6 +440,8 @@ class CausalTransformer(nn.Module):
                             kv_cache=self_kv,
                             use_cache=use_cache,
                             kv_cache_capacity=eff_kv_cap,
+                            position_ids=position_ids,
+                            attn_mask_override=attn_mask_override,
                             attn_norm_override=pair[0],  # type: ignore[index]
                             ffn_norm_override=pair[1],  # type: ignore[index]
                         )

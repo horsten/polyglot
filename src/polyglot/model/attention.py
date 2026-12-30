@@ -245,6 +245,8 @@ class MultiHeadAttention(nn.Module):
         kv_cache: KVCache | None = None,
         use_cache: bool = False,
         kv_cache_capacity: int | None = None,
+        position_ids: torch.Tensor | None = None,
+        attn_mask_override: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, KVCache | None]:
         """Compute attention output and optional updated `KVCache`.
 
@@ -294,7 +296,10 @@ class MultiHeadAttention(nn.Module):
             k_new = self.k_proj(x).view(bsz, q_len, self.n_kv_heads, self.head_dim).transpose(1, 2)
             v_new = self.v_proj(x).view(bsz, q_len, self.n_kv_heads, self.head_dim).transpose(1, 2)
             if rope is not None:
-                cos, sin = rope(q_len, offset=q_offset)
+                if position_ids is not None:
+                    cos, sin = rope.forward_positions(position_ids)
+                else:
+                    cos, sin = rope(q_len, offset=q_offset)
                 q = apply_rotary_pos_emb(q, cos, sin)
                 k_new = apply_rotary_pos_emb(k_new, cos, sin)
 
@@ -313,13 +318,17 @@ class MultiHeadAttention(nn.Module):
                 next_cache = None
 
         dropout_p = self.attention_dropout if self.training else 0.0
-        attn_mask, sdpa_causal = self._build_sdpa_mask(
-            q_len=q_len,
-            kv_len=k.size(2),
-            q_offset=q_offset,
-            key_padding_mask=key_padding_mask,
-            device=x.device,
-        )
+        if attn_mask_override is not None:
+            attn_mask: torch.Tensor | None = attn_mask_override
+            sdpa_causal = False
+        else:
+            attn_mask, sdpa_causal = self._build_sdpa_mask(
+                q_len=q_len,
+                kv_len=k.size(2),
+                q_offset=q_offset,
+                key_padding_mask=key_padding_mask,
+                device=x.device,
+            )
 
         attn_out = F.scaled_dot_product_attention(
             q,

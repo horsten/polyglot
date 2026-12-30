@@ -111,6 +111,31 @@ class RotaryEmbedding(nn.Module):
         sin = self.sin_cached[:, :, offset : offset + seq_len, :]
         return cos, sin
 
+    def ensure_capacity(self, needed: int) -> None:
+        """Ensure precomputed `(cos, sin)` tables cover at least `needed` positions."""
+        if needed > self.max_seq_len:
+            self._build_cache(max(needed, self.max_seq_len * 2))
+
+    def forward_positions(
+        self,
+        position_ids: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return `(cos, sin)` of shape `(batch, 1, q_len, head_dim)` for explicit `[batch, q_len]` positions."""
+        flat_pos = position_ids.reshape(-1)
+        cos = (
+            self.cos_cached[0, 0]
+            .index_select(0, flat_pos)
+            .view(*position_ids.shape, self.head_dim)
+            .unsqueeze(1)
+        )
+        sin = (
+            self.sin_cached[0, 0]
+            .index_select(0, flat_pos)
+            .view(*position_ids.shape, self.head_dim)
+            .unsqueeze(1)
+        )
+        return cos, sin
+
 
 class SinusoidalPositionalEncoding(nn.Module):
     """Fixed additive sinusoidal positional embeddings (Vaswani et al., 2017)."""
@@ -136,7 +161,16 @@ class SinusoidalPositionalEncoding(nn.Module):
             pe[:, 1::2] = torch.cos(position * div_term[: d_model // 2])
             return pe.unsqueeze(0)  # (1, seq_len, d_model)
 
-    def forward(self, x: torch.Tensor, offset: int = 0) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        offset: int = 0,
+        position_ids: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if position_ids is not None:
+            pe_tbl = self.pe[0].to(device=x.device, dtype=x.dtype)
+            pos_emb = pe_tbl.index_select(0, position_ids.reshape(-1)).view(*position_ids.shape, self.d_model)
+            return x + pos_emb
         seq_len = x.size(1)
         needed = offset + seq_len
         if needed > self.pe.size(1):
@@ -152,7 +186,14 @@ class LearnedPositionalEncoding(nn.Module):
         self.max_seq_len = max_seq_len
         self.embedding = nn.Embedding(max_seq_len, d_model)
 
-    def forward(self, x: torch.Tensor, offset: int = 0) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        offset: int = 0,
+        position_ids: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if position_ids is not None:
+            return x + self.embedding(position_ids)
         seq_len = x.size(1)
         if offset + seq_len > self.max_seq_len:
             raise ValueError(
