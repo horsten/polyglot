@@ -1,24 +1,22 @@
 # STATE.md — Live Operational Snapshot (`polyglot`)
 
-- **Updated**: `2026-12-30 16:28 +0100`
+- **Updated**: `2026-12-30 16:59 +0100`
 - **Helm Status**: **ACTIVE** (`"you have the helm"` — Orchestrator `9de72506-78f8-4195-a46a-28c60dfaf744`)
-- **Git `HEAD`**: Scoring **`PR-107` @ `60,000`** (`0.84345 bpb / 2.76922`, `CORE = 0.1801 @ 56k / 0.1729 @ 60k` — `41.7%` more token-efficient than `PR-76`!) & launching **SFT Stage 1 (`sft_chat_quick.yaml`) $\to$ Stage 2 (`sft_full_nanochat_mix.yaml`)** on RTX 5090 (`scripts/run_sft_pr107_5090.sh`)
-- **Disk Headroom**: Local NVMe `/` = **`57 GB` free** (`> 35 GB` circuit-breaker floor); Archive `/run/media/th/Library` = **`1.8 TB` free**
+- **Git `HEAD`**: Pre-registering **`PR-112a .. PR-112b`** (`WSD` Reheated SFT vs. Seamless Horizon-Free Continuous Carnot + Chef's Torch SFT) & launching **`PR-112a` (`Arm B1`: `sft_chat_quick_seamless.yaml`, `500` steps + `22`-task Base `CORE` Alignment-Tax audit)** on RTX 4090 alongside user's live `--web` chat UI!
+- **Disk Headroom**: Local NVMe `/` = **`63 GB` free** (`> 35 GB` circuit-breaker floor); Archive `/run/media/th/Library` = **`1.8 TB` free**
 
-## Active GPU Jobs (`tmux`)
+## Active GPU Jobs (`tmux` & Background)
 - **`tmux %1` — RTX 5090 (`PCI_BUS_ID=0`, `32 GB`)**:
-  - **Launching**: **`scripts/run_sft_pr107_5090.sh`** on `PR-107` (`checkpoints_llm/llm_235m_d16_k2_equimuon_chefs_torch_60k/best.pt`):
-    1. **Stage 1 (`configs/sft_chat_quick.yaml`, `500` steps, `~5–6 min`)**: Fast `SmolTalk + Identity` chat checkpoint `checkpoints_llm/sft_llm_235m_d16_k2_equimuon_chefs_torch_60k_chat_quick/best.pt` for immediate interactive chat on RTX 4090!
-    2. **Stage 2 (`configs/sft_full_nanochat_mix.yaml`, `1` full epoch, `~45 min`)**: Full `1:1` `nanochat`-parity `SmolTalk + Identity×2 + MMLU×3 + GSM8K×4 + SimpleSpelling + SpellingBee` + Python calculator + `ChatCORE`.
-- **`tmux %3` — RTX 4090 (`PCI_BUS_ID=1`, `24 GB`)**:
-  - **IDLE / Reserved for Interactive Chat (`polyglot-llm chat --device 4090`) & Live CUDA Verification of Fused 3D `EquiMuon / Subspace-Torch / EMA` Subagent (`39366672`)**.
+  - **Running (`Arm A2` — `WSD` Full Multi-Task SFT)**: `configs/sft_full_nanochat_mix.yaml` on `PR-107/best.pt` (`step ~750 / 14,285`, `step 400 ChatCORE = 0.1516`, `SpellingBee = 87.5%` calculator tool-use!).
+- **RTX 4090 (`PCI_BUS_ID=1`, `24 GB`)**:
+  - **Live `--web` Chat UI** (`1.6 GiB` VRAM, `131.4 tok/s`) + **Launching `PR-112a` (`Arm B1`: `sft_chat_quick_seamless.yaml`, `4×1024×8`, `~12.5 GiB` VRAM, `~12 min` incl. `5,500`-item Base `CORE` Alignment-Tax audit)**.
 - **`tmux %0`**: Antigravity host session (**never touch**)
 
 ## Last 3 Recorded Milestones & Verifications
-1. **`PR-107` (`234.94M d16 K* = 2` Chef's Torch Flagship @ `s = 60,000`, `3 / 5 CONFIRMED, 2 / 5 FALSIFIED`, `0 / 3` Falsification Criteria Triggered)**: **`1.05M = 0.84345 bpb / 2.76922` (`-16.05` mnats vs. `PR-102`, `-14.92` mnats vs. `PR-70`, matching `PR-76 @ 85,000` `25,000` steps / `819M` tokens early!)**, **`2.10M = 0.85102 bpb / 2.79217` (`T* = 0.985`)**, **`CORE = 0.18014 @ 56k / 0.17291 @ 60k`**, **`Clean-20 = 0.18846 @ 56k / 0.18424 @ 60k` (`> GPT-2 Medium 355M`!)**, `96-SRank = 135.26`, `L0.q SRank = 102.13`.
-2. **3-Scale Empirical RTX 4090 GPU Profile (`commit d9d815f`)**: `235M` `MFU = 65.35%`; isolated `Muon + Post-Step` (`124.3 ms/step` = `14.4%`, `788` launches/step) as the primary deterministic fusion target (`Subspace-Torch` `22.54 ms` on TF32 + FP32 stack/unbind -> BF16 Tensor Cores + persistent 3D state).
-3. **`PR-111a .. PR-111b` (`47M @ 6k` `n = 3` Residence Audit, `commit 9de13d3`)**: `3 / 3` seeds improved `2.10M` `VAL` NLL (`-1.05 ± 0.32` mnats, $t_2 = -3.270, p = 0.0822$, `5.9 × τ_333` active residence vs. `149 × τ_333` in `PR-107`).
+1. **Live RTX 4090 Verification of Fused 3D `EquiMuon / BF16-Subspace-Torch / EMA` Kernels (`commit 884d836` in verified branch)**: **Gate 1 PASS** (`230/230` tensors `0` ULP CUDA stop/resume parity, `0` Dynamo recompiles); **Gate 2 PASS** (`235M`: `-37.93 ms/step`, `Muon 1.40×` faster / non-PE `4.19×` faster, `Post-Step 2.00×` faster, `+0.00 GiB` VRAM, `W_EMA cos = 1.00000000` — ready to merge at clean `tmux` turnover & validate on `step_056000.pt → 60,000` replay!).
+2. **`PR-107` (`234.94M d16 K* = 2` Chef's Torch Flagship @ `s = 60,000`, `commit 9512a89`) + Central `docs/LEADERBOARD.md` (`commit 5a9d36c`)**: **`0.84345 bpb / 2.76922` (`-16.05` mnats vs. `PR-102`, `41.7%` faster than `PR-76 @ 85k`)**, **`CORE = 0.1801 @ 56k / 0.1729 @ 60k`** (`Clean-20 = 0.1885 > GPT-2 Med 355M`).
+3. **Stage-1 `WSD` SFT (`Arm A1`, `500` steps) Completed & Stage-2 (`Arm A2`) Hit `87.5%` `SpellingBee` Calculator Mastery by `step 400`**.
 
 ## Queued Next
-- **`~16:34 +0100`**: Verify **`sft_chat_quick` (`Stage 1`) completion** so user can chat interactively immediately (`polyglot-llm chat -k checkpoints_llm/sft_llm_235m_d16_k2_equimuon_chefs_torch_60k_chat_quick/best.pt [--web]`), AND run live RTX 4090 CUDA `0`-ULP stop/resume & A/B throughput gates when subagent `39366672` finishes!
-- **Post-SFT**: Replay **`step_056000.pt → 60,000`** on RTX 5090 under the verified fused optimizer kernels to confirm `val_bpb` / `CORE` trajectory parity + live speedup, then extend **`PR-107` `60k → 180k`**!
+- **`~17:12 +0100`**: Score **`PR-112a` (`Arm A1 WSD` vs. `Arm B1 Seamless Horizon-Free` @ `step = 500`)** on `22`-task Base `CORE` Alignment Tax, `SmolTalk` `val_bpb`, and live probes (`Newton's first law` & `52 → 53 birthday puzzle`), then launch **`PR-112b` (`Arm B2`: `sft_full_nanochat_mix_seamless.yaml`, `2,400` steps)**!
+- **Post-SFT**: Merge verified Fused 3D `EquiMuon / Subspace-Torch / EMA` (`884d836`), replay **`step_056000.pt → 60,000`** on RTX 5090, and extend **`PR-107` `60k → 180k`**!
