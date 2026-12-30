@@ -1,11 +1,26 @@
 # Polyglot — Horizon-Free Looped Transformers (`polyglot-llm` & `da <-> en` NMT)
 
-A modular, from-scratch PyTorch research & engineering codebase exploring **recursive Picard-looped Transformer architectures** (`Prelude + Core × K + Coda`), **thermodynamic optimizer physics** (`HybridMuonAdamW` with `Polar Express`, `NorMuon`, `EquiMuon`, `(1 - c)` Trace-Normalized Convex Subspace-Torch *"Chef's Torch"*, `Law-12` Homeostatic Sphere-Cap Weight Decay, `Neocortex` FP32 EMA Moving-Belay, and Closed-Loop `Carnot` Thermal-Gap Control), **Seamless Horizon-Free Continuous SFT**, and **Edge-CPU `INT8`/`INT4` Deployment** on a dual-GPU workstation (`RTX 5090` + `RTX 4090`).
+## Introduction & Research Philosophy
 
-Central documentation & scoreboards:
-- **[docs/LEADERBOARD.md](docs/LEADERBOARD.md)** — Central flagship scoreboard comparing `polyglot-llm` (`val_bpb`, **`COREv2`**, **`COREnc`**, `ChatCORE`) and `da <-> en` Seq2Seq NMT (`TEST` NLL/BLEU, Edge-CPU `INT8`/`INT4`) against Karpathy `nanochat` and OpenAI `GPT-2` (`124M`–`1.5B`).
-- **[docs/EXECUTIVE_SUMMARY.md](docs/EXECUTIVE_SUMMARY.md)** — Headline quantitative milestones, canonical production recipes, and qualitative breakthroughs.
-- **[docs/OPTIMIZER_LAWS_AND_DYNAMICS.md](docs/OPTIMIZER_LAWS_AND_DYNAMICS.md)** — Theoretical monograph & derived dynamical laws (`Laws 1–13`, multilinear `EquiMuon` equipartition, and `Subspace-Torch` Riemannian conductance).
+**Polyglot** started as an experimental laboratory to research architectural and optimizer improvements for compact Transformers — initially focusing on a small, high-efficiency bidirectional **Danish ↔ English (`da <-> en`) Seq2Seq machine translation** model, and later evolving into a full **open-domain causal LLM (`polyglot-llm`)** and **Seamless Horizon-Free SFT** stack as the underlying mathematical laws proved architecture-agnostic.
+
+### Why Begin With Compact Bilingual Seq2Seq (`26M–119M`)?
+At `26M–60M` parameters on a richly inflected language pair featuring V2 syntactic inversion, lexical polysemy, and non-compositional cultural idioms, full training runs complete in a couple of hours on a single GPU, held-out test cross-entropy (`NLL`) resolves differences below a single millinat across paired seeds, and internal training pathologies — singular-spectrum collapse, rare-subword embedding erosion, logit inverse-temperature drift, or bulk syntactic habits overwriting low-frequency relational circuits — surface immediately in concrete translations.
+
+### From Empirical Anomalies to Transferable Dynamical Laws
+Under a strict Zero-HARKing pre-registration discipline (`[PRE-REG]` committed to Git before every experiment in [docs/RESEARCH_LOG.md](docs/RESEARCH_LOG.md)), `110+` controlled runs on the Seq2Seq testbed uncovered a cohesive set of architectural and thermodynamic training mechanisms:
+1. **Zero-Parameter Recursive Picard Looping (`Prelude + Core × K + Coda`)**: Reusing L2-resident core Transformer blocks across $K$ passes with untied per-pass `RMSNorm` gains, yielding a **`> 2×` effective circuit-capacity multiplier** at `68%–74%` BF16 Tensor Core MFU with zero extra matrix memory and zero extra encoder cost during autoregressive decoding.
+2. **Horizon-Free Thermodynamic Control (`Carnot` + `Neocortex` Elastic Belay + `Law-12` Homeostatic Sphere-Caps)**: Replacing fixed-horizon `max_steps` schedules (`WSD` / cosine) and manual per-depth weight-decay sweeps with a closed-loop controller driven strictly by the live thermal loss gap ($\mathcal{L}_{\text{live}} - \mathcal{L}_{\text{EMA}}$) on a tiny carved-out training monitor (`0` validation bits), paired with dead-zone Frobenius sphere caps that stabilize multi-epoch matrix gauges without decaying rare BPE token embeddings toward zero.
+3. **Multilinear Spectral Equipartition & Selective Subspace Protection (`EquiMuon` + *"Chef's Torch"*)**: Matching per-step angular velocity across `2`-way (`ReLU²`) and `3`-way (`SwiGLU`) matrix products from initialization (`EquiMuon`, boosting both `FP32` generalization and `INT8`/`INT4` activation outlier resilience), and applying an SVD-free `(1 - c)` Trace-Normalized Convex Subspace-Torch (*"Chef's Torch"*) that damps high-frequency Hessian ravine bounce while keeping actively drifting low-frequency reasoning subspaces warm so fragile compositional circuits are not prematurely vitrified or overwritten.
+
+### Evolution to Open-Domain Causal LLMs & The Single-Consumer-GPU Efficiency Thesis
+When we tested these laws on **open-domain causal LLM pretraining (`polyglot-llm` on `ClimbMix-400B`, `47M`–`235M` parameters)** and **Seamless Horizon-Free Continuous SFT**, they transferred directly (`Laws 8b–15`):
+- Where datacenter speedruns (such as upstream `karpathy/nanochat` on `8×H100` `640 GB` nodes) optimize wall-clock hours to a target `CORE` score by trading large parameter and memory footprints (`~503M–1.16B` total parameters with untied heads and alternating value-embedding tables) for cluster throughput, **Polyglot pursues the single-GPU efficiency frontier**: optimizing the architecture, optimizer physics, and fused training/evaluation kernels so that **comparable or superior reasoning (`COREv2` / `COREnc` / `ChatCORE`) can be trained from scratch on a single consumer GPU (`1× RTX 5090` / `RTX 4090`) at single-session timescales (`~21 min` to `< 12h`, `~14 GiB` VRAM, `< 6 kWh`) with `2.1×–3.7×` fewer parameters** — and quantized down to `13–25 MiB` `INT4`/`INT8` artifacts running at `150–236 tok/s` on low-power edge CPUs.
+
+### Central Documentation & Scoreboards
+- **[docs/LEADERBOARD.md](docs/LEADERBOARD.md)** — Central flagship scoreboard comparing `polyglot-llm` (`val_bpb`, **`COREv2`**, **`COREnc`**, `ChatCORE`) and `da <-> en` Seq2Seq NMT (`TEST` NLL/BLEU, Edge-CPU `INT8`/`INT4`) against upstream Karpathy `nanochat` and OpenAI `GPT-2` (`124M`–`1.5B`).
+- **[docs/EXECUTIVE_SUMMARY.md](docs/EXECUTIVE_SUMMARY.md)** — Headline quantitative milestones, canonical production recipes, and verbatim qualitative breakthroughs across both lanes.
+- **[docs/OPTIMIZER_LAWS_AND_DYNAMICS.md](docs/OPTIMIZER_LAWS_AND_DYNAMICS.md)** — Theoretical monograph & derived dynamical laws (`Laws 1–16`, multilinear `EquiMuon` equipartition, and `Subspace-Torch` Riemannian conductance).
 - **[docs/RESEARCH_LOG.md](docs/RESEARCH_LOG.md)** — Strictly append-only pre-registered (`[PRE-REG]` → `[OUTCOME]`) experimental ledger (`PR-01` through `PR-112+`).
 
 ---
@@ -103,7 +118,7 @@ uv run polyglot prepare --config configs/default_60m.yaml
 # 4. Train, evaluate, quantize to INT8/INT4, & translate
 uv run polyglot train --config configs/default_60m.yaml
 uv run polyglot evaluate --checkpoint checkpoints/default_60m/best.pt --split test --beams 4
-uv run polyglot quantize checkpoints/edge_26m/best.pt -o edge_26m_int8.pt --mode int8
+uv run polyglot quantize -k checkpoints/edge_26m/best.pt -o edge_26m_int8.pt --bits 8
 uv run polyglot translate -k edge_26m_int8.pt --device cpu "Rødgrød med fløde er en klassisk dansk sommerdessert."
 
 # 5. Run the test suite
