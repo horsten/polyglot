@@ -631,31 +631,9 @@ class Trainer:
             self.model.train()
             del w_src, w_mask, w_tgt, w_lbl, w_loss
 
-            # Warm up compiled 3D orthogonalizer for each unique matrix shape group without stepping weights
+            # Warm up compiled 3D Muon bucket kernels for each unique matrix shape group without stepping weights
             if self.cfg.optim.muon_backend == "custom" and self.optimizer.routing.muon_params:
-                use_fp64 = self.cfg.optim.muon_fp64
-                ortho_dtype = torch.float64 if use_fp64 else torch.bfloat16
-                ortho_eps = 1e-16 if use_fp64 else 1e-7
-                shape_counts: dict[tuple[torch.Size, torch.dtype], int] = {}
-                for p in self.optimizer.routing.muon_params:
-                    in_dtype = torch.float64 if use_fp64 else p.dtype
-                    key = (p.shape, in_dtype)
-                    shape_counts[key] = shape_counts.get(key, 0) + 1
-                with torch.no_grad():
-                    for (shape, in_dtype), count in shape_counts.items():
-                        dummy = torch.randn((count, *shape), device=self.device, dtype=in_dtype)
-                        _ = _run_orthogonalizer(
-                            dummy,
-                            method=self.cfg.optim.muon_ortho,
-                            steps=self.cfg.optim.muon_ns_steps,
-                            eps=ortho_eps,
-                            dtype=ortho_dtype,
-                            fp64_stages=self.cfg.optim.muon_fp64_stages,
-                            fp64_square_only=self.cfg.optim.muon_fp64_square_only,
-                            tikhonov_gate=self.cfg.optim.muon_tikhonov_gate,
-                            use_compile=True,
-                        )
-                        del dummy
+                self.optimizer.warmup_compile()
 
             torch.cuda.synchronize(self.device)
             torch.cuda.empty_cache()

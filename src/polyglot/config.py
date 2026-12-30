@@ -220,6 +220,7 @@ class OptimConfig:
     muon_torch_carnot_coupled: bool = False
     muon_torch_trace_norm: bool = False
     muon_torch_alpha: float = 0.65
+    muon_fused_step: bool = True
     muon_fp64: bool = False
     muon_fp64_stages: int | None = None
     muon_fp64_square_only: bool = True
@@ -336,6 +337,10 @@ class OptimConfig:
         if not isinstance(self.muon_torch_trace_norm, bool):
             raise ValueError(
                 f"muon_torch_trace_norm must be a bool, got {self.muon_torch_trace_norm!r}"
+            )
+        if not isinstance(self.muon_fused_step, bool):
+            raise ValueError(
+                f"muon_fused_step must be a bool, got {self.muon_fused_step!r}"
             )
         if (
             isinstance(self.muon_torch_alpha, bool)

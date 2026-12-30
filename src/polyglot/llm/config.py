@@ -347,6 +347,7 @@ class LLMTrainingConfig:
     precision: PrecisionType = "bf16"
     compile: bool = True
     deterministic: bool = True  # Enforce bitwise-deterministic CUDA/Inductor kernels for bit-exact stop/resume parity
+    fused_post_step: bool = True  # Fuse Law-12 Homeostatic WD + Elastic Belay + Neocortex FP32 EMA into a single pass
     max_steps: int = 10_000
     device_batch_size: int = 32  # Sequences per micro-batch; tokens/step = device_batch_size * seq_len * grad_accum_steps
     grad_accum_steps: int = 1
@@ -414,6 +415,10 @@ class LLMTrainingConfig:
     def __post_init__(self) -> None:
         if self.precision not in ("bf16", "fp16", "fp32"):
             raise ValueError(f"Unsupported precision: {self.precision!r}")
+        if not isinstance(self.fused_post_step, bool):
+            raise ValueError(
+                f"fused_post_step must be a bool, got {self.fused_post_step!r}"
+            )
         if self.device_batch_size < 1:
             raise ValueError(f"device_batch_size must be >= 1, got {self.device_batch_size}")
         if self.grad_accum_steps < 1:

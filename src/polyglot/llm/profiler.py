@@ -525,7 +525,7 @@ class _PhaseTimer:
 def _make_instrumented_muon_step(
     timer_getter: Callable[[], _PhaseTimer | None],
 ) -> Callable[..., float | None]:
-    """Build an instance-bound `Muon.step` matching `Muon.step` bit-for-bit while timing 5a..5d."""
+    """Build an instance-bound `Muon.step` delegating to `Muon._step_impl(..., timer=timer)`."""
 
     def _profiled_step(
         self: Muon,
@@ -534,376 +534,7 @@ def _make_instrumented_muon_step(
         timer = timer_getter()
         if timer is None:
             return Muon.step(self, closure)  # type: ignore[arg-type]
-
-        loss: float | None = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-
-        with torch.no_grad():
-            for group in self.param_groups:
-                with timer.span("muon_stack_momentum"):
-                    lr: float = group["lr"]
-                    wd: float = group["weight_decay"]
-                    momentum: float = group["momentum"]
-                    nesterov: bool = group["nesterov"]
-                    ns_steps: int = group["ns_steps"]
-                    pe_l0: str = str(group.get("pe_l0", _PE_DEFAULT_L0))
-                    eps: float = group["eps"]
-                    lr_scale_mode = group["lr_scale"]
-                    ortho_method = group.get("ortho_method", "newton_schulz")
-                    use_normuon: bool = group.get("normuon", False)
-                    beta2: float = group.get("beta2", 0.9)
-                    use_cautious: bool = group.get("cautious_wd", False)
-                    use_fp64: bool = bool(group.get("fp64", False))
-                    fp64_stages: int | None = group.get("fp64_stages", None)
-                    fp64_square_only: bool = bool(group.get("fp64_square_only", True))
-                    tikhonov_gate: float = float(group.get("tikhonov_gate", 0.0))
-                    coherence_gamma: float = float(group.get("coherence_gamma", 0.0))
-                    coherence_min_mult: float = float(group.get("coherence_min_mult", 0.08))
-                    use_equipartition: bool = bool(group.get("equipartition", False))
-                    use_subspace_torch: bool = bool(group.get("subspace_torch", False))
-                    torch_beta: float = float(group.get("torch_beta", 0.99))
-                    torch_simmer: float = float(group.get("torch_simmer", 0.55))
-                    torch_gain: float = float(group.get("torch_gain", 2.50))
-                    torch_normalize_rms: bool = bool(group.get("torch_normalize_rms", False))
-                    torch_trace_norm: bool = bool(group.get("torch_trace_norm", False))
-                    torch_alpha: float = float(group.get("torch_alpha", 0.65))
-                    torch_carnot_coupled: bool = bool(group.get("torch_carnot_coupled", False))
-                    torch_carnot_c: float = float(group.get("torch_carnot_c", 0.0))
-                    compile_ns: bool = group.get("compile_ns", True)
-                    ortho_dtype = torch.float64 if use_fp64 else torch.bfloat16
-                    sec_dtype = torch.float64 if use_fp64 else torch.float32
-                    eff_eps = min(eps, 1e-16) if use_fp64 else eps
-
-                    buckets: dict[
-                        tuple[torch.Size, torch.dtype, torch.device],
-                        tuple[
-                            list[torch.Tensor],
-                            list[torch.Tensor],
-                            list[torch.Tensor],
-                            list[torch.Tensor],
-                            list[bool],
-                            list[torch.Tensor],
-                            list[int],
-                            list[torch.Tensor],
-                            list[int],
-                        ],
-                    ] = {}
-
-                    for p in group["params"]:
-                        if p.grad is None:
-                            continue
-                        state = self.state[p]
-                        buf_dtype = torch.float64 if use_fp64 else p.dtype
-                        if "momentum_buffer" not in state:
-                            state["momentum_buffer"] = torch.zeros_like(p, dtype=buf_dtype)
-                        elif state["momentum_buffer"].dtype != buf_dtype:
-                            state["momentum_buffer"] = state["momentum_buffer"].to(dtype=buf_dtype)
-
-                        if coherence_gamma > 0.0:
-                            if "grad_sq_ema" not in state:
-                                state["grad_sq_ema"] = torch.zeros(
-                                    (), device=p.device, dtype=torch.float32
-                                )
-                            state["coherence_steps"] = int(state.get("coherence_steps", 0)) + 1
-
-                        is_new_sec = False
-                        if use_normuon:
-                            if "second_momentum_buffer" not in state:
-                                sec_shape = (
-                                    (p.size(0), 1)
-                                    if p.size(0) >= p.size(1)
-                                    else (1, p.size(1))
-                                )
-                                state["second_momentum_buffer"] = torch.zeros(
-                                    sec_shape, device=p.device, dtype=sec_dtype
-                                )
-                                is_new_sec = True
-                            elif state["second_momentum_buffer"].dtype != sec_dtype:
-                                state["second_momentum_buffer"] = state[
-                                    "second_momentum_buffer"
-                                ].to(dtype=sec_dtype)
-
-                        pre_torch_steps = 0
-                        if use_subspace_torch:
-                            if "torch_drift_buf" not in state:
-                                state["torch_drift_buf"] = torch.zeros_like(p, dtype=sec_dtype)
-                            elif state["torch_drift_buf"].dtype != sec_dtype:
-                                state["torch_drift_buf"] = state["torch_drift_buf"].to(
-                                    dtype=sec_dtype
-                                )
-                            pre_torch_steps = int(state.get("torch_steps", 0))
-                            state["torch_steps"] = pre_torch_steps + 1
-
-                        key = (p.shape, p.dtype, p.device)
-                        if key not in buckets:
-                            buckets[key] = ([], [], [], [], [], [], [], [], [])
-                        (
-                            p_list,
-                            g_list,
-                            b_list,
-                            s_list,
-                            new_list,
-                            v_list,
-                            cstep_list,
-                            t_list,
-                            tstep_list,
-                        ) = buckets[key]
-                        p_list.append(p)
-                        g_list.append(p.grad)
-                        b_list.append(state["momentum_buffer"])
-                        if use_normuon:
-                            s_list.append(state["second_momentum_buffer"])
-                            new_list.append(is_new_sec)
-                        if coherence_gamma > 0.0:
-                            v_list.append(state["grad_sq_ema"])
-                            cstep_list.append(int(state["coherence_steps"]))
-                        if use_subspace_torch:
-                            t_list.append(state["torch_drift_buf"])
-                            tstep_list.append(pre_torch_steps)
-
-                equi_r_eff: torch.Tensor | None = None
-                equi_scale_prefix: torch.Tensor | None = None
-                bucket_slices: dict[
-                    tuple[torch.Size, torch.dtype, torch.device], tuple[int, int]
-                ] = {}
-                if use_equipartition and buckets:
-                    with timer.span("muon_normuon_equi_scatter"):
-                        all_active_ps: list[torch.Tensor] = []
-                        u0_sq_sum = 0.0
-                        for b_key, b_tuple in buckets.items():
-                            b_ps = b_tuple[0]
-                            b_len = len(b_ps)
-                            s_idx = len(all_active_ps)
-                            all_active_ps.extend(b_ps)
-                            bucket_slices[b_key] = (s_idx, s_idx + b_len)
-                            b_shape = b_key[0]
-                            b_dmin = min(int(b_shape[0]), int(b_shape[1]))
-                            b_lr_scale = compute_muon_lr_scale(b_shape, lr_scale_mode)
-                            u0_sq_sum += b_len * (b_lr_scale * b_lr_scale * b_dmin)
-                        u0_total = math.sqrt(u0_sq_sum)
-                        m_count = len(all_active_ps)
-                        norm_dtype = torch.float64 if use_fp64 else torch.float32
-                        raw_norms = torch._foreach_norm(all_active_ps)  # pyright: ignore[reportPrivateImportUsage]
-                        if raw_norms[0].dtype == norm_dtype and all(
-                            n.dtype == norm_dtype for n in raw_norms
-                        ):
-                            r_vec = torch.stack(raw_norms)
-                        else:
-                            r_vec = torch.stack([n.to(dtype=norm_dtype) for n in raw_norms])
-                        r_raw = torch.linalg.vector_norm(r_vec)
-                        floor_val = (1e-4 / math.sqrt(m_count)) * r_raw.clamp_min(1e-12)
-                        equi_r_eff = torch.maximum(r_vec, floor_val)
-                        r_tot_eff = torch.linalg.vector_norm(equi_r_eff).clamp_min(1e-12)
-                        equi_scale_prefix = (lr * u0_total) / r_tot_eff
-
-                for b_key, (
-                    ps,
-                    gs,
-                    bufs,
-                    sec_bufs,
-                    sec_is_new,
-                    v_bufs,
-                    cstep_list,
-                    t_bufs,
-                    tstep_list,
-                ) in buckets.items():
-                    shape, dtype, _device = b_key
-                    with timer.span("muon_stack_momentum"):
-                        buf_dtype = torch.float64 if use_fp64 else dtype
-                        gs_acc = [
-                            g.to(dtype=buf_dtype) if g.dtype != buf_dtype else g for g in gs
-                        ]
-                        _foreach_mul_(bufs, momentum)
-                        _foreach_add_(bufs, gs_acc)
-                        update_inputs = (
-                            _foreach_add(gs_acc, bufs, alpha=momentum) if nesterov else bufs
-                        )
-                        stacked = torch.stack(update_inputs, dim=0)
-
-                    with timer.span("muon_polar_express"):
-                        ortho_3d = _run_orthogonalizer(
-                            stacked,
-                            method=ortho_method,
-                            steps=ns_steps,
-                            pe_l0=pe_l0,
-                            eps=eff_eps,
-                            dtype=ortho_dtype,
-                            fp64_stages=fp64_stages,
-                            fp64_square_only=fp64_square_only,
-                            tikhonov_gate=tikhonov_gate,
-                            use_compile=compile_ns,
-                        )
-
-                    if use_normuon and sec_bufs:
-                        with timer.span("muon_normuon_equi_scatter"):
-                            red_dim = -1 if shape[0] >= shape[1] else -2
-                            red_size = shape[red_dim]
-                            clamp_floor = 1e-20 if use_fp64 else 1e-10
-                            v_mean = (
-                                ortho_3d.to(sec_dtype).square().mean(dim=red_dim, keepdim=True)
-                            )
-                            v_norm = (v_mean.sum(dim=(-2, -1), keepdim=True) * red_size).sqrt()
-
-                            sec_stack = torch.stack(sec_bufs, dim=0)
-                            if all(sec_is_new):
-                                sec_stack.copy_(v_mean)
-                            else:
-                                sec_stack.lerp_(v_mean, 1.0 - beta2)
-                            _foreach_copy_(sec_bufs, list(sec_stack.unbind(dim=0)))
-
-                            step_size = sec_stack.clamp_min(clamp_floor).rsqrt()
-                            scaled_sq = (v_mean * red_size) * step_size.square()
-                            v_norm_new = scaled_sq.sum(dim=(-2, -1), keepdim=True).sqrt()
-                            final_scale = step_size * (
-                                v_norm / v_norm_new.clamp_min(clamp_floor)
-                            )
-                            ortho_3d = ortho_3d * final_scale.to(ortho_3d.dtype)
-
-                    if use_subspace_torch and t_bufs:
-                        with timer.span("muon_subspace_torch"):
-                            o_bar_stack = torch.stack(t_bufs, dim=0)
-                            ortho_3d = apply_subspace_torch_batched(
-                                ortho_3d,
-                                o_bar_stack,
-                                steps=tstep_list,
-                                beta=torch_beta,
-                                simmer=torch_simmer,
-                                gain=torch_gain,
-                                normalize_rms=torch_normalize_rms,
-                                norm_eps=1e-16 if use_fp64 else 1e-8,
-                                trace_norm=torch_trace_norm,
-                                alpha=torch_alpha,
-                                carnot_coupled=torch_carnot_coupled,
-                                carnot_c=torch_carnot_c,
-                            )
-                            _foreach_copy_(t_bufs, list(o_bar_stack.unbind(dim=0)))
-
-                    with timer.span("muon_normuon_equi_scatter"):
-                        alpha_coh: torch.Tensor | None = None
-                        if coherence_gamma > 0.0 and v_bufs:
-                            g_sq = torch.stack(
-                                [g.float().pow(2).sum() for g in gs_acc], dim=0
-                            )
-                            b_sq = torch.stack([b.float().pow(2).sum() for b in bufs], dim=0)
-                            v_stack = torch.stack(v_bufs, dim=0)
-                            v_stack.mul_(momentum * momentum).add_(g_sq)
-                            _foreach_copy_(v_bufs, list(v_stack.unbind(dim=0)))
-                            snr = (b_sq / (v_stack + 1e-30) - 1.0).clamp_min(0.0)
-                            raw_coh = (snr / (coherence_gamma + snr)).clamp(
-                                min=coherence_min_mult, max=1.0
-                            )
-                            min_cstep = min(cstep_list) if cstep_list else 25
-                            if min_cstep < 25:
-                                boot_floor = torch.tensor(
-                                    [max(0.0, 1.0 - s / 25.0) for s in cstep_list],
-                                    device=raw_coh.device,
-                                    dtype=raw_coh.dtype,
-                                )
-                                raw_coh = torch.maximum(raw_coh, boot_floor)
-                            alpha_coh = raw_coh.view(-1, 1, 1)
-                            ortho_3d = ortho_3d * alpha_coh.to(ortho_3d.dtype)
-
-                        if not use_equipartition:
-                            effective_lr = lr * compute_muon_lr_scale(shape, lr_scale_mode)
-                            if use_fp64 and dtype != torch.float64:
-                                p_stack = torch.stack(ps, dim=0).to(torch.float64)
-                                g_cast = ortho_3d.to(torch.float64)
-                                wd_factor = (
-                                    (lr * wd) * alpha_coh.to(torch.float64)
-                                    if alpha_coh is not None
-                                    else (lr * wd)
-                                )
-                                if use_cautious and wd != 0.0:
-                                    mask = (g_cast * p_stack) >= 0
-                                    p_stack.sub_(
-                                        effective_lr * g_cast + wd_factor * p_stack * mask
-                                    )
-                                else:
-                                    if wd != 0.0:
-                                        p_stack.mul_(1.0 - wd_factor)
-                                    p_stack.add_(g_cast, alpha=-effective_lr)
-                                _foreach_copy_(ps, list(p_stack.to(dtype).unbind(dim=0)))
-                            elif (use_cautious or alpha_coh is not None) and wd != 0.0:
-                                p_stack = torch.stack(ps, dim=0)
-                                g_cast = ortho_3d.to(dtype)
-                                wd_factor = (
-                                    (lr * wd) * alpha_coh.to(p_stack.dtype)
-                                    if alpha_coh is not None
-                                    else (lr * wd)
-                                )
-                                if use_cautious:
-                                    mask = (g_cast * p_stack) >= 0
-                                    p_stack.sub_(
-                                        effective_lr * g_cast + wd_factor * p_stack * mask
-                                    )
-                                else:
-                                    p_stack.mul_(1.0 - wd_factor)
-                                    p_stack.add_(g_cast, alpha=-effective_lr)
-                                _foreach_copy_(ps, list(p_stack.unbind(dim=0)))
-                            else:
-                                if wd != 0.0:
-                                    _foreach_mul_(ps, 1.0 - lr * wd)
-                                ortho_list = list(ortho_3d.to(dtype).unbind(dim=0))
-                                _foreach_add_(ps, ortho_list, alpha=-effective_lr)
-                        else:
-                            assert equi_r_eff is not None and equi_scale_prefix is not None
-                            s_idx, e_idx = bucket_slices[b_key]
-                            r_eff_bucket = equi_r_eff[s_idx:e_idx]
-                            d_min = min(int(shape[0]), int(shape[1]))
-                            effective_lr_vec = (
-                                equi_scale_prefix * (r_eff_bucket / math.sqrt(d_min))
-                            ).view(-1, 1, 1)
-                            step_dtype = (
-                                torch.float64
-                                if (use_fp64 or dtype == torch.float64)
-                                else torch.float32
-                            )
-                            if use_fp64 and dtype != torch.float64:
-                                p_stack = torch.stack(ps, dim=0).to(torch.float64)
-                                g_cast = ortho_3d.to(torch.float64)
-                                step_3d = g_cast * effective_lr_vec.to(torch.float64)
-                                wd_factor = (
-                                    (lr * wd) * alpha_coh.to(torch.float64)
-                                    if alpha_coh is not None
-                                    else (lr * wd)
-                                )
-                                if use_cautious and wd != 0.0:
-                                    mask = (g_cast * p_stack) >= 0
-                                    p_stack.sub_(step_3d + wd_factor * p_stack * mask)
-                                else:
-                                    if wd != 0.0:
-                                        p_stack.mul_(1.0 - wd_factor)
-                                    p_stack.sub_(step_3d)
-                                _foreach_copy_(ps, list(p_stack.to(dtype).unbind(dim=0)))
-                            elif (use_cautious or alpha_coh is not None) and wd != 0.0:
-                                p_stack = torch.stack(ps, dim=0)
-                                g_cast = ortho_3d.to(dtype)
-                                step_3d = (
-                                    ortho_3d.to(step_dtype) * effective_lr_vec.to(step_dtype)
-                                ).to(dtype)
-                                wd_factor = (
-                                    (lr * wd) * alpha_coh.to(p_stack.dtype)
-                                    if alpha_coh is not None
-                                    else (lr * wd)
-                                )
-                                if use_cautious:
-                                    mask = (g_cast * p_stack) >= 0
-                                    p_stack.sub_(step_3d + wd_factor * p_stack * mask)
-                                else:
-                                    p_stack.mul_(1.0 - wd_factor)
-                                    p_stack.sub_(step_3d)
-                                _foreach_copy_(ps, list(p_stack.unbind(dim=0)))
-                            else:
-                                if wd != 0.0:
-                                    _foreach_mul_(ps, 1.0 - lr * wd)
-                                step_3d = (
-                                    ortho_3d.to(step_dtype) * effective_lr_vec.to(step_dtype)
-                                ).to(dtype)
-                                _foreach_add_(ps, list(step_3d.unbind(dim=0)), alpha=-1.0)
-
-        return loss
+        return self._step_impl(closure, timer=timer)
 
     return _profiled_step
 
@@ -1396,21 +1027,32 @@ def _run_instrumented_step(
         lr_m = lrs.get("muon", 0.0)
         lr_a = lrs.get("adamw", 0.0)
 
-        with timer.span("homeostatic_audit"):
-            if (trainer.homeo_muon_cap > 0.0 or trainer.homeo_adamw_cap > 0.0) and (
-                done_step % homeo_refresh_interval == 0 or done_step == 1
-            ):
-                trainer._refresh_homeostatic_norms(sync=False)
-            _apply_homeostatic_wd_only(trainer, lr_m, lr_a)
+        if trainer._fused_post_step_fn is not None and trainer._can_use_fused_post_step():
+            with timer.span("homeostatic_audit"):
+                if (trainer.homeo_muon_cap > 0.0 or trainer.homeo_adamw_cap > 0.0) and (
+                    done_step % homeo_refresh_interval == 0 or done_step == 1
+                ):
+                    trainer._refresh_homeostatic_norms(sync=False)
 
-        with timer.span("ema_belay"):
-            _apply_ema_belay_only(
-                trainer,
-                step=step,
-                done_step=done_step,
-                lr_m=lr_m,
-                lr_a=lr_a,
-            )
+            with timer.span("ema_belay"):
+                trainer._apply_post_step_substrate_hooks(step)
+                trainer._apply_punctuated_belay_condensation(done_step)
+        else:
+            with timer.span("homeostatic_audit"):
+                if (trainer.homeo_muon_cap > 0.0 or trainer.homeo_adamw_cap > 0.0) and (
+                    done_step % homeo_refresh_interval == 0 or done_step == 1
+                ):
+                    trainer._refresh_homeostatic_norms(sync=False)
+                _apply_homeostatic_wd_only(trainer, lr_m, lr_a)
+
+            with timer.span("ema_belay"):
+                _apply_ema_belay_only(
+                    trainer,
+                    step=step,
+                    done_step=done_step,
+                    lr_m=lr_m,
+                    lr_a=lr_a,
+                )
 
         with timer.span("bookkeeping"):
             trainer.tokens_seen += micro_tokens * accum_steps
