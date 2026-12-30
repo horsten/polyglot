@@ -1,23 +1,24 @@
 # STATE.md — Live Operational Snapshot (`polyglot`)
 
-- **Updated**: `2026-12-30 15:11 +0100`
+- **Updated**: `2026-12-30 16:28 +0100`
 - **Helm Status**: **ACTIVE** (`"you have the helm"` — Orchestrator `9de72506-78f8-4195-a46a-28c60dfaf744`)
-- **Git `HEAD`**: Scoring `PR-111a/b` (`47M` `n = 3` Subspace-Torch residence audit) + integrating SFT/Chat (`3b039f3`), SFT dashboard telemetry, & 13-Subphase GPU Profiler (`8bcf9fc`) onto `main`
-- **Disk Headroom**: Local NVMe `/` = **`55 GB` free** (`> 35 GB` circuit-breaker floor); Archive `/run/media/th/Library` = **`1.8 TB` free**
+- **Git `HEAD`**: Scoring **`PR-107` @ `60,000`** (`0.84345 bpb / 2.76922`, `CORE = 0.1801 @ 56k / 0.1729 @ 60k` — `41.7%` more token-efficient than `PR-76`!) & launching **SFT Stage 1 (`sft_chat_quick.yaml`) $\to$ Stage 2 (`sft_full_nanochat_mix.yaml`)** on RTX 5090 (`scripts/run_sft_pr107_5090.sh`)
+- **Disk Headroom**: Local NVMe `/` = **`57 GB` free** (`> 35 GB` circuit-breaker floor); Archive `/run/media/th/Library` = **`1.8 TB` free**
 
 ## Active GPU Jobs (`tmux`)
 - **`tmux %1` — RTX 5090 (`PCI_BUS_ID=0`, `32 GB`)**:
-  - **Running**: **`PR-107` — `234.94M d16 K* = 2` Chef's Torch Flagship** (`configs/llm_235m_d16_k2_equimuon_chefs_torch_60k.yaml`):
-    - **`s = 48,000 -> 54,000`**: Reached **`0.8464 bpb` (`2.7788` nats) at `s = 53,000`** (`12,000` steps ahead of `PR-76 @ 65k`!), laminar `Epoch-2` wrap (`0` monitor collision); finishes `s = 60,000` `~16:15 +0100`.
+  - **Launching**: **`scripts/run_sft_pr107_5090.sh`** on `PR-107` (`checkpoints_llm/llm_235m_d16_k2_equimuon_chefs_torch_60k/best.pt`):
+    1. **Stage 1 (`configs/sft_chat_quick.yaml`, `500` steps, `~5–6 min`)**: Fast `SmolTalk + Identity` chat checkpoint `checkpoints_llm/sft_llm_235m_d16_k2_equimuon_chefs_torch_60k_chat_quick/best.pt` for immediate interactive chat on RTX 4090!
+    2. **Stage 2 (`configs/sft_full_nanochat_mix.yaml`, `1` full epoch, `~45 min`)**: Full `1:1` `nanochat`-parity `SmolTalk + Identity×2 + MMLU×3 + GSM8K×4 + SimpleSpelling + SpellingBee` + Python calculator + `ChatCORE`.
 - **`tmux %3` — RTX 4090 (`PCI_BUS_ID=1`, `24 GB`)**:
-  - **IDLE -> Running Live Multi-Scale GPU Training Pipeline & Optimizer Profiler Sweep** (`scripts/run_gpu_training_profile.sh`: `47M PR-105b`, `110M PR-97`, `235M PR-107` + `--ablate` + `loss_chunk_tokens=8192`).
+  - **IDLE / Reserved for Interactive Chat (`polyglot-llm chat --device 4090`) & Live CUDA Verification of Fused 3D `EquiMuon / Subspace-Torch / EMA` Subagent (`39366672`)**.
 - **`tmux %0`**: Antigravity host session (**never touch**)
 
 ## Last 3 Recorded Milestones & Verifications
-1. **`PR-111a .. PR-111b` (`47M` `n = 3` Subspace-Torch Multi-Seed Audit, `0 / 2 CONFIRMED, 2 / 2 FALSIFIED`)**: `3 / 3` seeds improved `2.10M` `VAL` NLL (`[-1.64, -0.54, -0.96]` mnats, `mean = -1.045 ± 0.320` mnats, $t_2 = -3.270$, two-sided $p = 0.0822 \ge 0.050$, `Clean-20 ΔCORE = +0.0022 ± 0.0054`) because `47M @ 6k` accumulates only `1,962` effective `(1 - c)` steps (`5.9 × τ_333`) vs. `43,723` effective `(1 - c)` steps (`131.2 × τ_333` + `l0 = 1e-4`) in `235M` `PR-107`.
-2. **SFT/Chat (`3b039f3`) & 13-Subphase GPU Profiler (`8bcf9fc`) Completed & CPU-Verified (`282 passed`)**: Decoupled `--base` + `--config` YAML SFT presets (`sft_chat_quick.yaml`, `sft_full_nanochat_mix.yaml`), `ChatCORE`, CLI/SSE Web Chat with AST-safe Python calculator, SFT dashboard integration, and `polyglot-llm profile`.
-3. **`PR-110` & Native ATen `INT4` CPU Fast Path (`commits d088691, 80f6d1c`)**: `23×` faster cold CLI `INT4` CPU translation (`122.4 ms`, `155.3 tok/s`), `2.03×–2.42×` `1`-E-core `AVX-VNNI` `INT8` Beam-4 speedup, and `n = 4` `EquiMuon` `-20.88` mnats `W8A8` ($p = 0.0193^*$) & `-10.74` mnats `W4g64` ($p = 0.0243^*$).
+1. **`PR-107` (`234.94M d16 K* = 2` Chef's Torch Flagship @ `s = 60,000`, `3 / 5 CONFIRMED, 2 / 5 FALSIFIED`, `0 / 3` Falsification Criteria Triggered)**: **`1.05M = 0.84345 bpb / 2.76922` (`-16.05` mnats vs. `PR-102`, `-14.92` mnats vs. `PR-70`, matching `PR-76 @ 85,000` `25,000` steps / `819M` tokens early!)**, **`2.10M = 0.85102 bpb / 2.79217` (`T* = 0.985`)**, **`CORE = 0.18014 @ 56k / 0.17291 @ 60k`**, **`Clean-20 = 0.18846 @ 56k / 0.18424 @ 60k` (`> GPT-2 Medium 355M`!)**, `96-SRank = 135.26`, `L0.q SRank = 102.13`.
+2. **3-Scale Empirical RTX 4090 GPU Profile (`commit d9d815f`)**: `235M` `MFU = 65.35%`; isolated `Muon + Post-Step` (`124.3 ms/step` = `14.4%`, `788` launches/step) as the primary deterministic fusion target (`Subspace-Torch` `22.54 ms` on TF32 + FP32 stack/unbind -> BF16 Tensor Cores + persistent 3D state).
+3. **`PR-111a .. PR-111b` (`47M @ 6k` `n = 3` Residence Audit, `commit 9de13d3`)**: `3 / 3` seeds improved `2.10M` `VAL` NLL (`-1.05 ± 0.32` mnats, $t_2 = -3.270, p = 0.0822$, `5.9 × τ_333` active residence vs. `149 × τ_333` in `PR-107`).
 
 ## Queued Next
-- **`~15:15 +0100`**: Run **`scripts/run_gpu_training_profile.sh`** on RTX 4090 across `47M / 110M / 235M` and design data-backed deterministic fused optimizer/post-step kernels (with mandatory `0`-ULP CUDA stop/resume parity & matched-seed A/B gates).
-- **`~16:15 +0100`**: Score **`PR-107` `s = 60,000` completion** on RTX 5090 & launch **SFT + interactive chat validation on `PR-107 @ 60k`** (*before* extending `60k -> 180k`)!
+- **`~16:34 +0100`**: Verify **`sft_chat_quick` (`Stage 1`) completion** so user can chat interactively immediately (`polyglot-llm chat -k checkpoints_llm/sft_llm_235m_d16_k2_equimuon_chefs_torch_60k_chat_quick/best.pt [--web]`), AND run live RTX 4090 CUDA `0`-ULP stop/resume & A/B throughput gates when subagent `39366672` finishes!
+- **Post-SFT**: Replay **`step_056000.pt → 60,000`** on RTX 5090 under the verified fused optimizer kernels to confirm `val_bpb` / `CORE` trajectory parity + live speedup, then extend **`PR-107` `60k → 180k`**!
