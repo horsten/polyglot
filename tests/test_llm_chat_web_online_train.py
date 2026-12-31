@@ -1578,3 +1578,159 @@ def test_direct_interactive_ckpt_auto_discovers_sibling_baseline_and_cli_flags(
         ],
     )
     assert cli_res.exit_code == 0, cli_res.output
+
+
+def test_per_turn_masking_causal_context_and_http_turn_focus(
+    chat_tokenizer: LLMTokenizer,
+    tmp_path: Path,
+) -> None:
+    """Verify per-turn supervision (`target_message_indices`) keeps prior context, masks other turns, and slices trailing turns."""
+    # 1. Verify UI hooks & controls in `CHAT_WEB_HTML`
+    for ui_needle in (
+        'value="last_assistant"',
+        "toggle-mask-btn",
+        "mask-others-btn",
+        "train-turn-btn",
+        "inline-save-train-btn",
+        "target_message_indices",
+        "supervised_turn_numbers",
+    ):
+        assert ui_needle in CHAT_WEB_HTML, f"Missing UI hook: {ui_needle}"
+
+    four_turn_conv = [
+        {
+            "role": "user",
+            "content": "He couldn't fit the groceries in the car trunk. Which object was too small?",
+        },
+        {"role": "assistant", "content": "The car trunk was too small."},
+        {"role": "user", "content": "Why?"},
+        {
+            "role": "assistant",
+            "content": "Because the car trunk couldn't contain the groceries.",
+        },
+    ]
+
+    # 2. Exact mask & causal-context verification on Turn #4 (`idx=3`) vs all assistant turns
+    model_a = _make_tiny_causal_model(chat_tokenizer, seed=3101)
+    engine_a = LLMChatEngine(model_a, chat_tokenizer, device="cpu")
+    trainer_a = ChatOnlineTrainer(engine_a)
+
+    inp_all, lbl_all, sup_all, tot_all = trainer_a.prepare_conversation_tensors(
+        four_turn_conv
+    )
+    inp_t4, lbl_t4, sup_t4, tot_t4 = trainer_a.prepare_conversation_tensors(
+        four_turn_conv,
+        target_message_indices=[3],
+    )
+    assert tot_t4 == tot_all
+    assert torch.equal(inp_t4, inp_all)
+    assert 0 < sup_t4 < sup_all
+
+    # Prefix turns (`#1..#3`) must be 100% masked (`-1`) in `lbl_t4` while `#4`'s targets match `lbl_all`
+    prefix_ids, _ = chat_tokenizer.render_conversation(
+        {"messages": four_turn_conv[:3]}, max_tokens=0
+    )
+    # `prefix_ids` ends right at `<|user_end|>` of Turn #3; next token in `ids` is `<|assistant_start|>` of Turn #4
+    turn4_first_content_label_pos = len(prefix_ids)  # target_ids[len(prefix_ids)] == first reply token of Turn #4
+    assert bool((lbl_t4[0, :turn4_first_content_label_pos] == -1).all())
+    assert torch.equal(
+        lbl_t4[0, turn4_first_content_label_pos:],
+        lbl_all[0, turn4_first_content_label_pos:],
+    )
+
+    # Confirm Turn #2 IS still live in the causal conditioning context for Turn #4's loss!
+    altered_prefix_conv = [
+        four_turn_conv[0],
+        {"role": "assistant", "content": "Quantum chromodynamics governs strong interactions."},
+        four_turn_conv[2],
+        four_turn_conv[3],
+    ]
+    loss_t4_orig, _ = trainer_a.evaluate_conversation(
+        four_turn_conv, target_message_indices=[3]
+    )
+    loss_t4_alt, _ = trainer_a.evaluate_conversation(
+        altered_prefix_conv, target_message_indices=[3]
+    )
+    assert loss_t4_orig != pytest.approx(loss_t4_alt, abs=1e-5)
+
+    # 3. Causal suffix slicing invariance: training Turn #2 (`idx=1`) on a 5-message chat
+    #    (even with an unanswered trailing user prompt #5!) matches 2-turn `[#1, #2]` identically
+    five_turn_with_trailing_user = [
+        *four_turn_conv,
+        {"role": "user", "content": "Unanswered follow-up prompt that should be sliced off"},
+    ]
+    m_prefix = _make_tiny_causal_model(chat_tokenizer, seed=4242)
+    m_sliced = _make_tiny_causal_model(chat_tokenizer, seed=4242)
+    tr_prefix = ChatOnlineTrainer(LLMChatEngine(m_prefix, chat_tokenizer, device="cpu"))
+    tr_sliced = ChatOnlineTrainer(LLMChatEngine(m_sliced, chat_tokenizer, device="cpu"))
+
+    res_prefix = tr_prefix.train_conversation(four_turn_conv[:2], steps=1, lr_scale=1.5)
+    res_sliced = tr_sliced.train_conversation(
+        five_turn_with_trailing_user,
+        steps=1,
+        lr_scale=1.5,
+        target_message_indices=[1],
+    )
+    assert res_sliced["supervised_tokens"] == res_prefix["supervised_tokens"]
+    assert res_sliced["total_tokens"] == res_prefix["total_tokens"]
+    assert res_sliced["loss_before"] == pytest.approx(res_prefix["loss_before"], abs=1e-6)
+    assert res_sliced["loss_after"] == pytest.approx(res_prefix["loss_after"], abs=1e-6)
+    assert res_sliced["supervised_turn_numbers"] == [2]
+    for p1, p2 in zip(m_prefix.parameters(), m_sliced.parameters(), strict=True):
+        assert torch.allclose(p1, p2, atol=1e-6)
+
+    # 4. HTTP `/chat/train` + `/chat/undo` + `online_train_log.jsonl` turn-scoped workflow
+    log_file = tmp_path / "turn_focus_log.jsonl"
+    http_model = _make_tiny_causal_model(chat_tokenizer, seed=5150)
+    http_engine = LLMChatEngine(http_model, chat_tokenizer, device="cpu")
+    with _running_server(http_engine, train_log_path=log_file) as (base_url, _):
+        # Reject targeting a user-only turn when `train_all_tokens=False`
+        bad_code, bad_res = _http_post_json(
+            f"{base_url}/chat/train",
+            {
+                "messages": four_turn_conv,
+                "steps": 1,
+                "target_message_indices": [2],
+            },
+        )
+        assert bad_code == 400
+        assert "0 supervised assistant tokens" in bad_res["error"]
+
+        # Train strictly on Turn #4 (`idx=3`)
+        ok_code, ok_res = _http_post_json(
+            f"{base_url}/chat/train",
+            {
+                "messages": four_turn_conv,
+                "system": "Answer concisely.",
+                "steps": 2,
+                "lr_scale": 1.25,
+                "target_message_indices": [3],
+            },
+        )
+        assert ok_code == 200, ok_res
+        assert ok_res["target_message_indices"] == [3]
+        assert ok_res["supervised_turn_numbers"] == [4]
+        assert ok_res["supervised_tokens"] == sup_t4
+        assert ok_res["loss_after"] < ok_res["loss_before"]
+
+        # Undo with `target_message_indices=[3]` evaluates `restored_loss` on Turn #4 (`== loss_before`)
+        u_code, u_res = _http_post_json(
+            f"{base_url}/chat/undo",
+            {
+                "messages": four_turn_conv,
+                "system": "Answer concisely.",
+                "target_message_indices": [3],
+            },
+        )
+        assert u_code == 200, u_res
+        assert u_res["restored_loss"] == pytest.approx(ok_res["loss_before"], abs=1e-5)
+
+        logged_rows = [
+            json.loads(line)
+            for line in log_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        train_rows = [r for r in logged_rows if r["event"] == "train"]
+        assert len(train_rows) == 1
+        assert train_rows[0]["target_message_indices"] == [3]
+        assert train_rows[0]["supervised_turn_numbers"] == [4]

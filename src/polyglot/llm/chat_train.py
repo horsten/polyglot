@@ -1008,35 +1008,193 @@ class ChatOnlineTrainer:
             trust_ckpt_ema=False,
         )
 
+    def _normalize_target_message_indices(
+        self,
+        target_message_indices: Sequence[int] | None,
+        num_messages: int,
+    ) -> list[int] | None:
+        """Validate, deduplicate, and sort 0-based `target_message_indices`."""
+        if target_message_indices is None:
+            return None
+        if isinstance(target_message_indices, (str, bytes)) or not isinstance(
+            target_message_indices, Sequence
+        ):
+            raise ValueError(
+                "target_message_indices must be a list of integer message indices."
+            )
+        if len(target_message_indices) == 0:
+            raise ValueError(
+                "target_message_indices cannot be empty (unmask at least one turn)."
+            )
+        cleaned: list[int] = []
+        for raw_idx in target_message_indices:
+            if isinstance(raw_idx, bool) or not isinstance(raw_idx, int):
+                raise ValueError(
+                    f"Each index in target_message_indices must be an int, got {raw_idx!r}."
+                )
+            if raw_idx < 0 or raw_idx >= num_messages:
+                raise ValueError(
+                    f"target_message_indices index {raw_idx} out of range [0, {max(0, num_messages - 1)}]."
+                )
+            cleaned.append(int(raw_idx))
+        return sorted(set(cleaned))
+
     def prepare_conversation_tensors(
         self,
         messages: Sequence[dict[str, Any]],
         *,
         system: str | None = None,
         train_all_tokens: bool = False,
+        target_message_indices: Sequence[int] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, int, int]:
-        """Render `messages` into `(input_ids, labels, supervised_tokens, total_tokens)`."""
+        """Render `messages` into `(input_ids, labels, supervised_tokens, total_tokens)`.
+
+        When `target_message_indices` is provided (0-based indices into `messages`), all earlier
+        and non-selected turns remain in `input_ids` as causal conditioning context (`labels = -1`),
+        turns strictly after `max(target_message_indices)` are causally sliced off, and cross-entropy
+        loss supervises ONLY the selected turn(s).
+        """
         raw_messages = [dict(m) for m in messages if isinstance(m, dict)]
         sys_txt = str(system or "").strip()
-        if sys_txt and (not raw_messages or raw_messages[0].get("role") != "system"):
-            conv_messages = [{"role": "system", "content": sys_txt}, *raw_messages]
-        else:
-            conv_messages = raw_messages
-
-        if not conv_messages:
+        if not raw_messages and not sys_txt:
             raise ValueError("Conversation must contain at least one message.")
 
-        ids, mask = self.engine.tokenizer.render_conversation(
-            {"messages": conv_messages},
-            max_tokens=int(self.engine.max_seq_len) + 1,
+        selected_indices = self._normalize_target_message_indices(
+            target_message_indices, len(raw_messages)
         )
-        if len(ids) < 2:
-            raise ValueError("Conversation is too short to form prediction targets.")
+        max_tokens = int(self.engine.max_seq_len) + 1
 
-        target_ids = ids[1:]
-        target_mask = [1] * len(target_ids) if train_all_tokens else mask[1:]
+        if selected_indices is None:
+            if sys_txt and (not raw_messages or raw_messages[0].get("role") != "system"):
+                conv_messages = [{"role": "system", "content": sys_txt}, *raw_messages]
+            else:
+                conv_messages = raw_messages
+
+            if not conv_messages:
+                raise ValueError("Conversation must contain at least one message.")
+
+            ids, mask = self.engine.tokenizer.render_conversation(
+                {"messages": conv_messages},
+                max_tokens=max_tokens,
+            )
+            if len(ids) < 2:
+                raise ValueError("Conversation is too short to form prediction targets.")
+
+            target_ids = ids[1:]
+            target_mask = [1] * len(target_ids) if train_all_tokens else mask[1:]
+        else:
+            max_target_idx = selected_indices[-1]
+            active_raw = raw_messages[: max_target_idx + 1]
+            prepended_system = bool(
+                sys_txt and (not active_raw or active_raw[0].get("role") != "system")
+            )
+            conv_messages = (
+                [{"role": "system", "content": sys_txt}, *active_raw]
+                if prepended_system
+                else list(active_raw)
+            )
+            if not conv_messages:
+                raise ValueError("Conversation must contain at least one message.")
+
+            full_ids, full_asst_mask = self.engine.tokenizer.render_conversation(
+                {"messages": conv_messages},
+                max_tokens=0,
+            )
+            if len(full_ids) < 2:
+                raise ValueError("Conversation is too short to form prediction targets.")
+
+            spans: list[tuple[int, int]] = []
+            if prepended_system:
+                prev_end = 1
+                for orig_idx in range(len(active_raw)):
+                    if orig_idx == len(active_raw) - 1:
+                        end_pos = len(full_ids)
+                    else:
+                        prefix_ids, _ = self.engine.tokenizer.render_conversation(
+                            {"messages": conv_messages[: orig_idx + 2]},
+                            max_tokens=0,
+                        )
+                        end_pos = len(prefix_ids)
+                    spans.append((prev_end, end_pos))
+                    prev_end = end_pos
+            elif active_raw[0].get("role") == "system":
+                prefix_1_ids = (
+                    full_ids
+                    if len(active_raw) == 2
+                    else self.engine.tokenizer.render_conversation(
+                        {"messages": conv_messages[:2]},
+                        max_tokens=0,
+                    )[0]
+                )
+                sys_toks_est = 1 + len(
+                    self.engine.tokenizer.enc.encode_ordinary(
+                        f"{active_raw[0].get('content', '')}\n\n"
+                    )
+                )
+                split_pos = min(len(prefix_1_ids), 1 + sys_toks_est)
+                spans.append((1, split_pos))
+                spans.append((split_pos, len(prefix_1_ids)))
+                prev_end = len(prefix_1_ids)
+                for orig_idx in range(2, len(active_raw)):
+                    if orig_idx == len(active_raw) - 1:
+                        end_pos = len(full_ids)
+                    else:
+                        prefix_ids, _ = self.engine.tokenizer.render_conversation(
+                            {"messages": conv_messages[: orig_idx + 1]},
+                            max_tokens=0,
+                        )
+                        end_pos = len(prefix_ids)
+                    spans.append((prev_end, end_pos))
+                    prev_end = end_pos
+            else:
+                prev_end = 1
+                for orig_idx in range(len(active_raw)):
+                    if orig_idx == len(active_raw) - 1:
+                        end_pos = len(full_ids)
+                    else:
+                        prefix_ids, _ = self.engine.tokenizer.render_conversation(
+                            {"messages": conv_messages[: orig_idx + 1]},
+                            max_tokens=0,
+                        )
+                        end_pos = len(prefix_ids)
+                    spans.append((prev_end, end_pos))
+                    prev_end = end_pos
+
+            selected_set = set(selected_indices)
+            per_token_mask = [0] * len(full_ids)
+            for orig_idx, (s_pos, e_pos) in enumerate(spans):
+                if orig_idx not in selected_set:
+                    continue
+                if train_all_tokens:
+                    start_sup = s_pos + 1 if (e_pos - s_pos) > 1 else s_pos
+                    for pos in range(start_sup, e_pos):
+                        per_token_mask[pos] = 1
+                else:
+                    for pos in range(s_pos, e_pos):
+                        per_token_mask[pos] = full_asst_mask[pos]
+
+            if max_tokens > 0 and len(full_ids) > max_tokens:
+                if sum(per_token_mask[1:max_tokens]) > 0:
+                    ids = full_ids[:max_tokens]
+                    mask = per_token_mask[:max_tokens]
+                else:
+                    keep_tail = max_tokens - 1
+                    ids = [full_ids[0], *full_ids[-keep_tail:]]
+                    mask = [0, *per_token_mask[-keep_tail:]]
+            else:
+                ids = full_ids
+                mask = per_token_mask
+
+            target_ids = ids[1:]
+            target_mask = mask[1:]
+
         supervised_tokens = int(sum(1 for m in target_mask if m == 1))
         if supervised_tokens <= 0:
+            if selected_indices is not None:
+                raise ValueError(
+                    "Selected turn(s) contain 0 supervised assistant tokens "
+                    "(unmask an assistant reply, or set Target to 'All turns')."
+                )
             raise ValueError(
                 "Conversation needs at least one assistant reply to train on."
             )
@@ -1118,6 +1276,7 @@ class ChatOnlineTrainer:
         *,
         system: str | None = None,
         train_all_tokens: bool = False,
+        target_message_indices: Sequence[int] | None = None,
     ) -> tuple[float, float]:
         """Compute `(loss, bpb)` on `engine.model` without initializing optimizer buffers."""
         with torch.inference_mode(False):
@@ -1125,6 +1284,7 @@ class ChatOnlineTrainer:
                 messages,
                 system=system,
                 train_all_tokens=train_all_tokens,
+                target_message_indices=target_message_indices,
             )
             return self._evaluate_loss_and_bpb(input_ids, labels)
 
@@ -1260,6 +1420,7 @@ class ChatOnlineTrainer:
         steps: int = 1,
         lr_scale: float = 1.0,
         train_all_tokens: bool = False,
+        target_message_indices: Sequence[int] | None = None,
         weight_sync: str = "live",
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
@@ -1282,6 +1443,14 @@ class ChatOnlineTrainer:
 
         clean_system = str(system or "").strip()
         logged_messages = _clone_messages_for_log(messages)
+        selected_indices = self._normalize_target_message_indices(
+            target_message_indices, len(logged_messages)
+        )
+        supervised_turn_numbers = (
+            [idx + 1 for idx in selected_indices]
+            if selected_indices is not None
+            else None
+        )
 
         with torch.inference_mode(False), torch.enable_grad():
             input_ids, labels, supervised_tokens, total_tokens = (
@@ -1289,6 +1458,7 @@ class ChatOnlineTrainer:
                     messages,
                     system=system,
                     train_all_tokens=bool(train_all_tokens),
+                    target_message_indices=selected_indices,
                 )
             )
             self.ensure_initialized()
@@ -1406,6 +1576,8 @@ class ChatOnlineTrainer:
             "lr_muon_eff": lr_muon_eff,
             "lr_adamw_eff": lr_adamw_eff,
             "train_all_tokens": bool(train_all_tokens),
+            "target_message_indices": selected_indices,
+            "supervised_turn_numbers": supervised_turn_numbers,
             "weight_sync": sync_mode,
             "supervised_tokens": int(supervised_tokens),
             "total_tokens": int(total_tokens),
@@ -1438,6 +1610,8 @@ class ChatOnlineTrainer:
             "steps": int(steps),
             "lr_scale": lr_scale_r,
             "train_all_tokens": bool(train_all_tokens),
+            "target_message_indices": selected_indices,
+            "supervised_turn_numbers": supervised_turn_numbers,
             "weight_sync": sync_mode,
             "lr_muon_eff": lr_muon_eff,
             "lr_adamw_eff": lr_adamw_eff,
@@ -1464,6 +1638,7 @@ class ChatOnlineTrainer:
         messages: Sequence[dict[str, Any]] | None = None,
         system: str | None = None,
         train_all_tokens: bool = False,
+        target_message_indices: Sequence[int] | None = None,
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
         """Restore exact pre-train (or pre-snapshot-load) weights (`torch.equal`) in `< 50 ms`."""
@@ -1552,6 +1727,7 @@ class ChatOnlineTrainer:
                     messages,
                     system=system,
                     train_all_tokens=bool(train_all_tokens),
+                    target_message_indices=target_message_indices,
                 )
                 restored_loss, restored_bpb = self._evaluate_loss_and_bpb(inp, lbl)
 

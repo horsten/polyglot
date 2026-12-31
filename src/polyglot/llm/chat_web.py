@@ -469,6 +469,44 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
     color: #fca5a5;
     border-color: #ef4444;
   }
+  .msg-action-btn.toggle-mask-btn.is-supervised {
+    color: #6ee7b7;
+    border-color: rgba(16, 185, 129, 0.48);
+    background: rgba(16, 185, 129, 0.11);
+  }
+  .msg-action-btn.toggle-mask-btn.is-masked {
+    color: #94a3b8;
+    border-style: dashed;
+    border-color: rgba(148, 163, 184, 0.38);
+    background: rgba(15, 23, 42, 0.4);
+  }
+  .msg-action-btn.mask-others-btn {
+    color: #cbd5e1;
+  }
+  .msg-action-btn.mask-others-btn.is-active-solo {
+    color: #fde68a;
+    border-color: rgba(245, 158, 11, 0.5);
+    background: rgba(245, 158, 11, 0.12);
+  }
+  .msg-action-btn.train-turn-btn {
+    color: #a7f3d0;
+    border-color: rgba(16, 185, 129, 0.55);
+    background: rgba(16, 185, 129, 0.15);
+    font-weight: 600;
+  }
+  .msg-action-btn.train-turn-btn:hover:not(:disabled) {
+    color: #ecfdf5;
+    border-color: #10b981;
+    background: rgba(16, 185, 129, 0.28);
+  }
+  .msg.assistant.is-masked-turn {
+    border-style: dashed;
+    border-color: rgba(100, 116, 139, 0.36);
+  }
+  .msg.assistant.is-masked-turn > .msg-body,
+  .msg.assistant.is-masked-turn .dual-grid {
+    opacity: 0.74;
+  }
   .inline-edit-wrap {
     display: flex; flex-direction: column; gap: 8px; margin-top: 4px;
   }
@@ -645,8 +683,9 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
         <div class="control-group">
           <div class="control-label"><span>Target</span></div>
           <select id="trainTargetSelect">
-            <option value="assistant" selected>Assistant turns</option>
-            <option value="all">All turns</option>
+            <option value="assistant" selected>Assistant turns (🎯 unmasked)</option>
+            <option value="last_assistant">Last assistant turn only</option>
+            <option value="all">All turns (user + assistant)</option>
           </select>
         </div>
         <div class="control-group">
@@ -820,6 +859,8 @@ const state = {
   compareBaseline: false,
   userToggledCompare: false,
   deviceLabel: "cpu (fp32)",
+  lastTrainTargetIndices: null,
+  lastTrainAllTokens: false,
   streaming: false,
   training: false,
   aborter: null,
@@ -1211,14 +1252,18 @@ function commitActiveInlineEditIfOpen() {
 }
 
 function buildInlineEditorHtml(idx, role) {
+  const saveTrainBtn = role === "assistant"
+    ? `<button type="button" class="train-btn compact inline-save-train-btn" data-idx="${idx}" title="Save edit and train immediately on Turn #${idx + 1} only (Ctrl+Shift+Enter)">⚡ Save &amp; Train Turn</button>`
+    : "";
   return (
     `<div class="inline-edit-wrap">` +
       `<textarea class="inline-edit-textarea" data-idx="${idx}"></textarea>` +
       `<div class="inline-edit-hint">` +
-        `<span>Ctrl+Enter to Save · Esc to Cancel${role === "assistant" ? " · supports &lt;|python_start|&gt;...&lt;|python_end|&gt;" : ""}</span>` +
+        `<span>Ctrl+Enter Save${role === "assistant" ? " · Ctrl+Shift+Enter Save &amp; ⚡ Train Turn" : ""} · Esc Cancel</span>` +
         `<div class="btn-row">` +
           `<button type="button" class="compact inline-cancel-btn" data-idx="${idx}">Cancel</button>` +
           `<button type="button" class="primary compact inline-save-btn" data-idx="${idx}">Save</button>` +
+          saveTrainBtn +
         `</div>` +
       `</div>` +
     `</div>`
@@ -1230,7 +1275,13 @@ function bindInlineEditorEvents(containerEl, idx, rawEditable) {
   if (!ta) return;
   ta.value = rawEditable;
   ta.addEventListener("keydown", (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+    if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key === "Enter") {
+      ev.preventDefault();
+      saveInlineEdit(idx, ta.value);
+      if (state.history[idx] && state.history[idx].role === "assistant") {
+        runOnlineTrain({ onlyTurnIdx: idx });
+      }
+    } else if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
       ev.preventDefault();
       saveInlineEdit(idx, ta.value);
     } else if (ev.key === "Escape") {
@@ -1240,6 +1291,34 @@ function bindInlineEditorEvents(containerEl, idx, rawEditable) {
     }
   });
   setTimeout(() => ta.focus(), 0);
+}
+
+function buildAssistantTurnFocusButtons(idx, disAttr) {
+  const assistantIndices = [];
+  for (let i = 0; i < state.history.length; i++) {
+    if (state.history[i] && state.history[i].role === "assistant") assistantIndices.push(i);
+  }
+  const msg = state.history[idx];
+  const isMasked = Boolean(msg && msg._masked);
+  const unmaskedAsst = assistantIndices.filter((i) => !state.history[i]._masked);
+  const isSoleUnmasked = assistantIndices.length > 1 && unmaskedAsst.length === 1 && unmaskedAsst[0] === idx;
+
+  const togglePillHtml =
+    `<button type="button" class="msg-action-btn toggle-mask-btn ${isMasked ? "is-masked" : "is-supervised"}" data-idx="${idx}" ` +
+    `title="${isMasked ? "Masked from loss (kept as causal prefix context). Click to supervise this turn." : "Included in ⚡ Train! loss. Click to mask this turn (keep as causal context only)."}" ${disAttr}>` +
+    `${isMasked ? "◌ Masked (ctx)" : "🎯 Loss ON"}</button>`;
+
+  const maskOthersHtml = assistantIndices.length > 1
+    ? `<button type="button" class="msg-action-btn mask-others-btn${isSoleUnmasked ? " is-active-solo" : ""}" data-idx="${idx}" ` +
+      `title="${isSoleUnmasked ? "Unmask all assistant turns" : `Mask all other assistant turns (focus ⚡ Train! on Turn #${idx + 1} while keeping context)`}" ${disAttr}>` +
+      `${isSoleUnmasked ? "◎ Unmask All" : "Mask Others"}</button>`
+    : "";
+
+  const trainTurnHtml =
+    `<button type="button" class="msg-action-btn train-turn-btn" data-idx="${idx}" ` +
+    `title="Run ⚡ Train! right now supervising ONLY Turn #${idx + 1} (keeps earlier turns as masked causal context)" ${disAttr}>⚡ Train Turn</button>`;
+
+  return { isMasked, togglePillHtml, maskOthersHtml, trainTurnHtml };
 }
 
 function renderHistory() {
@@ -1276,8 +1355,9 @@ function renderHistory() {
         ? `<span class="dual-pill">🎲 seed #${escHtml(dual.seed)}</span>`
         : "";
 
+      const focusBtns = buildAssistantTurnFocusButtons(idx, disAttr);
       const box = document.createElement("div");
-      box.className = "msg assistant dual-msg";
+      box.className = `msg assistant dual-msg${focusBtns.isMasked ? " is-masked-turn" : ""}`;
       box.setAttribute("data-idx", String(idx));
       box.innerHTML =
         `<div class="dual-top-header">` +
@@ -1285,8 +1365,11 @@ function renderHistory() {
             `<span>Polyglot <span style="opacity:0.55;font-weight:400">#${idx + 1}</span> · Side-by-Side A/B</span>` +
             seedBadgeHtml +
             diffBadgeHtml +
+            focusBtns.togglePillHtml +
           `</div>` +
           `<div class="msg-actions">` +
+            focusBtns.maskOthersHtml +
+            focusBtns.trainTurnHtml +
             `<button type="button" class="msg-action-btn delete-msg-btn" data-idx="${idx}" ${disAttr}>Delete</button>` +
           `</div>` +
         `</div>` +
@@ -1340,17 +1423,23 @@ function renderHistory() {
       return;
     }
 
+    const isAsst = msg.role === "assistant";
+    const focusBtns = isAsst ? buildAssistantTurnFocusButtons(idx, disAttr) : null;
     const box = document.createElement("div");
-    box.className = `msg ${msg.role}`;
+    box.className = `msg ${msg.role}${focusBtns && focusBtns.isMasked ? " is-masked-turn" : ""}`;
     box.setAttribute("data-idx", String(idx));
     const title = msg.role === "user" ? "You" : "Polyglot";
     const statTxt = msg._stat || state.statsByIdx[idx] || "";
 
     box.innerHTML =
       `<div class="msg-header">` +
-        `<span>${title} <span style="opacity:0.55;font-weight:400">#${idx + 1}</span></span>` +
+        `<span style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">` +
+          `<span>${title} <span style="opacity:0.55;font-weight:400">#${idx + 1}</span></span>` +
+          (focusBtns ? focusBtns.togglePillHtml : "") +
+        `</span>` +
         `<div class="msg-actions">` +
           `<span class="msg-stat">${escHtml(statTxt)}</span>` +
+          (focusBtns ? focusBtns.maskOthersHtml + focusBtns.trainTurnHtml : "") +
           `<button type="button" class="msg-action-btn edit-msg-btn" data-idx="${idx}" ${disAttr}>Edit</button>` +
           `<button type="button" class="msg-action-btn delete-msg-btn" data-idx="${idx}" ${disAttr}>Delete</button>` +
         `</div>` +
@@ -1420,6 +1509,46 @@ messagesEl.addEventListener("click", (e) => {
       state.editingIdx = null;
       renderHistory();
       estimateContextTokens();
+    }
+  } else if (target.classList.contains("toggle-mask-btn")) {
+    commitActiveInlineEditIfOpen();
+    const idx = Number(target.getAttribute("data-idx"));
+    if (state.history[idx]) {
+      state.history[idx]._masked = !state.history[idx]._masked;
+      if (trainTargetSelect.value === "last_assistant") {
+        trainTargetSelect.value = "assistant";
+      }
+      renderHistory();
+    }
+  } else if (target.classList.contains("mask-others-btn")) {
+    commitActiveInlineEditIfOpen();
+    const idx = Number(target.getAttribute("data-idx"));
+    const assistantIndices = state.history
+      .map((m, i) => (m && m.role === "assistant" ? i : -1))
+      .filter((i) => i >= 0);
+    const unmaskedAsst = assistantIndices.filter((i) => !state.history[i]._masked);
+    const isSoleUnmasked = assistantIndices.length > 1 && unmaskedAsst.length === 1 && unmaskedAsst[0] === idx;
+    if (isSoleUnmasked) {
+      assistantIndices.forEach((i) => { state.history[i]._masked = false; });
+    } else {
+      assistantIndices.forEach((i) => { state.history[i]._masked = (i !== idx); });
+      if (trainTargetSelect.value === "last_assistant") {
+        trainTargetSelect.value = "assistant";
+      }
+    }
+    renderHistory();
+  } else if (target.classList.contains("train-turn-btn")) {
+    commitActiveInlineEditIfOpen();
+    const idx = Number(target.getAttribute("data-idx"));
+    if (idx >= 0 && idx < state.history.length) {
+      runOnlineTrain({ onlyTurnIdx: idx });
+    }
+  } else if (target.classList.contains("inline-save-train-btn")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    const ta = messagesEl.querySelector(`.inline-edit-textarea[data-idx="${idx}"]`);
+    saveInlineEdit(idx, ta ? ta.value : "");
+    if (idx >= 0 && idx < state.history.length) {
+      runOnlineTrain({ onlyTurnIdx: idx });
     }
   } else if (target.classList.contains("inline-save-btn")) {
     const idx = Number(target.getAttribute("data-idx"));
@@ -1660,13 +1789,72 @@ function syncLrControls(val) {
 trainLrSlider.addEventListener("input", () => syncLrControls(trainLrSlider.value));
 trainLrScaleInput.addEventListener("change", () => syncLrControls(trainLrScaleInput.value));
 
-async function runOnlineTrain() {
+function resolveActiveTrainSelection(onlyTurnIdx = null) {
+  if (onlyTurnIdx !== null && onlyTurnIdx !== undefined) {
+    const msg = state.history[onlyTurnIdx];
+    if (!msg) return { error: "Selected turn does not exist." };
+    const trainAll = msg.role !== "assistant" || trainTargetSelect.value === "all";
+    return { targetIndices: [onlyTurnIdx], trainAll, error: null };
+  }
+
+  const mode = trainTargetSelect.value;
+  if (mode === "last_assistant") {
+    for (let i = state.history.length - 1; i >= 0; i--) {
+      if (state.history[i] && state.history[i].role === "assistant") {
+        return { targetIndices: [i], trainAll: false, error: null };
+      }
+    }
+    return { error: "Conversation needs at least one assistant reply to train on." };
+  }
+
+  if (mode === "all") {
+    const anyMasked = state.history.some((m) => Boolean(m && m._masked));
+    if (!anyMasked) {
+      return { targetIndices: null, trainAll: true, error: null };
+    }
+    const unmasked = state.history
+      .map((m, i) => (m && !m._masked ? i : -1))
+      .filter((i) => i >= 0);
+    if (!unmasked.length) {
+      return { error: "All turns are masked — unmask at least one turn (🎯) or click ⚡ Train Turn." };
+    }
+    return { targetIndices: unmasked, trainAll: true, error: null };
+  }
+
+  // Default: "assistant" (supervise all unmasked assistant turns)
+  const asstIndices = state.history
+    .map((m, i) => (m && m.role === "assistant" ? i : -1))
+    .filter((i) => i >= 0);
+  if (!asstIndices.length) {
+    return { error: "Conversation needs at least one assistant reply to train on." };
+  }
+  const anyAsstMasked = asstIndices.some((i) => Boolean(state.history[i]._masked));
+  if (!anyAsstMasked) {
+    return { targetIndices: null, trainAll: false, error: null };
+  }
+  const unmaskedAsst = asstIndices.filter((i) => !state.history[i]._masked);
+  if (!unmaskedAsst.length) {
+    return { error: "All assistant turns are masked — unmask at least one turn (🎯) or click ⚡ Train Turn." };
+  }
+  return { targetIndices: unmaskedAsst, trainAll: false, error: null };
+}
+
+async function runOnlineTrain({ onlyTurnIdx = null } = {}) {
   if (state.streaming || state.training) return;
   commitActiveInlineEditIfOpen();
   renderHistory();
 
-  const trainAll = trainTargetSelect.value === "all";
-  const altErr = validateAlternation(state.history, { requireAssistant: !trainAll });
+  const sel = resolveActiveTrainSelection(onlyTurnIdx);
+  if (sel.error) {
+    showBanner(sel.error);
+    trainTelemetryEl.innerHTML = `<span class="err-txt">${escHtml(sel.error)}</span>`;
+    return;
+  }
+  const { targetIndices, trainAll } = sel;
+  const checkSlice = targetIndices && targetIndices.length
+    ? state.history.slice(0, Math.max(...targetIndices) + 1)
+    : state.history;
+  const altErr = validateAlternation(checkSlice, { requireAssistant: !trainAll });
   if (altErr) {
     showBanner(altErr);
     trainTelemetryEl.innerHTML = `<span class="err-txt">${escHtml(altErr)}</span>`;
@@ -1678,31 +1866,40 @@ async function runOnlineTrain() {
   const lrScale = Math.max(0.05, Math.min(5.0, Number(trainLrScaleInput.value) || 1.0));
   syncLrControls(lrScale);
   const weightSync = trainWeightSyncSelect.value === "ema" ? "ema" : "live";
+  const scopeNote = targetIndices && targetIndices.length
+    ? (targetIndices.length === 1 ? `, turn #${targetIndices[0] + 1} only` : `, turns ${targetIndices.map((i) => "#" + (i + 1)).join(",")}`)
+    : "";
 
   state.training = true;
   setBusyControls();
   speedBadge.textContent = "⚡ training...";
-  trainTelemetryEl.textContent = `Running ${steps} Horizon-Free step${steps > 1 ? "s" : ""} (${lrScale.toFixed(2)}× LR, ${weightSync})...`;
+  trainTelemetryEl.textContent = `Running ${steps} Horizon-Free step${steps > 1 ? "s" : ""} (${lrScale.toFixed(2)}× LR, ${weightSync}${scopeNote})...`;
 
   try {
+    const reqBody = {
+      messages: cleanHistoryMessages(),
+      system: systemInput.value.trim(),
+      steps,
+      lr_scale: lrScale,
+      train_all_tokens: trainAll,
+      weight_sync: weightSync,
+      conversation_id: state.conversationId,
+    };
+    if (targetIndices && targetIndices.length) {
+      reqBody.target_message_indices = targetIndices;
+    }
     const resp = await fetch("/chat/train", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messages: cleanHistoryMessages(),
-        system: systemInput.value.trim(),
-        steps,
-        lr_scale: lrScale,
-        train_all_tokens: trainAll,
-        weight_sync: weightSync,
-        conversation_id: state.conversationId,
-      }),
+      body: JSON.stringify(reqBody),
     });
     const data = await resp.json();
     if (!resp.ok) {
       throw new Error(data.error || `HTTP ${resp.status}`);
     }
 
+    state.lastTrainTargetIndices = targetIndices ? [...targetIndices] : null;
+    state.lastTrainAllTokens = Boolean(trainAll);
     syncTrainerMetaFromPayload(data);
     if (!state.userToggledCompare && !state.compareBaseline) {
       setCompareBaseline(true, { fromUser: false });
@@ -1719,9 +1916,13 @@ async function runOnlineTrain() {
     const lrM = Number(data.lr_muon_eff || 0).toExponential(2);
     const gn = Number(data.grad_norm || 0).toFixed(3);
     const ms = Number(data.elapsed_ms || 0).toFixed(0);
+    const turnsArr = Array.isArray(data.supervised_turn_numbers) ? data.supervised_turn_numbers : null;
+    const turnTag = turnsArr && turnsArr.length
+      ? (turnsArr.length === 1 ? ` · <strong>turn #${turnsArr[0]} only</strong>` : ` · <strong>turns ${turnsArr.map((n) => "#" + n).join(",")}</strong>`)
+      : "";
 
     trainTelemetryEl.innerHTML =
-      `<div>step <strong>#${data.train_step_count}</strong> · sup <strong>${data.supervised_tokens}</strong>/${data.total_tokens} tok · ${ms} ms</div>` +
+      `<div>step <strong>#${data.train_step_count}</strong>${turnTag} · sup <strong>${data.supervised_tokens}</strong>/${data.total_tokens} tok · ${ms} ms</div>` +
       `<div class="${cls}">Loss: ${l0} → ${l1} (${dlStr})</div>` +
       `<div>BPB: ${b0} → ${b1} · gnorm ${gn} · lr_m ${lrM}</div>`;
     speedBadge.textContent = `trained (${dlStr} nats)`;
@@ -1742,21 +1943,30 @@ async function runUndoTrain() {
   state.training = true;
   setBusyControls();
   try {
-    const trainAll = trainTargetSelect.value === "all";
-    const canEval = !validateAlternation(state.history, { requireAssistant: !trainAll });
+    const undoTargets = Array.isArray(state.lastTrainTargetIndices) && state.lastTrainTargetIndices.length
+      ? state.lastTrainTargetIndices.filter((i) => i >= 0 && i < state.history.length)
+      : null;
+    const trainAll = state.lastTrainTargetIndices !== null
+      ? Boolean(state.lastTrainAllTokens)
+      : (trainTargetSelect.value === "all");
+    const checkSlice = undoTargets && undoTargets.length
+      ? state.history.slice(0, Math.max(...undoTargets) + 1)
+      : state.history;
+    const canEval = !validateAlternation(checkSlice, { requireAssistant: !trainAll }) &&
+      (!undoTargets || undoTargets.length > 0);
+    const undoBody = canEval
+      ? {
+          messages: cleanHistoryMessages(),
+          system: systemInput.value.trim(),
+          train_all_tokens: trainAll,
+          conversation_id: state.conversationId,
+          ...(undoTargets && undoTargets.length ? { target_message_indices: undoTargets } : {}),
+        }
+      : { conversation_id: state.conversationId };
     const resp = await fetch("/chat/undo", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(
-        canEval
-          ? {
-              messages: cleanHistoryMessages(),
-              system: systemInput.value.trim(),
-              train_all_tokens: trainAll,
-              conversation_id: state.conversationId,
-            }
-          : { conversation_id: state.conversationId }
-      ),
+      body: JSON.stringify(undoBody),
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
@@ -1874,8 +2084,8 @@ async function runLoadHotSnapshot() {
   }
 }
 
-composerTrainBtn.addEventListener("click", runOnlineTrain);
-sidebarTrainBtn.addEventListener("click", runOnlineTrain);
+composerTrainBtn.addEventListener("click", () => runOnlineTrain());
+sidebarTrainBtn.addEventListener("click", () => runOnlineTrain());
 undoTrainBtn.addEventListener("click", runUndoTrain);
 saveCkptBtn.addEventListener("click", runSaveCheckpoint);
 loadHotSnapshotBtn.addEventListener("click", runLoadHotSnapshot);
@@ -1910,8 +2120,11 @@ async function refreshTrainLogModal() {
         const dl = Number(e.delta_loss ?? 0);
         const dlStr = (dl >= 0 ? "+" : "") + dl.toFixed(3);
         const msgCount = Array.isArray(e.messages) ? e.messages.length : 0;
+        const turnsInfo = Array.isArray(e.supervised_turn_numbers) && e.supervised_turn_numbers.length
+          ? ` · turn${e.supervised_turn_numbers.length > 1 ? "s" : ""} ${e.supervised_turn_numbers.map((n) => "#" + n).join(",")}`
+          : "";
         return `<div class="log-entry-item">` +
-          `<span><strong>#${idx + 1} ⚡ train</strong> · cum_step=${e.train_step_count} (${e.steps}× @ ${Number(e.lr_scale || 1).toFixed(2)}×, ${escHtml(e.weight_sync || "live")}) · ${msgCount} msgs</span>` +
+          `<span><strong>#${idx + 1} ⚡ train</strong> · cum_step=${e.train_step_count} (${e.steps}× @ ${Number(e.lr_scale || 1).toFixed(2)}×, ${escHtml(e.weight_sync || "live")}) · ${msgCount} msgs${escHtml(turnsInfo)}</span>` +
           `<span style="color:${dl <= 0 ? "#6ee7b7" : "#fcd34d"}">Loss ${Number(e.loss_before).toFixed(3)} → ${Number(e.loss_after).toFixed(3)} (${dlStr}) · ${escHtml(ts)}</span>` +
         `</div>`;
       }
@@ -2869,6 +3082,7 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         raw_steps = req.get("steps", 1)
         raw_lr_scale = req.get("lr_scale", 1.0)
         raw_train_all = req.get("train_all_tokens", False)
+        raw_target_indices = req.get("target_message_indices")
         raw_weight_sync = req.get("weight_sync", "live")
         raw_conv_id = req.get("conversation_id")
         conv_id = str(raw_conv_id).strip() if raw_conv_id is not None else None
@@ -2884,6 +3098,15 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
             lr_scale = float(raw_lr_scale)
             if not isinstance(raw_train_all, bool):
                 raise ValueError("train_all_tokens must be a boolean.")
+            target_indices: list[int] | None = None
+            if raw_target_indices is not None:
+                if not isinstance(raw_target_indices, list):
+                    raise ValueError("target_message_indices must be a list of integers.")
+                target_indices = []
+                for idx_item in raw_target_indices:
+                    if isinstance(idx_item, bool) or not isinstance(idx_item, int):
+                        raise ValueError("target_message_indices must contain only integers.")
+                    target_indices.append(int(idx_item))
             weight_sync = str(raw_weight_sync)
 
             with self.chat_server.inference_lock:
@@ -2893,6 +3116,7 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                     steps=steps,
                     lr_scale=lr_scale,
                     train_all_tokens=raw_train_all,
+                    target_message_indices=target_indices,
                     weight_sync=weight_sync,
                     conversation_id=conv_id,
                 )
@@ -2915,16 +3139,28 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         )
         system_prompt = str(req.get("system") or "").strip() if req else ""
         train_all = bool(req.get("train_all_tokens", False)) if req else False
+        raw_target_indices = req.get("target_message_indices") if req else None
         raw_conv_id = req.get("conversation_id") if req else None
         conv_id = str(raw_conv_id).strip() if raw_conv_id is not None else None
 
         try:
+            target_indices: list[int] | None = None
+            if raw_target_indices is not None:
+                if not isinstance(raw_target_indices, list):
+                    raise ValueError("target_message_indices must be a list of integers.")
+                target_indices = []
+                for idx_item in raw_target_indices:
+                    if isinstance(idx_item, bool) or not isinstance(idx_item, int):
+                        raise ValueError("target_message_indices must contain only integers.")
+                    target_indices.append(int(idx_item))
+
             with self.chat_server.inference_lock:
                 trainer = self.chat_server.online_trainer
                 res = trainer.undo(
                     messages=messages,
                     system=system_prompt,
                     train_all_tokens=train_all,
+                    target_message_indices=target_indices,
                     conversation_id=conv_id,
                 )
                 if trainer.active_checkpoint_label:
