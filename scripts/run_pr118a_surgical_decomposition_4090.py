@@ -613,6 +613,7 @@ def main() -> None:
         cfg.data.eval_bundle_dir,
         max_per_task=250,
         max_seq_len=cfg.model.max_seq_len,
+        task_filter=None,
     )
 
     arm_results: dict[str, Any] = {}
