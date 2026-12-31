@@ -199,3 +199,25 @@ Living scratchpad of exploratory architectural, optimizer, and mechanistic ideas
       2. **Self-Aiming Handheld Gas Torch on Emerging Plastic Subspaces ($\tau_{\text{eff}} \to 1.0\text{–}1.8$)**: Coherent multi-step learning force along any singular subspace $(u_k, v_k)$ automatically ignites localized heating ($\kappa_{\text{torch}}(\varsigma_k^2 - 1/N_v)$) solely on that subspace and self-extinguishes back to simmer once settled.
       3. **Zero Momentum Overshoot ($\langle O_t, G_t O_t \rangle > 0$)**: Strictly positive-definite metric acting on today's gradient $O_t$, never pushing past valley minima when $O_t$ reverses.
   - **Clean Fast Falsification Test (`47.21M d8 K = 3` `0 → 6,000` Steps on RTX 4090, `~14` min)**: `1`-flag diff on top of `EquiMuon` (`PR-96b` / `PR-99a..e` `n = 3` baseline `1.03639 ± 0.00085 bpb` on `2.10M`), testing whether Subspace Drift-Conductivity Muon (`muon_subspace_torch: true`, $\beta_v = 0.99, \tau_{\text{simmer}} = 0.55, \kappa_{\text{torch}} = 2.5$, optionally normalized to preserve Carnot's outer RMS step norm or free-gain) simultaneously improves proper-scoring `2.10M` `val_bpb` AND `5,500`-item `CORE` without slowing early Gaussian breakout!
+
+
+---
+
+### 10. Probe E — The Apochromatic Polar Notch Lens ("Blur Common Signals, Sharpen Rare Ones") & Toned-Down Superbatch EMA + Scaled Carnot Thermal Band
+- **Origin**: User synthesis (`2026-12-31` during `PR-115a` live telemetry inspection):
+  1. Observing that large superbatches (`128k–512k`) perform substantial gradient averaging on their own so heavy `32k`-calibrated EMA lags behind `W_live` (**confirmed empirically on `PR-115a`**: raw `W_live` held-out monitor NLL beat `PR-107` `W_live` by `-0.0053` nats at `131.1M` tokens and `-0.0195` nats at `163.8M` tokens, while `16.4M`-token `W_EMA` lagged slightly and quieter `L_live - L_EMA` delayed Carnot cooling until `196.6M` tokens).
+  2. Proposing a generalizable spectral/learning principle: **"Blur the common signals and sharpen the rare ones — what is the shape of the lens?"**
+- **Exact SVD-Free Mathematical Realization (Band-Pass / Apochromatic Polar Notch Transfer Function)**:
+  - Let $G = \frac{1}{B}\sum_{i=1}^B g_i = U \Sigma V^\top$ be the normalized superbatch momentum/gradient matrix ($\sigma_1 \le 1$):
+    - **Common signals** (high-frequency unigram/bigram correlations, boilerplate syntax, chronic surface templates) fire coherently across nearly all tokens and populate the **dominant singular head** ($\sigma \sim 0.3\text{–}1.0$).
+    - **Rare generalizable signals** (factual associations, compositional exceptions, multi-hop reasoning circuits) fire sparsely and populate the **coherent mid-to-deep spectral tail** ($\sigma \in [\sigma_{\text{noise}}, 0.2]$), which only emerges cleanly above thermal noise ($\sigma_{\text{noise}} \propto B^{-1/2}$) once superbatches (`128k–512k`) widen the batch aperture!
+    - Standard `PolarExpress-12` (`l0 = 1e-4`) computes $W_{\text{polar}} = P_{12}(G) = U\,\phi_{12}(\Sigma)\,V^\top$ with $\phi_{12}(\sigma) \approx 1$ across $[10^{-4}, 1]$ — sharpening the rare tail, **but still giving the ultra-common $\sigma_1$ head full `1.0` gain**.
+  - **Zero-SVD Polynomial Spectral Notch (`0` or `1` Extra Batched GEMM Inside `muon.py`)**:
+    1. *Linear `0`-GEMM Polar Notch*:
+       $$W_{\text{lens}} \;=\; \frac{1}{Z}\big(P_{12}(G) - \kappa\,G\big) \;=\; \frac{1}{Z}\,U\,\big(\phi_{12}(\Sigma) - \kappa\,\Sigma\big)\,V^\top$$
+    2. *Symmetric Quadratic `1`-GEMM Polar Notch* (flat `1.00` plateau across the entire rare band $\sigma \in [10^{-4}, 0.20]$, smooth roll-off exclusively on the dominant common head $\sigma \to 1$):
+       $$W_{\text{lens}} \;=\; \frac{1}{Z}\Big(P_{12}(G) - \kappa\,G\big(G^\top P_{12}(G)\big)\Big) \;=\; \frac{1}{Z}\,U\,\phi_{12}(\Sigma)\big(1 - \kappa\,\Sigma^2\big)\,V^\top, \qquad \kappa \in [0.30, 0.60]$$
+       normalized by Frobenius RMS $Z$ so outer `EquiMuon` + Carnot angular step size $\Delta\theta$ remains exact while shifting angular energy *out* of chronic common top modes and *into* rare coherent tail modes!
+- **Queued Controlled RTX 4090 Superbatch Experiments (Post-`PR-115`)**:
+  1. **Superbatch Wiener-Toned EMA & Noise-Scaled Carnot Band**: Compounded spin-up $\beta_{\text{ramp}}(s) = \big(\frac{1 + k s}{10 + k s}\big)^k$, shorter token-window EMA ($\beta_{\text{EMA}} = \beta_0^{r_B} = 0.9841$ or $\beta_0^{r_B^{1.5}} = 0.9684$ at `128k`, toned down with `1/r_B`), and superbatch-scaled Carnot thermal band (`[carnot_gap_min, carnot_gap_max] × r_B^{-0.35}` so Carnot cools on schedule at `~100M` tokens).
+  2. **Single-Variable Apochromatic Polar Notch Ablation (`optim.muon_polar_notch_kappa: 0.45`)**: Head-to-head against un-notched `PE-12` at `128k` / `256k` superbatch on `val_bpb`, 22-task DCLM `COREv2` / `COREnc`, and 16-probe `Canary` mastery + per-matrix `SRank` audit.
