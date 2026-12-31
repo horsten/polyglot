@@ -80,8 +80,17 @@ def test_curriculum_verifiers_and_disjointness_from_blind_probes() -> None:
     assert sp_small.verifier("The nylon pouch was too small.") is True
     assert sp_small.verifier("The sleeping bag was too small.") is False
     assert sp_big.verifier("The sleeping bag was too large.") is True
+    assert sp_big.verifier("The sleeping bag isn't too large.") is False
     assert sp_big.verifier("The nylon pouch was too small.") is False
     assert sp_big.verifier("The nylon pouch was too large.") is False
+    assert (
+        check_candidate_hygiene(
+            "The wool blanket wouldn't slide into the laundry slot. Which object was too thick?",
+            "The wool blanket didn't slip into the laundry slot. Which object was too thick?",
+            tokens=16,
+        )
+        is False
+    )
 
 
 def test_hygiene_diversity_picard_signature_and_intrinsic_cluster() -> None:

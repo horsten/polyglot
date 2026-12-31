@@ -177,6 +177,23 @@ def _has_repeated_ngram(text: str, n: int = 6) -> bool:
     return False
 
 
+_QUESTION_ECHO_PATTERNS: tuple[str, ...] = (
+    "which object was",
+    "which was too",
+    "which object is",
+    "who is the oldest",
+    "who is the shortest",
+    "which mountain is",
+    "which river is",
+    "which flight landed",
+    "which bus departed",
+    "let me ask:",
+    "how many jars are in",
+    "how many euros does he",
+    "how many apples did she",
+)
+
+
 def check_candidate_hygiene(
     prompt: str,
     reply: str,
@@ -185,23 +202,32 @@ def check_candidate_hygiene(
     tokens: int = 0,
     max_concise_tokens: int = 96,
 ) -> bool:
-    """Return True iff `reply` halted cleanly, is non-empty, non-looping, concise, and non-bluffing."""
+    """Return True iff `reply` halted cleanly, is non-empty, non-looping, non-echoing, concise, and non-bluffing."""
     norm = _normalize_text(reply)
     if not norm or hit_ceiling:
         return False
     if max_concise_tokens > 0 and tokens > max_concise_tokens:
         return False
+    if norm.endswith("?"):
+        return False
     if _has_repeated_ngram(norm, n=6) or _has_repeated_ngram(norm, n=4):
         return False
 
     low = norm.lower()
-    lead = low[:160]
+    lead = low[:180]
     if any(pat in lead for pat in _BLUFF_PREFIXES):
+        return False
+    if any(qpat in low for qpat in _QUESTION_ECHO_PATTERNS):
         return False
 
     p_norm = _normalize_text(prompt).lower()
     if len(p_norm) >= 22 and low.startswith(p_norm[: min(len(p_norm), 34)]):
         return False
+    # Reject verbatim echoing of the prompt's trailing question sentence anywhere in the reply
+    p_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", p_norm) if s.strip()]
+    if p_sents and p_sents[-1].endswith("?") and len(p_sents[-1]) >= 14:
+        if p_sents[-1] in low:
+            return False
     return True
 
 
@@ -846,19 +872,30 @@ def run_auto_consensus_loop(
 def _make_first_sentence_verifier(
     required_any: Sequence[str],
     forbidden_any: Sequence[str] = (),
+    *,
+    forbid_negation_near_required: bool = True,
 ) -> Callable[[str], bool]:
     req_tup = tuple(r.lower() for r in required_any)
     forb_tup = tuple(f.lower() for f in forbidden_any)
+    neg_markers = ("isn't ", "wasn't ", "aren't ", "weren't ", "is not ", "was not ", "are not ", "not too ", "cannot be ")
 
     def _verify(reply: str) -> bool:
         low = _normalize_text(reply).lower()
         if not low:
             return False
-        sents = re.split(r"(?<=[.!?])\s+", low)
+        sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", low) if s.strip()]
         lead = " ".join(sents[:2])[:240]
         if any(f in lead for f in forb_tup):
             return False
-        return any(r in lead for r in req_tup)
+        for sent in sents[:2]:
+            if any(r in sent for r in req_tup):
+                # Do not pass a sentence that negates the required entity/predicate
+                # unless "no" itself is the required false-premise rejection keyword!
+                if forbid_negation_near_required and "no" not in req_tup:
+                    if any(neg in sent for neg in neg_markers):
+                        continue
+                return True
+        return False
 
     return _verify
 

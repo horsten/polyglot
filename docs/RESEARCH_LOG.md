@@ -3212,4 +3212,50 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
   - Any missed binary inequality in `1..7` scores strictly **`FALSIFIED`**.
 
 
+---
+
+### `[OUTCOME]` for `PR-118C` (Zero-Teacher Automated Multi-Round `Auto-Fan-Out` Self-Distillation on RTX 4090 `tmux %5`) — **Verdict: `1 / 7 Combined Criteria CONFIRMED, 6 / 7 FALSIFIED` (`C1` Proved an `8.0×` Zero-Teacher Self-Ignition Cascade `2 → 6 → 16`, Slashed Runaway `70.0% → 5.0%`, Lifted Blind Science to `7/8 [87.5%]` & `22`-Task `COREv2` to All-Time High `0.18545 [+0.55 pp]`, Matching Human `W_125` `13/40` & Beating `C3_Null` `10/40`; Falsifications Isolated `readout_lr_mult = 0.20` Circuit-Breaker Rollback in `C2` & Bare-Noun Negation/Question-Echo Verifier False Positives)**
+- **Pre-Registration Reference**: `commit abefdec` (`scripts/run_pr118c_zero_teacher_auto_fanout_4090.py`, `reports/pr118c_zero_teacher_auto_fanout.{json,md}`, saved `checkpoints_llm/pr118c_zero_teacher_auto_fanout/best.pt`).
+- **Observed 4-Arm Quantitative Matrix (`allow_fallback_on_zero_pass = False`, `677.5s` on RTX 4090)**:
+
+  | Arm | Stepped (`R1→R2→R3` / `Unlab` / `Trips`) | `ClimbMix val_bpb` (`Δbpb`) | `T*` | `22`-Task `COREv2` / `COREnc` | `ChatCORE` | Strict `All-40` (`T=0`) | Strict `OOD-32` | `A_sm` / `A_big` | `B` / `C` / `D` / `E` | Mean Tok (`Run%` / `Bluff%`) |
+  | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+  | `C0_W100_Baseline` | `0` | `0.838757` (`+0.00000`) | `1.0351` | `0.17994` / `0.18496` | `+0.00373` | `10/40` (`25.0%`) | `7/32` (`21.9%`) | `2/4` / `1/4` | `4` / `3` / `0` / `0` | `126.5` (`70.0%` / `27.5%`) |
+  | **`C1_ZeroTeacher_Verifiable36`** | **`24` (`2→6→16` / `0` / `1`)** | `0.843131` (`+0.00437`) | `1.0515` | **`0.18545`** / **`0.19107`** | `+0.00373` | **`13/40` (`32.5%`)** | **`10/32` (`31.2%`)** | `1/4` / `2/4` | **`7`** / `3` / `0` / `0` | **`27.1` (`5.0%` / `17.5%`)** |
+  | `C2_ZeroTeacher_Full48_Picard` | `22` (`2→10→10` / **`10`** / **`2`!**) | **`0.838786` (`+0.00003`)** | `1.0355` | `0.17953` / `0.18604` | `+0.00373` | `10/40` (`25.0%`) | `9/32` (`28.1%`) | `1/4` / `0/4` | `5` / `3` / `0` / `1` | `113.0` (`70.0%` / `27.5%`) |
+  | `C3_Unverified_M1_Null` | `22` (`M = 1` unfiltered) | `0.854495` (`+0.01574`) | `1.0805` | `0.17798` / `0.19110` | `+0.00373` | `10/40` (`25.0%`) | `9/32` (`28.1%`) | `1/4` / `0/4` | `4` / `3` / `0` / `2` | `17.6` (`2.5%` / `30.0%`) |
+
+- **Strict Binary Scoring of All `7` Pre-Registered Criteria (`1..7`)**:
+  1. **Prediction 1 (`Both C1 & C2 hold val_bpb ≤ 0.841257 AND COREv2 ≥ 0.17644`) — `FALSIFIED`**: `COREv2` passed on both (`C1 = 0.185450` [**`+0.55 pp` all-time high!**], `C2 = 0.179530 ≥ 0.17644`) and `val_bpb(C2) = 0.838786 ≤ 0.841257` passed, **but** raising `readout_lr_mult` from Law-8 `1/12 = 0.0833` to `0.20` pushed `val_bpb(C1) = 0.843131 > 0.841257` (`+0.00437 bpb`, still `3.6×` cleaner than `C3_Null`'s `+0.01574` and `4.7×` cleaner than `W_125`'s `+0.02062`).
+  2. **Prediction 2 (`Endogenous Multi-Round Self-Bootstrapping: stepped(C1, R3) > stepped(C1, R1)`) — `CONFIRMED` (`16 > 2`, `8.0×` zero-teacher cascade `2/36 → 6/36 → 16/36` = `Law 15e`)**.
+  3. **Prediction 3 (`Both C1 & C2 cut runaway ≤ 20.0% with mean_tokens ≤ 55.0`) — `FALSIFIED` on the conjunction**: **`C1` passed (`runaway = 5.0% ≤ 20.0%`, `mean_tokens = 27.1 ≤ 55.0`)**, whereas `C2` tripped its `10`-step circuit breaker once in Round 2 (`step 10`) and once in Round 3 (`step 10`) due to `readout_lr_mult = 0.20`, rolling `C2` back to its `2`-step Round-1 snapshot (`runaway = 70.0%`).
+  4. **Prediction 4 (`max(All40) ≥ 16/40 AND max(OOD32) ≥ 11/32`) — `FALSIFIED` (`C1` hit `All40 = 13/40` [matching `25`-step human-supervised `W_125` with zero human strings!] and `OOD32 = 10/32` [missing `11/32` by `1` probe, with blind `B_science = 7/8 = 87.5%`!])**: Direct inspection of `C1` accepted candidates uncovered bare-noun verifier false-positives (`sp_big_1` accepted negated `"The sleeping bag isn't too large."` alongside `"The sleeping bag is too large."`; `sp_thick_6` accepted question-echo `"Which object was too thick?"`), canceling spatial gradients.
+  5. **Prediction 5 (`Both C1 & C2 achieve A_small ≥ 2, A_big ≥ 2, A ≥ 5/8`) — `FALSIFIED` (`C1: 1/4, 2/4`; `C2: 1/4, 0/4`, caused by the negation/echo verifier loophole above)**.
+  6. **Prediction 6 (`unlabeled_steps(C2) ≥ 8 AND val_bpb(C2) ≤ 0.841257 AND All40(C2) ≥ 14/40`) — `FALSIFIED`**: **`unlabeled_steps(C2) = 10 ≥ 8` and `val_bpb(C2) = 0.838786` BOTH PASSED** (selecting accurate Earth-magnetism & autumn-chlorophyll explanations at `picard_gain = +2.26..+2.79` nats!), **but** the `10`-step circuit-breaker rollback erased Rounds 2 & 3 (`All40(C2) = 10/40 < 14/40`).
+  7. **Prediction 7 (`Both C1 & C2 beat C3_Null on All40 AND runaway`) — `FALSIFIED` on the conjunction**: `C1` beat `C3_Null` on `All-40` (`13/40 > 10/40`), `COREv2` (`0.18545 > 0.17798`, `+0.75 pp`), `val_bpb` (`0.84313 < 0.85450`), `B_science` (`7/8 > 4/8`), and `bluff_or_echo` (`17.5% < 30.0%`), whereas `C3_Null` hit `2.5%` runaway by collapsing `30.0%` of replies into short bluffs/echoes and `C2` rolled back to `10/40`.
+
+
+---
+
+### `[PRE-REG] PR-118D` — Exact Law-8 Readout Impedance (`readout_lr_mult = 1/12`) + Negation- & Question-Echo-Guarded Zero-Teacher `Auto-Fan-Out` (`D1_Verifiable36_Law8` & `D2_Full48_Picard_Law8`, `4` Rounds From `W_100` on RTX 4090 `tmux %5`)
+- **Date**: `2026-12-31`
+- **Three Isolated Algorithmic Fixes Over `PR-118C` (`scripts/run_pr118d_law8_negation_guarded_autofanout_4090.py`)**:
+  1. **Exact Law-8 Readout Impedance (`readout_lr_mult: 0.20 → 1/12 = 0.083333`, `lr_adamw / lr_muon = 0.1000`)**: Eliminates `C1`'s `+0.00437 bpb` readout drift and `C2`'s circuit-breaker rollbacks while running `4` self-play rounds (`steps_per_problem = 2, lr_scale = 1.40`, persistent cross-round `4`-step rolling circuit breaker `max_bpb_drift = 0.0025` anchored to `W_100`).
+  2. **Question-Echo Hygiene (`check_candidate_hygiene`)**: Rejects trailing `'?'` and echoed prompt question clauses (`"which object was"`, `"who is the"`, `"let me ask:"`, or the prompt's trailing `'?'` sentence).
+  3. **Negation-Guarded Entity-Predicate Verification (`_make_first_sentence_verifier`)**: Rejects sentences containing negation markers (`"isn't "`, `"wasn't "`, `"is not "`, `"was not "`, `"not too "`) near positive target entities so self-contradictory candidates (`"The sleeping bag isn't too large."`) cannot cancel relational updates.
+- **Arms Evaluated (`allow_fallback_on_zero_pass = False` — `0` Human/Teacher Strings)** vs. Recorded `C0_W100` (`10/40`, `0.838757 bpb`, `COREv2 = 0.17994`), `C1` (`13/40`, `0.843131 bpb`), `C2` (`10/40`, `2` rollbacks), and `C3_Null` (`10/40`, `0.854495 bpb`, `COREv2 = 0.17798`):
+  - **`D1_ZeroTeacher_Verifiable36_Law8`**: `4` rounds $\times$ `36` negation-guarded verifiable prompts.
+  - **`D2_ZeroTeacher_Full48_Picard_Law8`**: `4` rounds $\times$ `48` prompts (`36` negation-guarded verifiable + `12` completely unlabeled `Looped K* = 2` Picard-cluster prompts).
+- **Pre-Registered Quantitative Predictions (`6` Individual Binary Criteria `1..6`)**:
+  1. **Zero Circuit-Breaker Trips & Zero-Forgetting `ClimbMix` / `COREv2` Conservation (`D1` & `D2` vs. `C0`)**: Both `D1` and `D2` complete `4` rounds with **`total_circuit_breaker_trips == 0`**, **`val_bpb ≤ val_bpb(C0) + 0.00250` (`≤ 0.841257`, beating `C1` `0.843131` and `C3_Null` `0.854495`)**, AND **`COREv2 ≥ COREv2(C0)` (`≥ 0.179940`)**.
+  2. **Endogenous Multi-Round Zero-Teacher Cascade Under Strict Negation/Echo Hygiene (`Round 4 > Round 1` in Both `D1` & `D2`)**: `verifiable_stepped(round_4) > verifiable_stepped(round_1)` in **both** `D1` and `D2`.
+  3. **Un-Rolled-Back Tier-3 Unlabeled Picard Consensus Retention (`D2` vs. `C2`)**: `total_unlabeled_stepped(D2) ≥ 10` AND `runaway_or_loop_rate(D2) ≤ 0.2500` (`≤ 25.0%`, vs. `70.0%` in rolled-back `C2` & `C0`).
+  4. **Zero-Teacher Blind Accuracy Gain Over `C0`, `C1`, `C3_Null`, and Human `W_125` (`BLIND_PROBES_40` Strict De-Echoed `T = 0.0`)**: `max(passed_All40(D1), passed_All40(D2)) ≥ 15` (`≥ 37.5%`, beating `C0` `10/40`, `C3_Null` `10/40`, `C1` `13/40`, and `25`-step human `W_125` `13/40` with zero human/teacher strings!) AND `max(passed_OOD32(D1), passed_OOD32(D2)) ≥ 10` (`≥ 31.25%`).
+  5. **Spatial Polarity & Anti-Echo Rescue (`Axis A` & `bluff_or_echo_rate`)**: `max(passed_A(D1), passed_A(D2)) ≥ 5` (`≥ 5/8`, with both `A_small ≥ 2` and `A_big ≥ 2`, up from `C1`'s `3/8`) AND **both** `D1` and `D2` cut `All-40` `bluff_or_echo_rate ≤ 0.2000` (`≤ 20.0%`, below `C0`'s `27.5%` and `C3_Null`'s `30.0%`).
+  6. **Simultaneous 3-Axis Victory Over Unfiltered $M = 1$ Self-Training Null (`D1` & `D2` vs. `C3_Null`)**: **Both `D1` and `D2`** simultaneously satisfy `passed_All40 > 10`, `COREv2 > 0.17798`, AND `val_bpb < 0.85450`.
+- **Explicit Falsification Criteria**:
+  - Any missed binary inequality in `1..6` scores strictly **`FALSIFIED`**.
+
+
+
 
