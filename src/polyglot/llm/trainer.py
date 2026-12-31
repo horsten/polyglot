@@ -584,11 +584,17 @@ class LLMTrainer:
         self._eff_adamw_lr: float = self.cfg.effective_adamw_lr
         self._eff_torch_beta: float = self.cfg.effective_muon_torch_beta
         self._eff_ema_shadow_decay: float = self.cfg.effective_ema_shadow_decay
+        self._eff_muon_momentum: float = self.cfg.effective_muon_momentum
+        self._eff_muon_beta2: float = self.cfg.effective_muon_beta2
+        self._eff_adamw_betas: tuple[float, float] = self.cfg.effective_adamw_betas
         self._eff_optim_cfg: OptimConfig = dc_replace(
             self.cfg.optim,
             muon_lr=self._eff_muon_lr,
             adamw_lr=self._eff_adamw_lr,
             muon_torch_beta=self._eff_torch_beta,
+            muon_momentum=self._eff_muon_momentum,
+            muon_beta2=self._eff_muon_beta2,
+            adamw_betas=self._eff_adamw_betas,
         )
         self.optimizer = HybridMuonAdamW(
             self.raw_model,
@@ -1728,12 +1734,20 @@ class LLMTrainer:
                 f"{self.start_step:,} -> {tcfg.max_steps:,} steps ({horizon_tokens / 1e6:,.1f}M tok, {tok_circuit_ratio:.1f} tok:circuit_param)",
             )
         if tcfg.batch_scale_ref_tokens > 0:
+            mom_sfx = (
+                f" | mom={ocfg.muon_momentum:g}->{self._eff_muon_momentum:.4f}, "
+                f"adam_b=({self._eff_adamw_betas[0]:.4f},{self._eff_adamw_betas[1]:.4f}) "
+                f"(p={tcfg.batch_momentum_scale_power:g})"
+                if tcfg.batch_momentum_scale_power > 0.0
+                else ""
+            )
             table.add_row(
                 "Superbatch Scaling",
                 f"B/B_ref={self.cfg.batch_ratio:.2f}x ({tok_per_step:,}/{tcfg.batch_scale_ref_tokens:,} tok) | "
                 f"lr_scale={self.cfg.batch_lr_scale:.4f}x (p={tcfg.batch_lr_scale_power:g}) | "
                 f"EMA={tcfg.ema_shadow_decay:g}->{self._eff_ema_shadow_decay:.6f}, "
-                f"torch_b={ocfg.muon_torch_beta:g}->{self._eff_torch_beta:.6f} (p={tcfg.batch_ema_scale_power:g})",
+                f"torch_b={ocfg.muon_torch_beta:g}->{self._eff_torch_beta:.6f} (p={tcfg.batch_ema_scale_power:g})"
+                f"{mom_sfx}",
             )
 
         homeo_parts = []
@@ -2304,7 +2318,15 @@ class LLMTrainer:
                         float(self.cfg.training.ema_max_decay),
                         max(raw_beta, 1.0 - alpha_eff),
                     )
-                beta = min(raw_beta, (1.0 + eff_step) / (10.0 + eff_step))
+                ema_ramp_step = (
+                    float(eff_step) * self.cfg.batch_ratio
+                    if (
+                        self.cfg.training.batch_scale_ref_tokens > 0
+                        and self.cfg.batch_ratio > 1.0
+                    )
+                    else float(eff_step)
+                )
+                beta = min(raw_beta, (1.0 + ema_ramp_step) / (10.0 + ema_ramp_step))
                 self._last_ema_beta_eff = beta
 
                 self._post_lr_m_t.fill_(max(0.0, lr_m))
@@ -2435,7 +2457,15 @@ class LLMTrainer:
                         float(self.cfg.training.ema_max_decay),
                         max(raw_beta, 1.0 - alpha_eff),
                     )
-                beta = min(raw_beta, (1.0 + eff_step) / (10.0 + eff_step))
+                ema_ramp_step = (
+                    float(eff_step) * self.cfg.batch_ratio
+                    if (
+                        self.cfg.training.batch_scale_ref_tokens > 0
+                        and self.cfg.batch_ratio > 1.0
+                    )
+                    else float(eff_step)
+                )
+                beta = min(raw_beta, (1.0 + ema_ramp_step) / (10.0 + ema_ramp_step))
                 self._last_ema_beta_eff = beta
                 live_fp32 = (
                     self._ema_live_params

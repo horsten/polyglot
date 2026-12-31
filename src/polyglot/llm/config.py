@@ -843,12 +843,14 @@ class LLMTrainingConfig:
     loss_chunk_tokens: int
     max_steps: int
     max_tokens: int
+    warmup_tokens: int
     device_batch_size: int
     grad_accum_steps: int
     total_batch_size: int
     batch_scale_ref_tokens: int
     batch_lr_scale_power: float
     batch_ema_scale_power: float
+    batch_momentum_scale_power: float
     max_grad_norm: float
     log_every: int
     eval_every: int
@@ -905,12 +907,14 @@ class LLMTrainingConfig:
         loss_chunk_tokens: int = 2048,
         max_steps: int = 10_000,
         max_tokens: int | str | None = 0,
+        warmup_tokens: int | str | None = 0,
         device_batch_size: int = 32,
         grad_accum_steps: int = 1,
         total_batch_size: int | str | None = 0,
         batch_scale_ref_tokens: int | str | None = 0,
         batch_lr_scale_power: float = 0.5,
         batch_ema_scale_power: float = 0.5,
+        batch_momentum_scale_power: float = 0.0,
         max_grad_norm: float = 0.0,
         log_every: int = 25,
         eval_every: int = 250,
@@ -972,6 +976,9 @@ class LLMTrainingConfig:
         self.max_tokens = parse_token_count(
             max_tokens, field_name="training.max_tokens", binary=False
         )
+        self.warmup_tokens = parse_token_count(
+            warmup_tokens, field_name="training.warmup_tokens", binary=False
+        )
         self.device_batch_size = int(device_batch_size)
         self.grad_accum_steps = int(grad_accum_steps)
         self.total_batch_size = parse_token_count(
@@ -984,6 +991,7 @@ class LLMTrainingConfig:
         )
         self.batch_lr_scale_power = float(batch_lr_scale_power)
         self.batch_ema_scale_power = float(batch_ema_scale_power)
+        self.batch_momentum_scale_power = float(batch_momentum_scale_power)
         self.max_grad_norm = float(max_grad_norm)
         self.log_every = int(log_every)
         self.eval_every = int(eval_every)
@@ -1080,6 +1088,8 @@ class LLMTrainingConfig:
             )
         if self.max_tokens < 0:
             raise ValueError(f"max_tokens must be >= 0, got {self.max_tokens}")
+        if self.warmup_tokens < 0:
+            raise ValueError(f"warmup_tokens must be >= 0, got {self.warmup_tokens}")
         if self.batch_scale_ref_tokens < 0:
             raise ValueError(
                 f"batch_scale_ref_tokens must be >= 0, got {self.batch_scale_ref_tokens}"
@@ -1091,6 +1101,14 @@ class LLMTrainingConfig:
         if not math.isfinite(self.batch_ema_scale_power) or self.batch_ema_scale_power < 0.0:
             raise ValueError(
                 f"batch_ema_scale_power must be finite and >= 0, got {self.batch_ema_scale_power}"
+            )
+        if (
+            not math.isfinite(self.batch_momentum_scale_power)
+            or self.batch_momentum_scale_power < 0.0
+        ):
+            raise ValueError(
+                "batch_momentum_scale_power must be finite and >= 0, "
+                f"got {self.batch_momentum_scale_power}"
             )
         if not (0.0 <= self.ema_shadow_decay < 1.0):
             raise ValueError(f"ema_shadow_decay must be in [0, 1), got {self.ema_shadow_decay}")
@@ -1530,10 +1548,14 @@ class PolyglotLLMConfig:
             self.training.grad_accum_steps = (
                 self.training.total_batch_size // micro_tokens
             )
+        tok_step = micro_tokens * int(self.training.grad_accum_steps)
         if self.training.max_tokens > 0:
-            tok_step = micro_tokens * int(self.training.grad_accum_steps)
             self.training.max_steps = max(
                 1, int(round(float(self.training.max_tokens) / float(tok_step)))
+            )
+        if self.training.warmup_tokens > 0:
+            self.optim.warmup_steps = max(
+                1, int(round(float(self.training.warmup_tokens) / float(tok_step)))
             )
 
     def _sync_storage_derived_defaults(self) -> None:
@@ -1581,12 +1603,45 @@ class PolyglotLLMConfig:
         return float(self.batch_ratio**p) if p > 0.0 else 1.0
 
     @property
+    def batch_momentum_horizon_scale(self) -> float:
+        if int(self.training.batch_scale_ref_tokens) <= 0:
+            return 1.0
+        p = float(self.training.batch_momentum_scale_power)
+        return float(self.batch_ratio**p) if p > 0.0 else 1.0
+
+    @property
     def effective_muon_lr(self) -> float:
         return float(self.optim.muon_lr) * self.batch_lr_scale
 
     @property
     def effective_adamw_lr(self) -> float:
         return float(self.optim.adamw_lr) * self.batch_lr_scale
+
+    @property
+    def effective_muon_momentum(self) -> float:
+        base = float(self.optim.muon_momentum)
+        scale = self.batch_momentum_horizon_scale
+        if not (0.0 < base < 1.0) or scale == 1.0:
+            return base
+        return max(0.50, float(base**scale))
+
+    @property
+    def effective_muon_beta2(self) -> float:
+        base = float(self.optim.muon_beta2)
+        scale = self.batch_momentum_horizon_scale
+        if not (0.0 < base < 1.0) or scale == 1.0:
+            return base
+        return max(0.50, float(base**scale))
+
+    @property
+    def effective_adamw_betas(self) -> tuple[float, float]:
+        b1, b2 = float(self.optim.adamw_betas[0]), float(self.optim.adamw_betas[1])
+        scale = self.batch_momentum_horizon_scale
+        if scale == 1.0:
+            return (b1, b2)
+        eff_b1 = max(0.50, float(b1**scale)) if 0.0 < b1 < 1.0 else b1
+        eff_b2 = max(0.50, float(b2**scale)) if 0.0 < b2 < 1.0 else b2
+        return (eff_b1, eff_b2)
 
     @property
     def effective_ema_shadow_decay(self) -> float:

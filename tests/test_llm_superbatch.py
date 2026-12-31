@@ -138,6 +138,40 @@ def test_power_lines_lr_and_belay_similitude_scaling() -> None:
     super_ratio = (cfg.effective_muon_lr * 0.04) / (1.0 - cfg.effective_ema_shadow_decay)
     assert super_ratio == pytest.approx(ref_ratio, rel=0.01)
 
+    # Action-horizon momentum similitude (`batch_momentum_scale_power=0.5`) & `warmup_tokens`
+    cfg_mom = PolyglotLLMConfig(
+        data=LLMDataConfig(seq_len=1024),
+        optim=OptimConfig(
+            muon_lr=0.0085,
+            muon_momentum=0.95,
+            muon_beta2=0.95,
+            adamw_lr=0.00085,
+            adamw_betas=(0.9, 0.95),
+            warmup_steps=500,
+        ),
+        training=LLMTrainingConfig(
+            device_batch_size=16,
+            total_batch_size="128k",
+            warmup_tokens=16_384_000,
+            batch_scale_ref_tokens="32k",
+            batch_lr_scale_power=0.5,
+            batch_ema_scale_power=0.5,
+            batch_momentum_scale_power=0.5,
+            ema_shadow_decay=0.996,
+        ),
+        storage=StorageConfig(library_dir="none"),
+    )
+    assert cfg_mom.batch_ratio == pytest.approx(4.0)
+    assert cfg_mom.optim.warmup_steps == 125
+    assert cfg_mom.effective_muon_momentum == pytest.approx(0.95**2.0)
+    assert cfg_mom.effective_muon_beta2 == pytest.approx(0.95**2.0)
+    assert cfg_mom.effective_adamw_betas[0] == pytest.approx(0.9**2.0)
+    assert cfg_mom.effective_adamw_betas[1] == pytest.approx(0.95**2.0)
+    # Geodesic momentum arc length eta / (1 - mu) matches reference within <2.6%
+    ref_mom_arc = 0.0085 / (1.0 - 0.95)
+    super_mom_arc = cfg_mom.effective_muon_lr / (1.0 - cfg_mom.effective_muon_momentum)
+    assert super_mom_arc == pytest.approx(ref_mom_arc, rel=0.03)
+
 
 def test_carnot_token_normalized_equivalence(tmp_path: Path) -> None:
     train_shards, val_shard = _make_toy_shards(tmp_path)

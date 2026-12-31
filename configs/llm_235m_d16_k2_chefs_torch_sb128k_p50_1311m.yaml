@@ -1,0 +1,112 @@
+# PR-115c (`p = 0.50` Continuation Preset) — Seamless `1,500 -> 10,000` Step (`196.61M -> 1,310.72M` Token = `PR-107 @ 40,000`)
+# High-MFU `234.94M d16 K* = 2` `128k`-Superbatch Continuation on RTX 4090 (extendable `-> 15,000` = `1.966B` Tokens).
+
+model:
+  vocab_size: 32768
+  d_model: 1024
+  n_heads: 16
+  n_kv_heads: null
+  n_layers: 16
+  n_loops: 2
+  d_ff: 4096
+  ffn_type: relu_sq
+  norm_type: rmsnorm
+  norm_eps: 1.0e-6
+  pos_encoding: rope
+  rope_theta: 10000.0
+  max_seq_len: 1024
+  dropout: 0.0
+  attention_dropout: 0.0
+  bias: false
+  tie_embeddings: true
+  scale_embeddings: false
+
+data:
+  extra_data_dirs:
+    - /run/media/th/Library/scratch/polyglot/llm_data/climbmix_extended
+  seq_len: 1024
+  buffer_size: 1000
+  tokenizer_threads: 4
+  tokenizer_batch_size: 128
+
+optim:
+  muon_backend: custom
+  muon_ortho: polar_express
+  muon_lr: 0.0085
+  muon_momentum: 0.95
+  muon_nesterov: true
+  muon_ns_steps: 12
+  muon_pe_l0: "1e-4"
+  muon_weight_decay: 0.0
+  muon_wd_schedule: constant
+  muon_wd_min_ratio: 0.0
+  muon_lr_scale: spectral
+  muon_normuon: true
+  muon_beta2: 0.95
+  muon_cautious_wd: false
+  muon_tikhonov_gate: 0.0
+  muon_equipartition: true
+  muon_subspace_torch: true
+  muon_torch_beta: 0.997
+  muon_torch_trace_norm: true
+  muon_torch_alpha: 0.55
+  muon_torch_normalize_rms: true
+  muon_torch_carnot_coupled: true
+  adamw_lr: 0.00085
+  adamw_betas: [0.9, 0.95]
+  adamw_eps: 1.0e-8
+  adamw_weight_decay: 0.0
+  scheduler: constant
+  warmup_steps: 125
+  decay_ratio: 0.0
+  wsd_power: 1.0
+  min_lr_ratio: 1.0
+  max_grad_norm: 0.0
+
+training:
+  output_dir: checkpoints_llm/llm_235m_d16_k2_chefs_torch_sb128k_p50_1311m
+  seed: 42
+  device: "4090"
+  precision: bf16
+  bf16_weights: true
+  compile: true
+  compile_mode: max-autotune
+  deterministic: false
+  max_tokens: 1310720000
+  warmup_tokens: 16384000
+  device_batch_size: 16
+  total_batch_size: "128k"
+  batch_scale_ref_tokens: "32k"
+  batch_lr_scale_power: 0.50
+  batch_ema_scale_power: 0.50
+  batch_momentum_scale_power: 0.50
+  max_grad_norm: 0.0
+  log_every: 25
+  eval_every: 250
+  save_every: 1000
+  eval_tokens: 1048576
+  core_every: 1000
+  core_max_per_task: 250
+  sample_every: 1000
+  sample_max_new_tokens: 24
+  canary_prompts:
+    include: configs/llm_canaries.yaml
+  ema_shadow_decay: 0.996
+  ema_elastic_pull: 0.04
+  ema_action_sync_power: 0.35
+  ema_max_decay: 0.9990
+  homeostatic_muon_norm: -2.05
+  homeostatic_adamw_norm: -1.60
+  homeostatic_wd_gain: 0.25
+  carnot_control: true
+  carnot_gap_min: 0.015
+  carnot_gap_max: 0.145
+  carnot_progress_scale: 1.15
+  carnot_damping: 0.35
+  carnot_min_slew_per_1k: 0.70
+  carnot_muon_knee_mult: 1.00
+  carnot_muon_phase2_power: 0.70
+  carnot_adamw_phase2_power: 0.70
+  carnot_min_mult: 0.005
+  carnot_monitor_sequences: 256
+  carnot_monitor_carveout: true

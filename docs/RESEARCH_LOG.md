@@ -2907,3 +2907,48 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
 - **Explicit Falsification Criteria**:
   1. Steady-state RTX 4090 throughput falls below `60,500 tok/s` (`MFU < 66.3%`), falsifying the predicted superbatch `Muon` amortization + `[16, 1024]` GEMM tile speedup; OR
   2. `val_bpb(375) > 1.01500` (`val_loss > 3.33260`), proving that `524,288` tok/step exceeds `EquiMuon`'s `197M`-token critical batch size $B_{\text{crit}}$ under $\eta \propto \sqrt{B}$ (`p_lr = 0.5`) because `375` unit-spectral-sphere steps compress total geodesic arc length `4×` ($\sum \eta_t = 15.0$ vs. $60.0$), directly motivating either intermediate `128k–256k` superbatches or steeper geodesic scaling $p_{\text{lr}} \in [0.65, 0.75]$.
+
+
+---
+
+### `[OUTCOME]` for `PR-114` (`110.15M d12 K* = 3` `512k` Superbatch Probe on RTX 4090 — Aborted Early by PI at `step = 10` [`5.24M` Tok] to Pivot Directly to `bf16_weights` + `max-autotune` MFU Profiling & `234.94M d16 K* = 2` Calibration `PR-115`) — **Verdict: `1 / 2 CONFIRMED (Throughput @ s = 10), 1 / 2 UNREACHED / ABORTED AT s = 10`**
+- **Pre-Registration Reference**: `commit 7c6e031` (`configs/llm_110m_d12_k3_equimuon_superbatch_512k_197m.yaml`).
+- **Observed Early Telemetry (`steps 1..10` Before PI `SIGINT` for Kernel Profiling)**:
+  1. **Prediction 1 (`throughput ≥ 62,500 tok/s, MFU ≥ 68.5%`) — `CONFIRMED` (`63,671 tok/s @ s=5`, `63,639 tok/s @ s=10`, `69.82%` MFU, `+9.5%` over `PR-97`'s `58,115 tok/s`)**: Subsequent controlled 4-way profiling (`reports/gpu_profile/profile_d12_bf16_weights_ab.md`) further eliminated `9,536` `autocast` norm-cast `_to_copy` kernels via `bf16_weights: true` (`FP32` optimizer master), lifting `110M d12 K* = 3` throughput to **`72,728 tok/s` (`79.77%` MFU)** and `234.94M d16 K* = 2` (`compile_mode: "max-autotune"`) to **`52,990 tok/s` (`91.2%` MFU)**.
+  2. **Prediction 2 (`val_bpb(375) ≤ 1.01500` @ `196.61M` Tok) — `ABORTED / UNEVALUATED AT s = 10` (Superseded by `_test1` Diagnostic & `PR-115`)**: PI terminated `PR-114` at `step = 10` (`5.24M` tok) to profile `max-autotune` + `bf16_weights` directly on the `234.94M d16 K* = 2` flagship architecture (`_test1`, stopped at `step = 104` / `54.5M` tok at `val_bpb = 1.4716 @ s=100` vs. `PR-107`'s `1.2206 @ 32.8M` / `1.1148 @ 57.7M` tok), whose forensic audit uncovered the 3 unscaled superbatch invariants (`warmup_tokens`, token-normalized EMA spin-up, and `batch_momentum_scale_power`) tested in **`PR-115a .. PR-115c`**.
+
+
+---
+
+### `[PRE-REG] PR-115a .. PR-115c` — High-MFU (`~88%` BF16 MFU, `compile_mode: "max-autotune"`, `bf16_weights: true`, Deep-Tail `PE-12 l0 = 1e-4`) `234.94M d16 K* = 2` `128k`-Superbatch (`r_B = 4.0×`) Full Action-Horizon Similitude Factorial (`PR-115a` SDE $p = 0.50$ vs. `PR-115b` Power-Lines Geodesic $p = 0.65$ @ `196.61M` Tok) & Self-Promoted `1.311B`-Token (`40k`-Ref-Step) Continuation (`PR-115c`) vs. `32k` Flagship Control `PR-107` on RTX 4090 (`tmux %5`)
+- **Date**: `2026-12-31`
+- **Configs, Committed Self-Promoting Driver & Token-Matched Flagship Control**:
+  - **Stage-1 Calibration Arms (`0 → 1,500` Steps $\times$ `131,072` Tok/Step = `196.608M` Unique `ClimbMix-400B` Tokens each, `~65 min`/arm on RTX 4090, both using Deep-Tail `muon_ns_steps: 12, muon_pe_l0: "1e-4"` to rescue denoised superbatch tail singular modes down to $10^{-4}$ [`sv_min = 0.968` vs. `PE-8`'s `0.019`] at `< 1.5%` step-time cost)**:
+    - **`PR-115a` (SDE Variance Similitude, $p = p_{\text{lr}} = p_{\text{ema}} = p_{\text{mom}} = 0.50$)**: `configs/llm_235m_d16_k2_chefs_torch_sb128k_p50_197m.yaml` (`lr_scale = 2.0000× ⇒ muon_lr = 0.01700, adamw_lr = 0.00170`; `EMA = 0.996^2 = 0.992016`; `torch_beta = 0.997^2 = 0.994009`; `muon_momentum = muon_beta2 = 0.95^2 = 0.9025`; `adamw_betas = (0.8100, 0.9025)`; `warmup_tokens = 16,384,000 ⇒ warmup_steps = 125`; token-normalized EMA spin-up $s_{\text{ramp}} = 4s$).
+    - **`PR-115b` (Drift-Compensated Power-Lines Geodesic Similitude, $p = p_{\text{lr}} = p_{\text{ema}} = p_{\text{mom}} = 0.65$ — Single Isolated Variable vs. `PR-115a`)**: `configs/llm_235m_d16_k2_chefs_torch_sb128k_p65_197m.yaml` (`lr_scale = 4^{0.65} = 2.4623× ⇒ muon_lr = 0.02093, adamw_lr = 0.002093`; `EMA = 0.990184`; `torch_beta = 0.992632`; `muon_momentum = muon_beta2 = 0.8814`; `adamw_betas = (0.7716, 0.8814)`; identical `125`-step / `16.384M`-tok warmup & `[16, 1024] × 8` batching).
+  - **Stage-2 Self-Promoted `1.311B`-Token Continuation (`PR-115c`, `1,500 → 10,000` Steps = `196.61M → 1,310.72M` Tokens = `PR-107 @ step 40,000`, `~4.9h` on RTX 4090)**:
+    - Executed automatically by committed `scripts/run_pr115_superbatch_calibration_4090.sh`: selects $\arg\min_{a \in \{\text{115a}, \text{115b}\}} \text{val\_bpb}(1{,}500)$ (`tie-break`: higher `COREv2(1,500)`), writes `reports/pr115_stage1_selection.json`, and seamlessly `--resume`s the winner's `latest.pt` using `configs/llm_235m_d16_k2_chefs_torch_sb128k_{p50,p65}_1311m.yaml`.
+  - **Token-Matched `32k` Flagship Control (`PR-107`, `device_batch_size = 8, grad_accum_steps = 4 = 32,768` Tok/Step on RTX 5090, `47,754 tok/s`, `64.8%` MFU)**:
+    - `32.77M` tok (`s = 1,000` vs. `PR-115 s = 250`): `1.22059 bpb / 4.00765`, `gap = +0.10777`, `W_F = 503.34` (vs. broken `512k` `_test1 @ 31.46M`: `1.64606 bpb`, `gap = +0.00319`, `W_F = 679.9`);
+    - `65.54M` tok (`s = 2,000` vs. `PR-115 s = 500`): `1.09767 bpb / 3.60409`, `Canary = 25.0%`;
+    - `131.07M` tok (`s = 4,000` vs. `PR-115 s = 1,000`): `1.02026 bpb / 3.34984`, `COREnc = 0.08049`, `Canary = 31.25%`;
+    - **`196.61M` tok (`s = 6,000` vs. `PR-115 s = 1,500`)**: **`0.98359 bpb / 3.22945`**, `c = 0.67417`, `gap = +0.15555`, `W_F = 755.54`, `Canary = 31.25%`;
+    - `524.29M` tok (`s = 16,000` vs. `PR-115c s = 4,000`): `0.89814 bpb / 2.94881`, `COREnc = 0.11411`;
+    - `1,048.58M` tok (`s = 32,000` vs. `PR-115c s = 8,000`): `0.86276 bpb / 2.83265`, `COREnc = 0.15718`;
+    - **`1,310.72M` tok (`s = 40,000` vs. `PR-115c s = 10,000`)**: **`0.85478 bpb / 2.80645`**, `COREnc = 0.16789`.
+- **Pre-Registered Quantitative Predictions**:
+  1. **Hardware MFU & Elimination of `_test1` Early Radial/Thermal Pathology (`PR-115a` & `PR-115b`, `steps 250..1,500`)**:
+     - Both `128k` `PE-12 (l0 = 1e-4)` arms sustain steady-state RTX 4090 throughput **`≥ 49,500 tok/s` (`MFU ≥ 85.2%`**, beating RTX 5090 `PR-107`'s `47,754 tok/s` wall-clock speed on a previous-generation 24 GB GPU!);
+     - At `step = 250` (`32.77M` tok), **both** arms eliminate `_test1`'s negative thermal gap and premature sphere-cap blowup: `carnot_thermal_gap(250) ≥ +0.035` nats (vs. `_test1`'s `-0.017 .. +0.003`), `muon_frob(250) ≤ 620.0` (remaining strictly inside the `696.27` dead-zone cap at `32.8M` tok, vs. `_test1`'s `679.9 @ 31.5M` / `791.9 @ 41.9M`), and `val_bpb(250) ≤ 1.28000` (`≥ -0.366 bpb` better than `_test1 @ 31.46M`'s `1.64606`).
+  2. **Stage-1 `196.61M`-Token (`step = 1,500`) Parity With `32k` `PR-107 @ 6,000` (`0.98359 bpb`)**:
+     - The Stage-1 winning arm (`min(PR-115a, PR-115b)`) achieves online `1.05M` **`val_bpb(1,500) ≤ 0.99250`** (`val_loss ≤ 3.25870`, closing `> 97%` of `_test1`'s `+0.34 bpb` superbatch deficit to within `≤ +0.0089 bpb` / `+29.3` mnats of `PR-107 @ 6,000`) AND **`COREnc(1,500) ≥ 0.0820`**.
+  3. **Geodesic Exponent Discrimination ($p = 0.65$ vs. $p = 0.50$ at `128k`)**:
+     - Drift-compensated Power-Lines similitude **`PR-115b` ($p = 0.65$)** beats SDE variance similitude **`PR-115a` ($p = 0.50$)** at `step = 1,500` (`196.61M` tok) by **`val_loss(115b) - val_loss(115a) ≤ -3.0` millinats** (`val_bpb` lead `≥ 0.00091 bpb`) without destabilizing Carnot (`carnot_c(1,500) ∈ [0.35, 0.92]`).
+  4. **Stage-2 `1.311B`-Token (`PR-115c @ step = 10,000`) Multi-Billion-FLOP Convergence vs. `PR-107 @ 40,000` (`0.85478 bpb, COREnc = 0.16789`)**:
+     - At `step = 4,000` (`524.29M` tok): `val_bpb ≤ 0.90550` (`within +0.0074 bpb` of `PR-107 @ 16k`'s `0.89814`);
+     - At `step = 8,000` (`1,048.58M` tok): `val_bpb ≤ 0.86850` AND `COREnc ≥ 0.1480`;
+     - At **`step = 10,000` (`1,310.72M` tok)**: online `1.05M` **`val_bpb(10,000) ≤ 0.85980`** (`val_loss ≤ 2.82295`, within `≤ +0.0050 bpb` / `≤ +16.5` mnats of `32k` `PR-107 @ 40,000`'s `0.85478 / 2.80645` while running at `~89%` MFU!) AND **`6k..10k` peak `COREnc ≥ 0.1600`** (`COREv2 ≥ 0.1500`).
+- **Explicit Falsification Criteria**:
+  1. Both `PR-115a` and `PR-115b` exceed `val_bpb(1,500) > 1.00500` at `196.61M` tokens, falsifying `128k` (`r_B = 4.0`) parity under power-law Action-Horizon Similitude and proving `235M` `EquiMuon` requires `B ≤ 64k` (`r_B ≤ 2.0`) during early `ClimbMix` pretraining; OR
+  2. `PR-115b` ($p = 0.65$) trails `PR-115a` ($p = 0.50$) at `step = 1,500` (`val_loss(115b) > val_loss(115a)`), falsifying steeper-than-$\sqrt{B}$ geodesic LR scaling at $B = 128\text{k}$ (in which case `scripts/run_pr115_superbatch_calibration_4090.sh` automatically promotes `PR-115a` into `PR-115c`); OR
+  3. `PR-115c` diverges from `PR-107` over `524M → 1,311M` tokens such that `val_bpb(10,000) > 0.86480` (`> +0.0100 bpb` behind `PR-107 @ 40,000`), falsifying long-horizon Carnot/Torch similitude at $B = 128\text{k}$.

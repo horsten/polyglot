@@ -119,12 +119,14 @@ class LLMSFTTrainingConfig:
     loss_chunk_tokens: int = 2048
     max_steps: int = -1
     max_tokens: int = 0
+    warmup_tokens: int = 0
     device_batch_size: int = 8
     grad_accum_steps: int = 4
     total_batch_size: int = 0
     batch_scale_ref_tokens: int = 0
     batch_lr_scale_power: float = 0.5
     batch_ema_scale_power: float = 0.5
+    batch_momentum_scale_power: float = 0.0
     max_grad_norm: float = 0.0
     ema_shadow_decay: float | None = None
     ema_elastic_pull: float | None = None
@@ -151,6 +153,7 @@ class LLMSFTTrainingConfig:
             raise ValueError(f"training.carnot_monitor_convs must be an int >= 0, got {self.carnot_monitor_convs!r}")
         self.total_batch_size = parse_token_count(self.total_batch_size, field_name="training.total_batch_size", binary=True)
         self.max_tokens = parse_token_count(self.max_tokens, field_name="training.max_tokens", binary=False)
+        self.warmup_tokens = parse_token_count(self.warmup_tokens, field_name="training.warmup_tokens", binary=False)
         self.batch_scale_ref_tokens = parse_token_count(self.batch_scale_ref_tokens, field_name="training.batch_scale_ref_tokens", binary=True)
         if self.precision not in ("bf16", "fp16", "fp32") or self.compile_mode not in ("default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"):
             raise ValueError(f"Unsupported precision={self.precision!r} or compile_mode={self.compile_mode!r}")
@@ -170,8 +173,8 @@ _OPTIONAL_OPTIM_ATTRS = tuple(sorted(_OPTIM_FIELD_NAMES - _WSD_OPTIM_FIELDS - {"
 _SHARED_TRAIN_KWARGS = (
     "output_dir", "archive_dir", "seed", "device", "precision", "explicit_dtype", "bf16_weights",
     "compile", "compile_mode", "deterministic", "fused_post_step", "loss_chunk_tokens", "max_steps",
-    "max_tokens", "device_batch_size", "grad_accum_steps", "total_batch_size", "batch_scale_ref_tokens",
-    "batch_lr_scale_power", "batch_ema_scale_power", "max_grad_norm", "log_every", "eval_every",
+    "max_tokens", "warmup_tokens", "device_batch_size", "grad_accum_steps", "total_batch_size", "batch_scale_ref_tokens",
+    "batch_lr_scale_power", "batch_ema_scale_power", "batch_momentum_scale_power", "max_grad_norm", "log_every", "eval_every",
     "save_every", "core_every", "core_max_per_task", "sample_max_new_tokens",
 )
 

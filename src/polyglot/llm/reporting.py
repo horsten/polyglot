@@ -693,6 +693,7 @@ def _describe_llm_optimizer(cfg: PolyglotLLMConfig | None) -> str:
     eff_lr_m = getattr(cfg, "effective_muon_lr", o.muon_lr)
     eff_lr_a = getattr(cfg, "effective_adamw_lr", o.adamw_lr)
     eff_ema = getattr(cfg, "effective_ema_shadow_decay", t.ema_shadow_decay)
+    eff_mom = getattr(cfg, "effective_muon_momentum", o.muon_momentum)
     b_ratio = float(getattr(cfg, "batch_ratio", 1.0) or 1.0)
     lr_mult = float(getattr(cfg, "batch_lr_scale", 1.0) or 1.0)
     sb_note = (
@@ -700,8 +701,13 @@ def _describe_llm_optimizer(cfg: PolyglotLLMConfig | None) -> str:
         if abs(b_ratio - 1.0) > 1e-6 and cfg.tokens_per_step > 0
         else ""
     )
+    mom_tag = (
+        f", mom={eff_mom:.4g}"
+        if abs(float(eff_mom) - float(o.muon_momentum)) > 1e-6
+        else ""
+    )
     parts = [
-        f"Muon lr={eff_lr_m:g}{sb_note} ({ortho}{', normuon' if o.muon_normuon else ''}{equi_tag}{torch_tag})",
+        f"Muon lr={eff_lr_m:g}{sb_note} ({ortho}{mom_tag}{', normuon' if o.muon_normuon else ''}{equi_tag}{torch_tag})",
         f"AdamW lr={eff_lr_a:g}",
         f"sched={o.scheduler}",
     ]
