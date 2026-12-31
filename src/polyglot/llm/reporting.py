@@ -843,6 +843,14 @@ def extract_llm_feature_tags(
             "good",
             f"Deep-tail Polar Express schedule ({o.muon_ns_steps} stages, lower spectral cutoff l0={o.muon_pe_l0}) rescuing ultra-ill-conditioned Layer-0 singular modes down to {o.muon_pe_l0}",
         )
+    notch_k = float(getattr(o, "muon_polar_notch_kappa", 0.0) or 0.0)
+    if notch_k > 0.0:
+        notch_p = int(getattr(o, "muon_polar_notch_power", 2) or 2)
+        _add(
+            f"PolarNotch κ={notch_k:g}",
+            "violet",
+            f"SVD-free Apochromatic Polar Notch lens (1 - {notch_k:g}·(σ/σ₁)^{notch_p}, Frobenius-normalized): damps dominant common-noise modes to {(1.0 - notch_k):.2f}× while sharpening rare coherent superbatch tail modes",
+        )
     if getattr(t, "homeostatic_per_matrix", False):
         _add(
             "Per-Matrix Cap",

@@ -171,7 +171,10 @@ def _load_checkpoint_payload(
         skipping ~376 MB (61%) of optimizer buffers on external USB magnetic disks.
     """
     if include_optimizer:
-        payload_full: dict[str, Any] = torch.load(path, map_location="cpu", weights_only=True)
+        with torch.serialization.safe_globals([bytes]):
+            payload_full: dict[str, Any] = torch.load(
+                path, map_location="cpu", weights_only=True
+            )
         return payload_full
 
     fspath = os.fspath(path)
@@ -201,14 +204,15 @@ def _load_checkpoint_payload(
                 return ts
             return entry[0]
 
-        unpickler: Any = _weights_only_unpickler.Unpickler(
-            io.BytesIO(reader.get_record("data.pkl"))
-        )
-        unpickler.persistent_load = _persistent_load_meta
-        try:
-            payload: dict[str, Any] = unpickler.load()
-        finally:
-            unpickler.persistent_load = None
+        with torch.serialization.safe_globals([bytes]):
+            unpickler: Any = _weights_only_unpickler.Unpickler(
+                io.BytesIO(reader.get_record("data.pkl"))
+            )
+            unpickler.persistent_load = _persistent_load_meta
+            try:
+                payload: dict[str, Any] = unpickler.load()
+            finally:
+                unpickler.persistent_load = None
         del unpickler
 
         payload.pop("optimizer_state_dict", None)

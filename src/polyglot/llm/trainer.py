@@ -546,6 +546,32 @@ class LLMTrainer:
                     except Exception:
                         pass
 
+            # Rescale `_carnot_val_history` step deltas cleanly when resuming across a batch-size change
+            # (e.g. `32k` baseline checkpoint -> `128k` superbatch continuation) so finite-difference
+            # `prog_1k` spans exact token distance `(start_step - h_step) * ckpt_tps / cur_tps`.
+            if (
+                self._carnot_val_history
+                and ckpt_cfg is not None
+                and int(ckpt_cfg.tokens_per_step) > 0
+                and int(ckpt_cfg.tokens_per_step) != int(self.cfg.tokens_per_step)
+            ):
+                step_scale = float(ckpt_cfg.tokens_per_step) / float(
+                    max(1, int(self.cfg.tokens_per_step))
+                )
+                rescaled_hist: list[tuple[int, float]] = []
+                for h_step, h_val in self._carnot_val_history:
+                    if h_step <= self.start_step:
+                        mapped_step = self.start_step - int(
+                            round((self.start_step - h_step) * step_scale)
+                        )
+                    else:
+                        mapped_step = h_step
+                    if rescaled_hist and rescaled_hist[-1][0] == mapped_step:
+                        rescaled_hist[-1] = (mapped_step, h_val)
+                    else:
+                        rescaled_hist.append((mapped_step, h_val))
+                self._carnot_val_history = rescaled_hist
+
             resume_opt_state = ckpt_meta.get("optimizer_state_dict")
             if self.is_sft and isinstance(resume_opt_state, dict):
                 self.warmstarted_optimizer = True
@@ -1688,6 +1714,10 @@ class LLMTrainer:
                 muon_tags.append(
                     f"torch(s={ocfg.muon_torch_simmer:g},g={ocfg.muon_torch_gain:g},b={self._eff_torch_beta:g}{rms_tag}{cc_tag})"
                 )
+        if getattr(ocfg, "muon_polar_notch_kappa", 0.0) > 0.0:
+            muon_tags.append(
+                f"notch(k={ocfg.muon_polar_notch_kappa:g},p={getattr(ocfg, 'muon_polar_notch_power', 2)})"
+            )
         if ocfg.muon_tikhonov_gate > 0.0:
             muon_tags.append(f"tikhonov={ocfg.muon_tikhonov_gate:g}")
         table.add_row(
@@ -3631,6 +3661,12 @@ class LLMTrainer:
                     self._refresh_homeostatic_norms(sync=False)
 
                 self._apply_post_step_substrate_hooks(step)
+                if (
+                    done_step == self.start_step + 1
+                    and self._compile_uses_cudagraphs
+                    and self.device.type == "cuda"
+                ):
+                    torch.cuda.empty_cache()
 
                 if self.is_sft:
                     self.supervised_tokens_seen += sft_step_valid

@@ -838,6 +838,8 @@ _FusedMuonCacheKey = tuple[
     bool,
     int,
     int,
+    float,
+    int,
     bool,
     bool,
     bool,
@@ -851,6 +853,80 @@ _FusedMuonCacheKey = tuple[
 
 _COMPILED_FUSED_MUON_CACHE: dict[_FusedMuonCacheKey, Callable[..., torch.Tensor]] = {}
 _COMPILED_EQUIMUON_CACHE: dict[tuple[int, bool], Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]] = {}
+
+
+def apply_polar_spectral_notch_batched(
+    u_3d: torch.Tensor,
+    ortho_3d: torch.Tensor,
+    *,
+    kappa: float,
+    power: int = 2,
+    use_fast_math: bool = False,
+) -> torch.Tensor:
+    """SVD-free Apochromatic Polar Notch lens (`blur common head / sharpen rare coherent tail`).
+
+    Given pre-orthogonalization momentum/gradient `u_3d = U Sigma V^T` and post-Polar-Express
+    semi-orthogonal update `ortho_3d = U phi(Sigma) V^T`, forms the `[B, d_min, d_min]` symmetric
+    singular-value operator `S = sym(u_unit @ ortho^T)`, normalizes by each matrix's top spectral
+    value `sigma_1` via 6 deterministic power-iteration steps (initialized from the maximum-diagonal
+    PSD column, zero RNG), applies the band-pass notch `(I - kappa * (S / sigma_1)^power)`, and
+    restores exact pre-notch Frobenius norm `||O_lens||_F == ||ortho_3d||_F`.
+    """
+    eff_k = float(kappa)
+    if eff_k <= 0.0:
+        return ortho_3d
+    was_2d = u_3d.ndim == 2
+    u_in = u_3d.unsqueeze(0) if was_2d else u_3d
+    o_in = ortho_3d.unsqueeze(0) if was_2d else ortho_3d
+
+    r_dim, c_dim = int(o_in.size(-2)), int(o_in.size(-1))
+    transposed = r_dim > c_dim
+    work_dt = torch.float64 if o_in.dtype == torch.float64 else torch.float32
+    gram_dt = (
+        torch.bfloat16
+        if (use_fast_math and o_in.dtype != torch.float64)
+        else work_dt
+    )
+
+    u_f = u_in.to(dtype=work_dt)
+    u_frob = torch.linalg.matrix_norm(u_f, ord="fro", keepdim=True).clamp_min(1e-12)
+    u_unit = (u_f / u_frob).to(dtype=gram_dt)
+    o_f = o_in.to(dtype=work_dt)
+    o_gram = o_in.to(dtype=gram_dt)
+
+    if not transposed:
+        s_raw = torch.bmm(u_unit, o_gram.transpose(-1, -2)).to(dtype=work_dt)
+    else:
+        s_raw = torch.bmm(u_unit.transpose(-1, -2), o_gram).to(dtype=work_dt)
+    s_sym = 0.5 * (s_raw + s_raw.transpose(-1, -2))
+
+    diag_s = torch.diagonal(s_sym, dim1=-2, dim2=-1)
+    j_max = diag_s.argmax(dim=-1, keepdim=True).unsqueeze(-1).expand(-1, s_sym.size(-2), 1)
+    v = torch.gather(s_sym, dim=-1, index=j_max)
+    v = v / torch.linalg.vector_norm(v, dim=-2, keepdim=True).clamp_min(1e-12)
+    for _ in range(6):
+        sv = torch.bmm(s_sym, v)
+        v = sv / torch.linalg.vector_norm(sv, dim=-2, keepdim=True).clamp_min(1e-12)
+    sv_final = torch.bmm(s_sym, v)
+    lam_max = (torch.linalg.vector_norm(sv_final, dim=-2, keepdim=True) * 1.01).clamp_min(1e-12)
+
+    s_hat = s_sym / lam_max
+    if int(power) == 2:
+        s_hat_g = s_hat.to(dtype=gram_dt)
+        s_op = torch.bmm(s_hat_g, s_hat_g)
+    else:
+        s_op = s_hat.to(dtype=gram_dt)
+
+    if not transposed:
+        proj_f = torch.bmm(s_op, o_gram).to(dtype=work_dt)
+    else:
+        proj_f = torch.bmm(o_gram, s_op).to(dtype=work_dt)
+
+    o_notched = o_f - eff_k * proj_f
+    pre_frob = torch.linalg.matrix_norm(o_f, ord="fro", keepdim=True)
+    post_frob = torch.linalg.matrix_norm(o_notched, ord="fro", keepdim=True).clamp_min(1e-12)
+    o_out = (o_notched * (pre_frob / post_frob)).to(dtype=ortho_3d.dtype)
+    return o_out.squeeze(0) if was_2d else o_out
 
 
 def _get_equimuon_scales_fn(
@@ -888,6 +964,8 @@ def _build_fused_muon_bucket_fn(
     use_normuon: bool,
     red_dim: int,
     red_size: int,
+    polar_notch_kappa: float = 0.0,
+    polar_notch_power: int = 2,
     use_subspace_torch: bool,
     torch_trace_norm: bool,
     torch_normalize_rms: bool,
@@ -901,6 +979,8 @@ def _build_fused_muon_bucket_fn(
 ) -> Callable[..., torch.Tensor]:
     """Build or retrieve the persistent-3D bucket kernel (compiled with `dynamic=False` on CUDA)."""
     eff_pe_l0 = str(pe_l0) if ortho_method == "polar_express" else _PE_DEFAULT_L0
+    eff_notch_k = round(max(0.0, float(polar_notch_kappa)), 6)
+    eff_notch_p = int(polar_notch_power) if eff_notch_k > 0.0 else 2
     key: _FusedMuonCacheKey = (
         str(ortho_method),
         int(ns_steps),
@@ -910,6 +990,8 @@ def _build_fused_muon_bucket_fn(
         bool(use_normuon),
         int(red_dim),
         int(red_size),
+        eff_notch_k,
+        eff_notch_p,
         bool(use_subspace_torch),
         bool(torch_trace_norm),
         bool(torch_normalize_rms),
@@ -1018,6 +1100,16 @@ def _build_fused_muon_bucket_fn(
             if transposed:
                 x = x.mT
             ortho_3d = x
+
+        # 2b. Optional Apochromatic Polar Notch lens (`blur common head / sharpen rare coherent tail`)
+        if eff_notch_k > 0.0:
+            ortho_3d = apply_polar_spectral_notch_batched(
+                u_3d,
+                ortho_3d,
+                kappa=eff_notch_k,
+                power=eff_notch_p,
+                use_fast_math=use_cuda_fast_math,
+            )
 
         # 3. Persistent 3D NorMuon factored 2nd-moment variance reduction (FP32 state)
         if use_normuon:
@@ -1147,6 +1239,8 @@ class Muon(torch.optim.Optimizer):
         torch_alpha: float = 0.65,
         torch_carnot_coupled: bool = False,
         torch_carnot_c: float = 0.0,
+        polar_notch_kappa: float = 0.0,
+        polar_notch_power: int = 2,
         fused_step: bool = True,
         compile_ns: bool = True,
     ) -> None:
@@ -1188,6 +1282,14 @@ class Muon(torch.optim.Optimizer):
                 raise ValueError(
                     f"Subspace-Torch requires positive-definite conductivity > 0, got {min_cond:.6f}"
                 )
+        if not (0.0 <= float(polar_notch_kappa) <= 0.95):
+            raise ValueError(
+                f"polar_notch_kappa must lie in [0.0, 0.95], got {polar_notch_kappa!r}"
+            )
+        if isinstance(polar_notch_power, bool) or int(polar_notch_power) not in (1, 2):
+            raise ValueError(
+                f"polar_notch_power must be 1 or 2, got {polar_notch_power!r}"
+            )
         defaults = dict(
             lr=lr,
             weight_decay=weight_decay,
@@ -1217,6 +1319,8 @@ class Muon(torch.optim.Optimizer):
             torch_alpha=torch_alpha,
             torch_carnot_coupled=torch_carnot_coupled,
             torch_carnot_c=torch_carnot_c,
+            polar_notch_kappa=float(polar_notch_kappa),
+            polar_notch_power=int(polar_notch_power),
             fused_step=fused_step,
             compile_ns=compile_ns,
         )
@@ -1561,6 +1665,8 @@ class Muon(torch.optim.Optimizer):
                     use_normuon=use_normuon,
                     red_dim=red_dim,
                     red_size=red_size,
+                    polar_notch_kappa=float(group.get("polar_notch_kappa", 0.0)),
+                    polar_notch_power=int(group.get("polar_notch_power", 2)),
                     use_subspace_torch=use_subspace_torch,
                     torch_trace_norm=bool(group.get("torch_trace_norm", False)),
                     torch_normalize_rms=bool(group.get("torch_normalize_rms", False)),
@@ -1649,6 +1755,8 @@ class Muon(torch.optim.Optimizer):
             torch_alpha: float = float(group.get("torch_alpha", 0.65))
             torch_carnot_coupled: bool = bool(group.get("torch_carnot_coupled", False))
             torch_carnot_c: float = float(group.get("torch_carnot_c", 0.0))
+            polar_notch_kappa: float = float(group.get("polar_notch_kappa", 0.0))
+            polar_notch_power: int = int(group.get("polar_notch_power", 2))
             compile_ns: bool = bool(group.get("compile_ns", True))
 
             raw_buckets: dict[
@@ -1802,6 +1910,14 @@ class Muon(torch.optim.Optimizer):
                         dtype=torch.bfloat16,
                         use_compile=False,
                     )
+                    if polar_notch_kappa > 0.0:
+                        ortho_3d = apply_polar_spectral_notch_batched(
+                            u_3d,
+                            ortho_3d,
+                            kappa=polar_notch_kappa,
+                            power=polar_notch_power,
+                            use_fast_math=is_cuda,
+                        )
                 if use_normuon and bkt.second_momentum_3d is not None:
                     with span("muon_normuon_equi_scatter"):
                         v_mean = (
@@ -1881,6 +1997,8 @@ class Muon(torch.optim.Optimizer):
                 use_normuon=use_normuon,
                 red_dim=red_dim,
                 red_size=red_size,
+                polar_notch_kappa=polar_notch_kappa,
+                polar_notch_power=polar_notch_power,
                 use_subspace_torch=use_subspace_torch,
                 torch_trace_norm=torch_trace_norm,
                 torch_normalize_rms=torch_normalize_rms,
@@ -1986,6 +2104,8 @@ class Muon(torch.optim.Optimizer):
                     coherence_min_mult: float = float(group.get("coherence_min_mult", 0.08))
                     use_equipartition: bool = bool(group.get("equipartition", False))
                     use_subspace_torch: bool = bool(group.get("subspace_torch", False))
+                    polar_notch_kappa = float(group.get("polar_notch_kappa", 0.0))
+                    polar_notch_power = int(group.get("polar_notch_power", 2))
                     torch_beta: float = float(group.get("torch_beta", 0.99))
                     torch_simmer: float = float(group.get("torch_simmer", 0.55))
                     torch_gain: float = float(group.get("torch_gain", 2.50))
@@ -2156,6 +2276,14 @@ class Muon(torch.optim.Optimizer):
                             tikhonov_gate=tikhonov_gate,
                             use_compile=compile_ns,
                         )
+                        if polar_notch_kappa > 0.0:
+                            ortho_3d = apply_polar_spectral_notch_batched(
+                                stacked,
+                                ortho_3d,
+                                kappa=polar_notch_kappa,
+                                power=polar_notch_power,
+                                use_fast_math=False,
+                            )
 
                     # 3. Optional NorMuon factored 2nd-moment variance reduction (preserving ||O||_F)
                     if use_normuon and sec_bufs:
@@ -2522,6 +2650,8 @@ class HybridMuonAdamW:
                     torch_trace_norm=cfg.muon_torch_trace_norm,
                     torch_alpha=cfg.muon_torch_alpha,
                     torch_carnot_coupled=cfg.muon_torch_carnot_coupled,
+                    polar_notch_kappa=cfg.muon_polar_notch_kappa,
+                    polar_notch_power=cfg.muon_polar_notch_power,
                     fused_step=cfg.muon_fused_step,
                     compile_ns=compile_muon,
                 )
@@ -2781,6 +2911,8 @@ class HybridMuonAdamW:
                 group["torch_trace_norm"] = self.cfg.muon_torch_trace_norm
                 group["torch_alpha"] = self.cfg.muon_torch_alpha
                 group["torch_carnot_coupled"] = self.cfg.muon_torch_carnot_coupled
+                group["polar_notch_kappa"] = self.cfg.muon_polar_notch_kappa
+                group["polar_notch_power"] = self.cfg.muon_polar_notch_power
                 group["fused_step"] = self.cfg.muon_fused_step
                 group.setdefault("torch_carnot_c", 0.0)
             target_sec_dtype = torch.float64 if self.cfg.muon_fp64 else torch.float32

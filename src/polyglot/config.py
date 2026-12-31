@@ -222,6 +222,8 @@ class OptimConfig:
     muon_torch_carnot_coupled: bool = False
     muon_torch_trace_norm: bool = False
     muon_torch_alpha: float = 0.65
+    muon_polar_notch_kappa: float = 0.0
+    muon_polar_notch_power: int = 2
     muon_fused_step: bool = True
     muon_fp64: bool = False
     muon_fp64_stages: int | None = None
@@ -343,6 +345,26 @@ class OptimConfig:
         if not isinstance(self.muon_fused_step, bool):
             raise ValueError(
                 f"muon_fused_step must be a bool, got {self.muon_fused_step!r}"
+            )
+        if (
+            isinstance(self.muon_polar_notch_kappa, bool)
+            or not isinstance(self.muon_polar_notch_kappa, (int, float))
+            or not (
+                math.isfinite(float(self.muon_polar_notch_kappa))
+                and 0.0 <= float(self.muon_polar_notch_kappa) <= 0.95
+            )
+        ):
+            raise ValueError(
+                f"muon_polar_notch_kappa must lie in [0.0, 0.95], got {self.muon_polar_notch_kappa!r}"
+            )
+        self.muon_polar_notch_kappa = float(self.muon_polar_notch_kappa)
+        if isinstance(self.muon_polar_notch_power, bool) or self.muon_polar_notch_power not in (1, 2):
+            raise ValueError(
+                f"muon_polar_notch_power must be 1 or 2, got {self.muon_polar_notch_power!r}"
+            )
+        if self.muon_polar_notch_kappa > 0.0 and self.muon_backend == "torch":
+            raise ValueError(
+                "optim.muon_polar_notch_kappa > 0 requires optim.muon_backend='custom'."
             )
         if (
             isinstance(self.muon_torch_alpha, bool)
