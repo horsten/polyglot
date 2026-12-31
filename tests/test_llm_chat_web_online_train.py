@@ -1793,8 +1793,45 @@ def test_fanout_multiseed_sse_and_multicandidate_consensus_training(
         assert summary["kind"] == "fanout_done"
         assert len(summary["candidates"]) == 3
         texts = [c["text"] for c in summary["candidates"]]
-        # Distinct seeds at T=0.7 on an uncollapsed model produce multiple completions
-        assert len(set(texts)) >= 2
+        # All 3 outputs are strictly unique
+        assert len(set(" ".join(t.strip().split()) for t in texts)) == 3
+
+        # 1b. Duplicate filtering + automatic fresh-seed regeneration (`candidate_retry`)
+        #     Pass identical seeds `[101, 101, 101]` AND `exclude_texts=[texts[0]]`!
+        #     Without auto-regeneration all 3 would match `texts[0]`; with deduplication
+        #     all 3 regenerate from fresh seeds and return 3 strictly unique strings != `texts[0]`!
+        assert "fanout-refresh-btn" in CHAT_WEB_HTML
+        dup_req = urllib.request.Request(
+            f"{base_url}/chat/fanout",
+            data=json.dumps(
+                {
+                    "messages": conv[:3],
+                    "count": 3,
+                    "temperature": 0.7,
+                    "top_k": 30,
+                    "max_new_tokens": 8,
+                    "seeds": [101, 101, 101],
+                    "exclude_texts": [texts[0]],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(dup_req, timeout=15.0) as resp:
+            dup_events = _parse_sse_events(resp.read().decode("utf-8"))
+
+        retry_evts = [e for e in dup_events if e.get("kind") == "candidate_retry"]
+        assert len(retry_evts) >= 3
+        dup_summary = dup_events[-1]
+        assert dup_summary["kind"] == "fanout_done"
+        assert dup_summary["duplicates_filtered"] >= 3
+        assert len(dup_summary["candidates"]) == 3
+        regen_texts = [
+            " ".join(c["text"].strip().split()) for c in dup_summary["candidates"]
+        ]
+        assert " ".join(texts[0].strip().split()) not in regen_texts
+        assert len(set(regen_texts)) == 3
+        assert all(s != 101 for s in dup_summary["seeds"])
 
         # 2. Multi-candidate consensus training (`M=3` selected responses on Turn #4 `idx=3`)
         selected_cands = [

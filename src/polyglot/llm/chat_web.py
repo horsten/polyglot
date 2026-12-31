@@ -518,6 +518,17 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
     border-color: #8b5cf6;
     background: rgba(139, 92, 246, 0.26);
   }
+  .msg-action-btn.fanout-refresh-btn {
+    color: #93c5fd;
+    border-color: rgba(59, 130, 246, 0.45);
+    background: rgba(59, 130, 246, 0.12);
+    font-weight: 600;
+  }
+  .msg-action-btn.fanout-refresh-btn:hover:not(:disabled) {
+    color: #dbeafe;
+    border-color: #3b82f6;
+    background: rgba(59, 130, 246, 0.24);
+  }
   .fanout-tray {
     margin-top: 11px;
     padding-top: 10px;
@@ -1410,9 +1421,14 @@ function buildAssistantTurnFocusButtons(idx, disAttr) {
   const fanBtnLabel = fanCount > 0
     ? (msg._fanout.collapsed ? `🌿 Fan Out (${fanCount})` : `🌿 Fan Out ▴`)
     : `🌿 Fan Out`;
+  const fanRefreshHeaderHtml = (idx >= 1 && fanCount > 0)
+    ? `<button type="button" class="msg-action-btn fanout-refresh-btn" data-idx="${idx}" ` +
+      `title="Regenerate a fresh batch of unique Fan-Out responses from new seeds" ${disAttr}>↻ Refresh</button>`
+    : "";
   const fanoutBtnHtml = idx >= 1
     ? `<button type="button" class="msg-action-btn fanout-turn-btn" data-idx="${idx}" ` +
-      `title="Generate multiple responses with different seeds and reinforce whichever ones nail the concept" ${disAttr}>${fanBtnLabel}</button>`
+      `title="Generate multiple unique responses with different seeds and reinforce whichever ones nail the concept" ${disAttr}>${fanBtnLabel}</button>` +
+      fanRefreshHeaderHtml
     : "";
 
   const trainTurnHtml =
@@ -1423,7 +1439,7 @@ function buildAssistantTurnFocusButtons(idx, disAttr) {
 }
 
 function contentKeyString(content) {
-  return contentToEditableText(content).trim();
+  return contentToEditableText(content).trim().replace(/\s+/g, " ");
 }
 
 function buildFanoutTrayHtml(idx, msg, disAttr) {
@@ -1434,14 +1450,22 @@ function buildFanoutTrayHtml(idx, msg, disAttr) {
   const cands = fo.candidates;
   const selectedCount = cands.filter((c) => Boolean(c.selectedForTrain)).length;
   const activeKey = contentKeyString(msg.content);
+  let activeOwnerId = fo.activeCandId ?? null;
+  if (activeOwnerId === null || !cands.some((c) => c.id === activeOwnerId && contentKeyString(c.content) === activeKey)) {
+    const firstMatch = cands.find((c) => !c.streaming && contentKeyString(c.content) === activeKey && activeKey.length > 0);
+    activeOwnerId = firstMatch ? firstMatch.id : null;
+  }
   const countVal = Number(fo.batchCount || state.fanoutDefaultCount || 4);
   const tempBadge = fo.effectiveTemp !== undefined && fo.effectiveTemp !== null
     ? `<span class="dual-pill">T=${Number(fo.effectiveTemp).toFixed(2)}${fo.tempAutoBumped ? " (auto-diversified)" : ""}</span>`
     : "";
+  const dupBadge = Number(fo.duplicatesFiltered || 0) > 0
+    ? `<span class="dual-pill" title="Identical responses automatically discarded & regenerated with fresh seeds">♻ ${fo.duplicatesFiltered} dup regen</span>`
+    : "";
 
   const cardsHtml = cands.map((c) => {
     const isSel = Boolean(c.selectedForTrain);
-    const isInChat = !c.streaming && contentKeyString(c.content) === activeKey && activeKey.length > 0;
+    const isInChat = !c.streaming && activeOwnerId !== null && c.id === activeOwnerId;
     const seedLabel = c.seed !== null && c.seed !== undefined
       ? `${escHtml(c.label || "Seed")} · 🎲 #${escHtml(c.seed)}`
       : escHtml(c.label || "Current Reply");
@@ -1463,7 +1487,7 @@ function buildFanoutTrayHtml(idx, msg, disAttr) {
           `</div>` +
         `</div>`
       : (c.streaming && !contentToEditableText(c.content)
-          ? `<span style="color:#64748b">generating seed #${escHtml(c.seed ?? "")}...</span>`
+          ? `<span style="color:#64748b">${escHtml(c.pendingHint || `generating seed #${c.seed ?? ""}...`)}</span>`
           : renderSegments(contentToSegments(c.content)));
 
     return (
@@ -1497,11 +1521,13 @@ function buildFanoutTrayHtml(idx, msg, disAttr) {
         `<div class="fanout-title-wrap">` +
           `<span>🌿 Multi-Seed Fan-Out (${cands.length})</span>` +
           tempBadge +
-          `<span class="fanout-subhint">Select winning variations to accumulate into 1 consensus step</span>` +
+          dupBadge +
+          `<span class="fanout-subhint">Unique responses only · tick winners to accumulate into 1 consensus step</span>` +
         `</div>` +
         `<div class="msg-actions">` +
           `<select class="fanout-count-select" data-idx="${idx}" ${disAttr}>${countOpts}</select>` +
-          `<button type="button" class="msg-action-btn fanout-more-btn" data-idx="${idx}" title="Sample more seed variations for Turn #${idx + 1}" ${disAttr}>+ More</button>` +
+          `<button type="button" class="msg-action-btn fanout-refresh-btn" data-idx="${idx}" title="Replace unselected variations with a fresh batch of unique seeds" ${disAttr}>↻ Refresh</button>` +
+          `<button type="button" class="msg-action-btn fanout-more-btn" data-idx="${idx}" title="Append more unique seed variations for Turn #${idx + 1}" ${disAttr}>+ More</button>` +
           `<button type="button" class="msg-action-btn fanout-select-all-btn" data-idx="${idx}" ${disAttr}>${selectedCount === cands.length ? "Clear" : "All"}</button>` +
           `<button type="button" class="train-btn compact fanout-train-selected-btn" data-idx="${idx}" ${trainSelDis}>⚡ Train Selected (${selectedCount})</button>` +
           `<button type="button" class="msg-action-btn fanout-collapse-btn" data-idx="${idx}" ${disAttr}>✕ Hide</button>` +
@@ -1686,10 +1712,13 @@ function saveInlineEdit(idx, newValue) {
   estimateContextTokens();
 }
 
-function applyCandidateToHistory(idx, candContent) {
+function applyCandidateToHistory(idx, candContent, candId = null) {
   const msg = state.history[idx];
   if (!msg) return;
   msg.content = cloneMessageContent(candContent);
+  if (msg._fanout && candId !== null && candId !== undefined) {
+    msg._fanout.activeCandId = candId;
+  }
   if (msg._dual) {
     msg._dual.activeLane = "trained";
     msg._dual.trained.content = cloneMessageContent(candContent);
@@ -1782,12 +1811,18 @@ messagesEl.addEventListener("click", (e) => {
     } else {
       runFanoutOnTurn(idx, state.fanoutDefaultCount);
     }
+  } else if (target.classList.contains("fanout-refresh-btn")) {
+    commitActiveInlineEditIfOpen();
+    const idx = Number(target.getAttribute("data-idx"));
+    const msg = state.history[idx];
+    const count = (msg && msg._fanout && msg._fanout.batchCount) || state.fanoutDefaultCount || 4;
+    runFanoutOnTurn(idx, count, { refresh: true });
   } else if (target.classList.contains("fanout-more-btn")) {
     commitActiveInlineEditIfOpen();
     const idx = Number(target.getAttribute("data-idx"));
     const msg = state.history[idx];
     const count = (msg && msg._fanout && msg._fanout.batchCount) || state.fanoutDefaultCount || 4;
-    runFanoutOnTurn(idx, count);
+    runFanoutOnTurn(idx, count, { refresh: false });
   } else if (target.classList.contains("fanout-collapse-btn")) {
     const idx = Number(target.getAttribute("data-idx"));
     if (state.history[idx] && state.history[idx]._fanout) {
@@ -1821,7 +1856,7 @@ messagesEl.addEventListener("click", (e) => {
     if (fo && Array.isArray(fo.candidates)) {
       const cand = fo.candidates.find((c) => c.id === candId);
       if (cand && !cand.streaming) {
-        applyCandidateToHistory(idx, cand.content);
+        applyCandidateToHistory(idx, cand.content, cand.id);
         renderHistory();
       }
     }
@@ -1861,7 +1896,7 @@ messagesEl.addEventListener("click", (e) => {
     if (fo && Array.isArray(fo.candidates)) {
       const cand = fo.candidates.find((c) => c.id === candId);
       if (cand && !cand.streaming) {
-        applyCandidateToHistory(idx, cand.content);
+        applyCandidateToHistory(idx, cand.content, cand.id);
         runOnlineTrain({ onlyTurnIdx: idx, turnCandidates: [cloneMessageContent(cand.content)] });
       }
     }
@@ -1874,7 +1909,7 @@ messagesEl.addEventListener("click", (e) => {
       if (selected.length > 0) {
         const activeKey = contentKeyString(msg.content);
         if (!selected.some((c) => contentKeyString(c.content) === activeKey)) {
-          applyCandidateToHistory(idx, selected[0].content);
+          applyCandidateToHistory(idx, selected[0].content, selected[0].id);
         }
         runOnlineTrain({
           onlyTurnIdx: idx,
@@ -2184,7 +2219,7 @@ function resolveActiveTrainSelection(onlyTurnIdx = null) {
   return { targetIndices: unmaskedAsst, trainAll: false, error: null };
 }
 
-async function runFanoutOnTurn(idx, count = 4) {
+async function runFanoutOnTurn(idx, count = 4, { refresh = false } = {}) {
   if (state.streaming || state.training) return;
   if (idx < 1 || idx >= state.history.length) return;
   commitActiveInlineEditIfOpen();
@@ -2198,9 +2233,11 @@ async function runFanoutOnTurn(idx, count = 4) {
 
   const msg = state.history[idx];
   const nSeeds = Math.max(1, Math.min(8, Math.round(Number(count) || 4)));
+  const avoidTexts = [];
+
   if (!msg._fanout || !Array.isArray(msg._fanout.candidates)) {
     const initialList = [];
-    if (contentToEditableText(msg.content).trim()) {
+    if (contentKeyString(msg.content)) {
       initialList.push({
         id: 0,
         label: "Current",
@@ -2216,6 +2253,8 @@ async function runFanoutOnTurn(idx, count = 4) {
       batchCount: nSeeds,
       effectiveTemp: Number(tempInput.value),
       tempAutoBumped: false,
+      duplicatesFiltered: 0,
+      activeCandId: initialList.length ? 0 : null,
       editingCandId: null,
       nextId: 1,
       candidates: initialList,
@@ -2224,25 +2263,60 @@ async function runFanoutOnTurn(idx, count = 4) {
     msg._fanout.collapsed = false;
     msg._fanout.batchCount = nSeeds;
     msg._fanout.editingCandId = null;
+    if (refresh) {
+      // Keep slot #0 (`Current` synced to active `msg.content`) + any user-checked `☑ Selected` items,
+      // and soft-avoid the replaced batch's texts so Refresh surfaces genuinely new variations!
+      const kept = [];
+      const curKey = contentKeyString(msg.content);
+      if (curKey) {
+        kept.push({
+          id: 0,
+          label: "Current",
+          seed: null,
+          content: cloneMessageContent(msg.content),
+          stat: msg._stat || state.statsByIdx[idx] || "current",
+          selectedForTrain: false,
+          streaming: false,
+        });
+      }
+      for (const oldC of msg._fanout.candidates) {
+        const oldTxt = contentKeyString(oldC.content);
+        if (oldC.id > 0 && oldC.selectedForTrain && oldTxt && oldTxt !== curKey) {
+          kept.push(oldC);
+        } else if (oldC.id > 0 && oldTxt) {
+          avoidTexts.push(oldTxt);
+        }
+      }
+      msg._fanout.candidates = kept;
+      msg._fanout.activeCandId = curKey ? 0 : null;
+      msg._fanout.duplicatesFiltered = 0;
+    }
   }
 
   const fo = msg._fanout;
-  const startOffset = fo.candidates.length;
+  const excludeTexts = fo.candidates
+    .map((c) => contentKeyString(c.content))
+    .filter((t) => t.length > 0);
+
   const laneStates = [];
+  let varCounter = fo.candidates.filter((c) => c.id > 0).length;
   for (let k = 0; k < nSeeds; k++) {
     const cid = fo.nextId++;
-    const slotNum = fo.candidates.filter((c) => c.id > 0).length + 1;
-    fo.candidates.push({
+    varCounter += 1;
+    const candObj = {
       id: cid,
-      label: `Var #${slotNum}`,
+      label: `Var #${varCounter}`,
       seed: null,
       content: "",
       stat: "queued...",
+      pendingHint: "",
       selectedForTrain: false,
       streaming: true,
-    });
+    };
+    fo.candidates.push(candObj);
     laneStates.push({
-      candObj: fo.candidates[startOffset + k],
+      candObj,
+      dropped: false,
       segments: [],
       plainTextAccum: "",
       finalParts: null,
@@ -2255,7 +2329,7 @@ async function runFanoutOnTurn(idx, count = 4) {
   setBusyControls();
   stopBtn.style.display = "inline-block";
   state.aborter = new AbortController();
-  speedBadge.textContent = `🌿 fan-out ×${nSeeds}...`;
+  speedBadge.textContent = refresh ? `↻ refreshing ×${nSeeds}...` : `🌿 fan-out ×${nSeeds}...`;
   renderHistory();
 
   try {
@@ -2269,6 +2343,8 @@ async function runFanoutOnTurn(idx, count = 4) {
         temperature: Number(tempInput.value),
         top_k: Number(topKInput.value),
         max_new_tokens: Number(maxTokensInput.value),
+        exclude_texts: excludeTexts,
+        avoid_texts: avoidTexts,
       }),
       signal: state.aborter.signal,
     });
@@ -2303,13 +2379,46 @@ async function runFanoutOnTurn(idx, count = 4) {
           renderHistory();
           continue;
         }
+        if (evt.kind === "candidate_retry") {
+          const rIdx = Number(evt.candidate_idx ?? -1);
+          const lsR = laneStates[rIdx];
+          if (lsR) {
+            lsR.segments = [];
+            lsR.plainTextAccum = "";
+            lsR.finalParts = null;
+            lsR.lastStatLabel = "";
+            lsR.candObj.seed = evt.seed;
+            lsR.candObj.content = "";
+            lsR.candObj.pendingHint = `↻ duplicate filtered — regenerating seed #${evt.seed}...`;
+            lsR.candObj.stat = `↻ retry #${evt.attempt}`;
+            fo.duplicatesFiltered = Number(fo.duplicatesFiltered || 0) + 1;
+            renderHistory();
+          }
+          continue;
+        }
+        if (evt.kind === "candidate_dropped") {
+          const dIdx = Number(evt.candidate_idx ?? -1);
+          const lsD = laneStates[dIdx];
+          if (lsD && !lsD.dropped) {
+            lsD.dropped = true;
+            lsD.candObj.streaming = false;
+            const pos = fo.candidates.indexOf(lsD.candObj);
+            if (pos >= 0) fo.candidates.splice(pos, 1);
+            fo.duplicatesFiltered = Number(fo.duplicatesFiltered || 0) + 1;
+            renderHistory();
+          }
+          continue;
+        }
         if (evt.kind === "fanout_done") {
+          if (evt.duplicates_filtered !== undefined) {
+            fo.duplicatesFiltered = Number(evt.duplicates_filtered);
+          }
           break;
         }
         const cIdx = Number(evt.candidate_idx ?? -1);
         const ls = laneStates[cIdx];
-        if (!ls) continue;
-        if (evt.seed !== undefined && ls.candObj.seed === null) {
+        if (!ls || ls.dropped) continue;
+        if (evt.seed !== undefined) {
           ls.candObj.seed = evt.seed;
         }
         applyStreamEventToLane(ls, evt);
@@ -2317,6 +2426,7 @@ async function runFanoutOnTurn(idx, count = 4) {
         if (ls.lastStatLabel) ls.candObj.stat = ls.lastStatLabel;
         if (evt.kind === "done") {
           ls.candObj.streaming = false;
+          ls.candObj.pendingHint = "";
           renderHistory();
         } else {
           const cardBody = messagesEl.querySelector(
@@ -2328,7 +2438,8 @@ async function runFanoutOnTurn(idx, count = 4) {
         }
       }
     }
-    speedBadge.textContent = `fan-out ×${nSeeds} ready`;
+    const genCount = fo.candidates.filter((c) => c.id > 0).length;
+    speedBadge.textContent = `fan-out (${genCount} unique)`;
   } catch (err) {
     if (err.name === "AbortError") {
       speedBadge.textContent = "stopped";
@@ -3640,7 +3751,9 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                 ),
             )
             raw_seeds = req.get("seeds")
-            if raw_seeds is not None:
+            explicit_seeds = raw_seeds is not None
+            rng = random.SystemRandom()
+            if explicit_seeds:
                 if not isinstance(raw_seeds, list) or len(raw_seeds) != count:
                     raise ValueError(
                         f"seeds must be a list of {count} integers when specified."
@@ -3651,14 +3764,35 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                         raise ValueError("seeds must contain only integers.")
                     seeds.append(int(s_val))
             else:
-                rng = random.SystemRandom()
-                used: set[int] = set()
+                used_init: set[int] = set()
                 seeds = []
                 while len(seeds) < count:
                     cand_s = rng.randint(1, 2**31 - 1)
-                    if cand_s not in used:
-                        used.add(cand_s)
+                    if cand_s not in used_init:
+                        used_init.add(cand_s)
                         seeds.append(cand_s)
+
+            raw_max_retries = req.get("max_retries_per_slot", 6)
+            if isinstance(raw_max_retries, bool) or not isinstance(raw_max_retries, int):
+                raise ValueError("max_retries_per_slot must be an integer in [0, 12].")
+            max_retries = max(0, min(12, int(raw_max_retries)))
+
+            def _norm_fanout_text(val: Any) -> str:
+                return " ".join(str(val or "").strip().split())
+
+            raw_exclude = req.get("exclude_texts", [])
+            if not isinstance(raw_exclude, list):
+                raise ValueError("exclude_texts must be a list of strings.")
+            seen_norm: set[str] = {
+                _norm_fanout_text(t) for t in raw_exclude if _norm_fanout_text(t)
+            }
+
+            raw_avoid = req.get("avoid_texts", [])
+            if not isinstance(raw_avoid, list):
+                raise ValueError("avoid_texts must be a list of strings.")
+            avoid_norm: set[str] = {
+                _norm_fanout_text(t) for t in raw_avoid if _norm_fanout_text(t)
+            } - seen_norm
 
             _ = self.chat_server.engine.tokenizer.render_for_completion(
                 {"messages": messages}
@@ -3691,36 +3825,122 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                 )
                 self.wfile.flush()
 
+                used_seeds: set[int] = set(seeds)
+
+                def _next_unique_seed(prev_s: int, salt: int) -> int:
+                    if explicit_seeds:
+                        nxt = ((prev_s * 1103515245 + 12345 + salt * 7919) & 0x7FFFFFFF) or 1
+                        while nxt in used_seeds:
+                            nxt = ((nxt * 1103515245 + 12345) & 0x7FFFFFFF) or 1
+                        used_seeds.add(nxt)
+                        return nxt
+                    while True:
+                        nxt = rng.randint(1, 2**31 - 1)
+                        if nxt not in used_seeds:
+                            used_seeds.add(nxt)
+                            return nxt
+
                 done_candidates: list[dict[str, Any]] = []
-                for cand_idx, cand_seed in enumerate(seeds):
-                    cand_done: dict[str, Any] | None = None
-                    for chunk in self.chat_server.engine.stream_reply(
-                        messages,
-                        temperature=effective_temp,
-                        top_k=top_k,
-                        max_new_tokens=max_new_tokens,
-                        seed=cand_seed,
-                    ):
-                        evt = {
-                            **chunk,
+                final_seeds: list[int] = []
+                duplicates_filtered = 0
+                soft_cutoff = max(1, max_retries // 2)
+
+                for cand_idx, initial_seed in enumerate(seeds):
+                    cur_seed = initial_seed
+                    for attempt in range(max_retries + 1):
+                        attempt_temp = (
+                            effective_temp
+                            if attempt == 0
+                            else min(1.25, max(effective_temp, 0.6) + 0.10 * attempt)
+                        )
+                        if attempt > 0:
+                            retry_evt = {
+                                "kind": "candidate_retry",
+                                "candidate_idx": cand_idx,
+                                "attempt": attempt,
+                                "seed": cur_seed,
+                                "temperature": round(attempt_temp, 4),
+                            }
+                            self.wfile.write(
+                                f"data: {json.dumps(retry_evt, ensure_ascii=False)}\n\n".encode(
+                                    "utf-8"
+                                )
+                            )
+                            self.wfile.flush()
+
+                        raw_done: dict[str, Any] | None = None
+                        for chunk in self.chat_server.engine.stream_reply(
+                            messages,
+                            temperature=attempt_temp,
+                            top_k=top_k,
+                            max_new_tokens=max_new_tokens,
+                            seed=cur_seed,
+                        ):
+                            if chunk.get("kind") == "done":
+                                raw_done = chunk
+                            else:
+                                evt = {
+                                    **chunk,
+                                    "candidate_idx": cand_idx,
+                                    "seed": cur_seed,
+                                }
+                                self.wfile.write(
+                                    f"data: {json.dumps(evt, ensure_ascii=False)}\n\n".encode(
+                                        "utf-8"
+                                    )
+                                )
+                                self.wfile.flush()
+
+                        norm_txt = _norm_fanout_text((raw_done or {}).get("text", ""))
+                        is_strict_dup = (not norm_txt) or (norm_txt in seen_norm)
+                        is_soft_dup = (norm_txt in avoid_norm) and (attempt < soft_cutoff)
+
+                        if (is_strict_dup or is_soft_dup) and attempt < max_retries:
+                            duplicates_filtered += 1
+                            cur_seed = _next_unique_seed(
+                                cur_seed, cand_idx * 37 + attempt + 1
+                            )
+                            continue
+
+                        if is_strict_dup:
+                            duplicates_filtered += 1
+                            drop_evt = {
+                                "kind": "candidate_dropped",
+                                "candidate_idx": cand_idx,
+                                "attempts": attempt + 1,
+                            }
+                            self.wfile.write(
+                                f"data: {json.dumps(drop_evt, ensure_ascii=False)}\n\n".encode(
+                                    "utf-8"
+                                )
+                            )
+                            self.wfile.flush()
+                            break
+
+                        seen_norm.add(norm_txt)
+                        final_seeds.append(cur_seed)
+                        done_evt = {
+                            **(raw_done or {}),
                             "candidate_idx": cand_idx,
-                            "seed": cand_seed,
+                            "seed": cur_seed,
+                            "retries": attempt,
+                            "effective_temperature": round(attempt_temp, 4),
                         }
-                        if chunk.get("kind") == "done":
-                            cand_done = evt
                         self.wfile.write(
-                            f"data: {json.dumps(evt, ensure_ascii=False)}\n\n".encode(
+                            f"data: {json.dumps(done_evt, ensure_ascii=False)}\n\n".encode(
                                 "utf-8"
                             )
                         )
                         self.wfile.flush()
-                    if cand_done is not None:
-                        done_candidates.append(cand_done)
+                        done_candidates.append(done_evt)
+                        break
 
                 summary_evt = {
                     "kind": "fanout_done",
                     "count": count,
-                    "seeds": seeds,
+                    "unique_count": len(done_candidates),
+                    "duplicates_filtered": duplicates_filtered,
+                    "seeds": final_seeds,
                     "effective_temperature": round(effective_temp, 4),
                     "temp_auto_bumped": temp_auto_bumped,
                     "candidates": done_candidates,
