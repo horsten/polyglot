@@ -632,9 +632,16 @@ def main() -> None:
             fit_temperature=True,
             max_temperature_tokens=65_536,
         )
+        t_star_val = float(bpb_res.t_star if bpb_res.t_star is not None else 1.0)
+        bpb_tstar_val = float(
+            bpb_res.bpb_at_t_star if bpb_res.bpb_at_t_star is not None else bpb_res.bpb
+        )
+        nll_tstar_val = float(
+            bpb_res.nll_at_t_star if bpb_res.nll_at_t_star is not None else bpb_res.nll
+        )
         print(
             f"  [ClimbMix VAL] val_bpb={bpb_res.bpb:.5f} | val_nll={bpb_res.nll:.5f} | "
-            f"T*={bpb_res.optimal_temperature:.4f} | bpb(T*)={bpb_res.calibrated_bpb:.5f}",
+            f"T*={t_star_val:.4f} | bpb(T*)={bpb_tstar_val:.5f}",
             flush=True,
         )
 
@@ -649,9 +656,18 @@ def main() -> None:
             prepared=prepared_core,
             compile_eval=False,
         )
+        core_v2_val = float(
+            core_res.core_v2_metric
+            if core_res.core_v2_metric is not None
+            else core_res.core_metric
+        )
+        core_nc_val = float(
+            core_res.core_nc_metric
+            if core_res.core_nc_metric is not None
+            else core_res.core_metric
+        )
         print(
-            f"  [22-Task CORE] COREv2={core_res.core_metric:.5f} | "
-            f"COREnc={core_res.nanochat_core_metric:.5f}",
+            f"  [22-Task CORE] COREv2={core_v2_val:.5f} | COREnc={core_nc_val:.5f}",
             flush=True,
         )
 
@@ -670,7 +686,7 @@ def main() -> None:
             compile_decode=False,
         )
         print(
-            f"  [ChatCORE]     centered={chatcore_res.chatcore_metric:.5f} | tasks={chatcore_res.centered_results}",
+            f"  [ChatCORE]     centered={chatcore_res.chatcore:.5f} | tasks={chatcore_res.centered_results}",
             flush=True,
         )
 
@@ -701,21 +717,23 @@ def main() -> None:
             "climbmix_val": {
                 "val_bpb": round(float(bpb_res.bpb), 6),
                 "val_nll": round(float(bpb_res.nll), 6),
-                "T_star": round(float(bpb_res.optimal_temperature or 1.0), 5),
-                "calibrated_bpb": round(float(bpb_res.calibrated_bpb or bpb_res.bpb), 6),
-                "calibrated_nll": round(float(bpb_res.calibrated_nll or bpb_res.nll), 6),
+                "T_star": round(t_star_val, 5),
+                "calibrated_bpb": round(bpb_tstar_val, 6),
+                "calibrated_nll": round(nll_tstar_val, 6),
             },
             "core_22": {
-                "core_v2": round(float(core_res.core_metric), 6),
-                "core_nc": round(float(core_res.nanochat_core_metric), 6),
+                "core_v2": round(core_v2_val, 6),
+                "core_nc": round(core_nc_val, 6),
                 "centered_per_task": {
-                    k: round(float(v), 5) for k, v in core_res.centered_results.items()
+                    k: round(float(v), 5)
+                    for k, v in (core_res.v2_centered_results or core_res.centered_results).items()
                 },
             },
             "chatcore": {
-                "chatcore_metric": round(float(chatcore_res.chatcore_metric), 6),
+                "chatcore_metric": round(float(chatcore_res.chatcore), 6),
+                "chatcore_cat": round(float(chatcore_res.chatcore_cat or 0.0), 6),
                 "raw_accuracies": {
-                    k: round(float(v), 5) for k, v in chatcore_res.accuracies.items()
+                    k: round(float(v), 5) for k, v in chatcore_res.results.items()
                 },
                 "centered_per_task": {
                     k: round(float(v), 5) for k, v in chatcore_res.centered_results.items()
