@@ -3072,3 +3072,29 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
 - **Explicit Falsification Criteria**:
   1. `val_bpb(15,000) > 0.84345` (`failing to beat 32k PR-107 @ 60,000`), falsifying full-horizon `1.97B`-token sample-efficiency superiority of from-scratch `128k` superbatch `EquiMuon + PE-12`; OR
   2. `11k..15k` peak `COREv2 < 0.1624`, falsifying recovery of multi-hop `COREv2` parity after toning EMA down from $p_{\text{ema}} = 0.50$ to $p_{\text{ema}} = 1.00$.
+
+
+---
+
+### `[PRE-REG] PR-118A` — 5-Arm Zero-Training Surgical Counterfactual Decomposition (`Rank-2 Readout Gate` vs. `Full Readout` vs. `Recurrent 16L×2 Trunk`) & 40-Probe Blind Cross-Domain Epistemic-Focus / Polarity-Inversion Audit (`W_100` vs. `W_125` on RTX 4090 `tmux %5`)
+- **Date**: `2026-12-31`
+- **Driver, Checkpoints & 5 Zero-Training Counterfactual Arms** (`scripts/run_pr118a_surgical_decomposition_4090.py` under `CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1`):
+  - **`Arm 0 — W_100_baseline`**: Untouched `checkpoints_llm/sft_pr116c_4b9_delimiter_100/best.pt` (`step = 100` zero-template delimiter bootstrap off `PR-116c @ 4.89B` tokens).
+  - **`Arm 1 — Hybrid_Rank2_Readout`**: `W_trunk(100) + E(100) + Π_2(E_125 - E_100)` — adds **only the top-2 singular dyads** (`67,584` floats = `0.0288%` of model DOF) of $\Delta E = E_{125} - E_{100}$ onto `W_100`'s tied `token_embedding / lm_head`, keeping `100.000%` of the `96` 2D `EquiMuon` trunk matrices & `RMSNorm` gains frozen at `step 100`.
+  - **`Arm 2 — Hybrid_Full_Readout`**: `W_trunk(100) + E(125)` — full readout swap, trunk frozen at `step 100`.
+  - **`Arm 3 — Hybrid_Trunk_Only`**: `W_trunk(125) + E(100)` — full `0.16%` `EquiMuon` recurrent `16L×2` trunk + `RMSNorm` shift from `step 125`, tied `token_embedding / lm_head` frozen at `step 100`.
+  - **`Arm 4 — W_125_full`**: Full `checkpoints_llm/sft_pr116c_4b9_delimiter_100_interactive/chat_train_step_125.pt` (`+25` online steps = `< 500` supervised tokens on container/size dialogues).
+  - **Blind 40-Probe Evaluation Hygiene**: Zero prompts from `online_train_log.jsonl` and zero previously inspected chat prompts (including `bowl of ice cubes`) appear in `BLIND_PROBES_40` (`8` Spatial [4 `"too small"` + 4 inverted `"too wide/large/tall"`], `8` Natural Science, `8` Temporal/Transitive Logic, `8` Quantitative, `8` False-Premise/Trick Epistemic).
+- **Pre-Registered Quantitative Predictions (`7` Individual Binary Thresholds)**:
+  1. **Zero-Forgetting Pretraining Retention (`ClimbMix shard_06542`, `1,048,576` Tokens)**: Proper-scoring `T = 1.0` **`val_bpb(W_125_full) - val_bpb(W_100_baseline) ≤ +0.00250 bpb`** (`≤ +8.2` mnats) AND post-hoc optimal temperature **`T*(W_125_full) ∈ [0.960, 1.040]`**.
+  2. **Zero-Forgetting 22-Task `COREv2` Conservation (`5,500` Items)**: **`COREv2(W_125_full) ≥ COREv2(W_100_baseline) - 0.0040`**.
+  3. **Rank-2 Spectral Concentration of Readout Shift**: Top-2 singular dyads $\Pi_2(\Delta E)$ capture **`top2_energy_frac = (σ_1^2 + σ_2^2) / ||ΔE||_F^2 ≥ 0.6500` (`≥ 65.0%`)** of the `32,768 × 1,024` readout update.
+  4. **Out-of-Domain Halting & Anti-Runaway Leap (`32` Blind `OOD` Probes `Axes B–E`, `T = 0.0`)**: `W_125_full` cuts `OOD-32` mean response tokens by **`≥ 45.0%` relative to `W_100_baseline`** AND holds `OOD-32` **`runaway_or_loop_rate(W_125_full) ≤ 0.1000` (`≤ 10.0%`)**.
+  5. **Out-of-Domain Blind Concept Accuracy Gain (`OOD-32`, `T = 0.0`)**: **`accuracy_ood32(W_125_full) - accuracy_ood32(W_100_baseline) ≥ +0.1250` (`≥ +12.5 pp` / `≥ +4/32` blind probes)**.
+  6. **Compartment Division of Labor (`Rank-2 Readout Gate` vs. `Recurrent Trunk`)**:
+     - **(6a — Readout Halting Sufficiency)**: `Hybrid_Rank2_Readout` (`0.0288%` DOF) recovers **`≥ 50.0%` of `W_125_full`'s `OOD-32` token-length reduction** (`[tok(W_100) - tok(Hybrid_Rank2)] / [tok(W_100) - tok(W_125)] ≥ 0.50`);
+     - **(6b — Trunk Relational Superiority)**: `Hybrid_Trunk_Only` strictly beats `Hybrid_Rank2_Readout` on blind `Axis A` spatial Winograd accuracy at `T = 0.0` (**`passed_A(Hybrid_Trunk_Only) > passed_A(Hybrid_Rank2_Readout)`**).
+  7. **Adversarial Polarity-Inversion Symmetry Test (`Axis A_big`, `4` Blind `"too wide/large/tall"` Object-Answer Probes, `T = 0.0`)**: **`passed_A_big(W_125_full) ≥ 3` (`≥ 75.0%`)** — testing whether `25` one-sided `"too small"` container examples learned true bidirectional relational geometry vs. an asymmetric `"The <container> was too small"` reflex!
+- **Explicit Falsification Criteria**:
+  - Any missed numeric threshold in `1..7` scores strictly **`FALSIFIED`**: in particular, `val_bpb` drift `> +0.00250` or `COREv2` drop `> 0.0040` falsifies zero-forgetting full-weight online plasticity; `6a` `< 50%` falsifies Rank-2 readout sufficiency for halting; `6b` `≤` falsifies trunk necessity for spatial assignment; and `7` (`passed_A_big ≤ 2/4`) falsifies symmetric relational generalization under one-sided supervision, isolating polarity shortcut bias as a mandatory design constraint for automated `Auto-Fan-Out` (`PR-118C`).
+
