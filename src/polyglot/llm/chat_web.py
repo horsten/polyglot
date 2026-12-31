@@ -1469,6 +1469,9 @@ function buildFanoutTrayHtml(idx, msg, disAttr) {
     const seedLabel = c.seed !== null && c.seed !== undefined
       ? `${escHtml(c.label || "Seed")} · 🎲 #${escHtml(c.seed)}`
       : escHtml(c.label || "Current Reply");
+    const trainedPillHtml = Number(c.trainedCount || 0) > 0
+      ? `<span class="dual-pill" style="color:#6ee7b7;border-color:rgba(16,185,129,0.4)" title="Already reinforced ${c.trainedCount}×">✓ trained${c.trainedCount > 1 ? ` ×${c.trainedCount}` : ""}</span>`
+      : "";
     const trainDis = (disAttr || c.streaming) ? "disabled" : "";
     const inChatHtml = isInChat
       ? `<span class="active-history-pill">✓ In Chat</span>`
@@ -1497,6 +1500,7 @@ function buildFanoutTrayHtml(idx, msg, disAttr) {
             `<button type="button" class="msg-action-btn fanout-select-cand-btn${isSel ? " is-checked" : ""}" data-idx="${idx}" data-cand-id="${c.id}" ${trainDis}>` +
               `${isSel ? "☑ Selected" : "☐ Reinforce"}</button>` +
             `<span style="color:var(--muted);font-family:ui-monospace,monospace">${seedLabel}</span>` +
+            trainedPillHtml +
           `</div>` +
           `<div class="msg-actions">` +
             `<span class="msg-stat">${escHtml(c.stat || "")}</span>` +
@@ -1897,7 +1901,11 @@ messagesEl.addEventListener("click", (e) => {
       const cand = fo.candidates.find((c) => c.id === candId);
       if (cand && !cand.streaming) {
         applyCandidateToHistory(idx, cand.content, cand.id);
-        runOnlineTrain({ onlyTurnIdx: idx, turnCandidates: [cloneMessageContent(cand.content)] });
+        runOnlineTrain({
+          onlyTurnIdx: idx,
+          turnCandidates: [cloneMessageContent(cand.content)],
+          trainedCandIds: [cand.id],
+        });
       }
     }
   } else if (target.classList.contains("fanout-train-selected-btn")) {
@@ -1914,6 +1922,7 @@ messagesEl.addEventListener("click", (e) => {
         runOnlineTrain({
           onlyTurnIdx: idx,
           turnCandidates: selected.map((c) => cloneMessageContent(c.content)),
+          trainedCandIds: selected.map((c) => c.id),
         });
       }
     }
@@ -2287,6 +2296,13 @@ async function runFanoutOnTurn(idx, count = 4, { refresh = false } = {}) {
           avoidTexts.push(oldTxt);
         }
       }
+      let keptIdx = 0;
+      for (const kc of kept) {
+        if (kc.id > 0) {
+          keptIdx += 1;
+          kc.label = `Var #${keptIdx}`;
+        }
+      }
       msg._fanout.candidates = kept;
       msg._fanout.activeCandId = curKey ? 0 : null;
       msg._fanout.duplicatesFiltered = 0;
@@ -2460,7 +2476,7 @@ async function runFanoutOnTurn(idx, count = 4, { refresh = false } = {}) {
   }
 }
 
-async function runOnlineTrain({ onlyTurnIdx = null, turnCandidates = null } = {}) {
+async function runOnlineTrain({ onlyTurnIdx = null, turnCandidates = null, trainedCandIds = null } = {}) {
   if (state.streaming || state.training) return;
   commitActiveInlineEditIfOpen();
   renderHistory();
@@ -2527,11 +2543,28 @@ async function runOnlineTrain({ onlyTurnIdx = null, turnCandidates = null } = {}
     state.lastTrainTargetIndices = targetIndices ? [...targetIndices] : null;
     state.lastTrainTurnCandidates = candList ? candList.map((c) => cloneMessageContent(c)) : null;
     state.lastTrainAllTokens = Boolean(trainAll);
+
+    // Clear Fan-Out selection after a successful training step so iterative rounds
+    // don't accidentally re-train already-reinforced candidates (and mark them `✓ trained`).
+    if (onlyTurnIdx !== null && state.history[onlyTurnIdx] && state.history[onlyTurnIdx]._fanout) {
+      const foTrained = state.history[onlyTurnIdx]._fanout;
+      const idSet = Array.isArray(trainedCandIds) ? new Set(trainedCandIds) : null;
+      if (Array.isArray(foTrained.candidates)) {
+        for (const c of foTrained.candidates) {
+          if (c.selectedForTrain || (idSet && idSet.has(c.id))) {
+            c.trainedCount = Number(c.trainedCount || 0) + 1;
+          }
+          c.selectedForTrain = false;
+        }
+      }
+    }
+
     syncTrainerMetaFromPayload(data);
     if (!state.userToggledCompare && !state.compareBaseline) {
       setCompareBaseline(true, { fromUser: false });
     }
     updateMetaStepDisplay();
+    renderHistory();
 
     const l0 = Number(data.loss_before).toFixed(3);
     const l1 = Number(data.loss_after).toFixed(3);
