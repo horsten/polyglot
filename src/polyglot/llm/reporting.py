@@ -4378,10 +4378,12 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           </div>
           <div class="btn-group">
             <div class="btn-group" id="telem-btns">
-              <button type="button" data-telem="lrMuon" class="mini-btn active">lr_muon</button>
+              <button type="button" data-telem="lrMuon" class="mini-btn active" title="Per-step Muon learning rate (ΔW per optimizer step)">lr_muon</button>
+              <button type="button" data-telem="lrMuonTok" class="mini-btn" title="Token-normalized Muon velocity: lr_muon × (32,768 / tokens_per_step) — apples-to-apples per-token drift rate across batch sizes">lr / 32k tok</button>
               <button type="button" data-telem="carnotC" class="mini-btn">carnot_c</button>
               <button type="button" data-telem="muonFrob" class="mini-btn">||W||_F</button>
               <button type="button" data-telem="thermalGap" class="mini-btn">Thermal Gap</button>
+              <button type="button" data-telem="carnotLiveLoss" class="mini-btn" title="Held-out monitor NLL on raw live plastic weights W_live (NO EMA averaging)">W_live NLL</button>
               <button type="button" data-telem="loss" class="mini-btn">Train Loss</button>
               <button type="button" data-telem="tokPerSec" class="mini-btn">tok/s</button>
             </div>
@@ -4769,7 +4771,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         }
         if (["both", "core", "canary"].includes(s.capMode)) state.capMode = s.capMode;
         if (typeof s.showGpt2ChartRefs === "boolean") state.showGpt2ChartRefs = s.showGpt2ChartRefs;
-        if (["lrMuon", "carnotC", "muonFrob", "thermalGap", "loss", "tokPerSec"].includes(s.telemKey)) {
+        if (["lrMuon", "lrMuonTok", "carnotC", "muonFrob", "thermalGap", "carnotLiveLoss", "loss", "tokPerSec"].includes(s.telemKey)) {
           state.telemKey = s.telemKey;
         }
         if (["top", "all_cols", "transposed"].includes(s.coreLayout)) state.coreLayout = s.coreLayout;
@@ -6509,11 +6511,13 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
             yhair.style.display = "block";
 
             const rawYLbl = fmtVal(focusHit.pt.y);
-            const yAxisLbl = rawYLbl.length <= 8 ? rawYLbl : fmtAxisY(focusHit.pt.y);
-            const yw = Math.min(padL - 3, Math.max(34, yAxisLbl.length * 6.0 + 8));
+            const yAxisLbl = rawYLbl.length <= 7 ? rawYLbl : fmtAxisY(focusHit.pt.y);
+            const yFontSz = yAxisLbl.length >= 7 ? "9.4" : "10.0";
+            const charW = yAxisLbl.length >= 7 ? 5.55 : 6.0;
+            const yw = Math.min(padL - 2.5, Math.max(34, yAxisLbl.length * charW + 7.5));
             const yc = Math.max(padT + 8.5, Math.min(padT + plotH - 8.5, focusHit.py));
-            badgesSvg += `<rect x="${(padL - 2.5 - yw).toFixed(1)}" y="${(yc - 8.1).toFixed(1)}" width="${yw.toFixed(1)}" height="16.2" rx="4" fill="var(--surface-2)" stroke="${focusHit.s.color}" stroke-width="1.2"/>`;
-            badgesSvg += `<text x="${(padL - 6.2).toFixed(1)}" y="${(yc + 3.5).toFixed(1)}" fill="var(--text)" font-size="10.0" font-weight="700" text-anchor="end" class="mono">${esc(yAxisLbl)}</text>`;
+            badgesSvg += `<rect x="${(padL - 2.0 - yw).toFixed(1)}" y="${(yc - 8.1).toFixed(1)}" width="${yw.toFixed(1)}" height="16.2" rx="4" fill="var(--surface-2)" stroke="${focusHit.s.color}" stroke-width="1.2"/>`;
+            badgesSvg += `<text x="${(padL - 5.2).toFixed(1)}" y="${(yc + 3.4).toFixed(1)}" fill="var(--text)" font-size="${yFontSz}" font-weight="700" text-anchor="end" class="mono">${esc(yAxisLbl)}</text>`;
           } else {
             yhair.style.display = "none";
           }
@@ -6958,26 +6962,49 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       telemWrap.style.display = "grid";
 
       const tLabels = {
-        lrMuon: "lr_muon",
+        lrMuon: "lr_muon (per step)",
+        lrMuonTok: "lr_muon per 32k Tokens (Token Velocity)",
         carnotC: "carnot_c",
         muonFrob: "||W||_F (Muon Frobenius)",
         thermalGap: "Carnot Thermal Gap (L_live - L_EMA)",
+        carnotLiveLoss: "Held-Out Live Plastic NLL (W_live, No EMA ↓)",
         loss: "Training Step Loss",
         tokPerSec: "Throughput (tok/s)"
       };
       document.getElementById("chart-telem-title").textContent =
         `3. Optimizer & Carnot Telemetry (${tLabels[state.telemKey] || state.telemKey})`;
 
+      const extractTelemVal = (rec, segRun) => {
+        if (!rec) return null;
+        if (state.telemKey === "lrMuonTok") {
+          if (rec.lrMuon == null) return null;
+          const tps = (rec.tokens > 0 && rec.step > 0)
+            ? (rec.tokens / rec.step)
+            : ((segRun && segRun.latestTokens > 0 && segRun.latestStep > 0)
+              ? (segRun.latestTokens / segRun.latestStep)
+              : 32768.0);
+          return rec.lrMuon * (32768.0 / Math.max(1.0, tps));
+        }
+        return rec[state.telemKey] != null ? rec[state.telemKey] : null;
+      };
+
+      const evalOnlyKeys = new Set(["thermalGap", "carnotLiveLoss"]);
       const telemSeries = runs.map(r => {
         const isStar = Boolean(anchor && r.name === anchor.name);
         const trItems = getRunChartTrainItems(r);
         const evItems = getRunChartEvalItems(r);
-        const preferTrain = state.telemKey !== "thermalGap" && trItems.length > 0;
+        const preferTrain = !evalOnlyKeys.has(state.telemKey) && trItems.length > 0;
         let pts = preferTrain
-          ? trItems.filter(it => it.pt[state.telemKey] != null).map(it => ({ x: it.x, y: it.pt[state.telemKey], step: it.pt.step }))
-          : evItems.filter(it => it.ev[state.telemKey] != null).map(it => ({ x: it.x, y: it.ev[state.telemKey], step: it.ev.step }));
+          ? trItems
+              .map(it => ({ x: it.x, y: extractTelemVal(it.pt, it.segRun), step: it.pt.step }))
+              .filter(p => p.y != null)
+          : evItems
+              .map(it => ({ x: it.x, y: extractTelemVal(it.ev, it.segRun), step: it.ev.step }))
+              .filter(p => p.y != null);
         if (!pts.length) {
-          pts = evItems.filter(it => it.ev[state.telemKey] != null).map(it => ({ x: it.x, y: it.ev[state.telemKey], step: it.ev.step }));
+          pts = evItems
+            .map(it => ({ x: it.x, y: extractTelemVal(it.ev, it.segRun), step: it.ev.step }))
+            .filter(p => p.y != null);
         }
         // Downsample dense train telemetry cleanly if > 450 points for instant SVG responsiveness
         if (pts.length > 450) {
@@ -6987,10 +7014,12 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         return { name: r.name, rawName: r.name, prLabel: runPrLabel(r), color: runColor(r), isStar, points: pts };
       });
 
+      const isExpTelem = state.telemKey === "lrMuon" || state.telemKey === "lrMuonTok";
       drawInteractiveSvgChart("chart-telem", telemSeries, {
         minSpanY: 1e-5,
-        yFmt: v => state.telemKey === "lrMuon" ? v.toExponential(2) : (state.telemKey === "tokPerSec" ? `${Math.round(v / 1000)}k` : v.toFixed(3)),
-        valFmt: v => state.telemKey === "lrMuon"
+        sortAsc: state.telemKey === "carnotLiveLoss" || state.telemKey === "loss" ? true : undefined,
+        yFmt: v => isExpTelem ? v.toExponential(2) : (state.telemKey === "tokPerSec" ? `${Math.round(v / 1000)}k` : v.toFixed(3)),
+        valFmt: v => isExpTelem
           ? v.toExponential(3)
           : (state.telemKey === "tokPerSec"
             ? `${Math.round(v).toLocaleString()} tok/s`
