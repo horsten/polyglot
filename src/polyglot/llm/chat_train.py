@@ -1525,6 +1525,8 @@ class ChatOnlineTrainer:
         system: str | None = None,
         steps: int = 1,
         lr_scale: float = 1.0,
+        readout_lr_scale: float = 1.0,
+        enforce_law8_readout_cap: bool = True,
         train_all_tokens: bool = False,
         target_message_indices: Sequence[int] | None = None,
         target_turn_candidates: Sequence[Any] | None = None,
@@ -1542,6 +1544,18 @@ class ChatOnlineTrainer:
             raise ValueError(f"lr_scale must be a float in [0.05, 5.0], got {lr_scale!r}.") from exc
         if not math.isfinite(lr_scale_f) or not (0.05 <= lr_scale_f <= 5.0):
             raise ValueError(f"lr_scale must be within [0.05, 5.0], got {lr_scale_f!r}.")
+        if isinstance(readout_lr_scale, bool):
+            raise ValueError("readout_lr_scale must be a float in [0.0, 5.0].")
+        try:
+            readout_lr_scale_f = float(readout_lr_scale)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"readout_lr_scale must be a float in [0.0, 5.0], got {readout_lr_scale!r}."
+            ) from exc
+        if not math.isfinite(readout_lr_scale_f) or not (0.0 <= readout_lr_scale_f <= 5.0):
+            raise ValueError(
+                f"readout_lr_scale must be within [0.0, 5.0], got {readout_lr_scale_f!r}."
+            )
         sync_mode = str(weight_sync).strip().lower()
         if sync_mode not in ("live", "ema"):
             raise ValueError(
@@ -1595,9 +1609,20 @@ class ChatOnlineTrainer:
                         self.optimizer.sync_master_to_model()
 
             # 3. Configure Horizon-Free Carnot / base LR scaled by `lr_scale`
+            #    Law 15a (`PR-118A/B`): when `enforce_law8_readout_cap=True`, clamp online
+            #    `B = 1` AdamW readout LR to at most `0.10 * lr_muon` so delimiter-bootstrap
+            #    SFT checkpoints (`adamw_lr / muon_lr = 1.20`) never inject rank-3..25 readout drift.
+            law8_cap_mult = 1.0
+            if (
+                bool(enforce_law8_readout_cap)
+                and self.base_lr_muon > 0.0
+                and self.base_lr_adamw > 0.100001 * self.base_lr_muon
+            ):
+                law8_cap_mult = (0.10 * self.base_lr_muon) / self.base_lr_adamw
+            eff_adamw_mult_factor = law8_cap_mult * readout_lr_scale_f
             self.optimizer.set_lr_multipliers(
                 muon_mult=self._carnot_muon_mult * lr_scale_f,
-                adamw_mult=self._carnot_adamw_mult * lr_scale_f,
+                adamw_mult=self._carnot_adamw_mult * lr_scale_f * eff_adamw_mult_factor,
             )
             self.optimizer.set_torch_carnot_c(
                 self.carnot_state_c if bool(self.cfg.training.carnot_control) else 0.0
@@ -1607,7 +1632,10 @@ class ChatOnlineTrainer:
                 cur_lrs.get("muon", self.base_lr_muon * lr_scale_f)
             )
             lr_adamw_eff = float(
-                cur_lrs.get("adamw", self.base_lr_adamw * lr_scale_f)
+                cur_lrs.get(
+                    "adamw",
+                    self.base_lr_adamw * lr_scale_f * eff_adamw_mult_factor,
+                )
             )
 
             max_grad_norm = float(self.cfg.training.max_grad_norm)
@@ -1702,6 +1730,8 @@ class ChatOnlineTrainer:
             "effective_step": int(self.effective_step),
             "steps": int(steps),
             "lr_scale": lr_scale_r,
+            "readout_lr_scale": round(readout_lr_scale_f, 4),
+            "law8_readout_capped": bool(law8_cap_mult < 0.999999),
             "lr_muon_eff": lr_muon_eff,
             "lr_adamw_eff": lr_adamw_eff,
             "train_all_tokens": bool(train_all_tokens),
@@ -1744,6 +1774,8 @@ class ChatOnlineTrainer:
             "total_tokens": int(total_tokens),
             "steps": int(steps),
             "lr_scale": lr_scale_r,
+            "readout_lr_scale": round(readout_lr_scale_f, 4),
+            "law8_readout_capped": bool(law8_cap_mult < 0.999999),
             "train_all_tokens": bool(train_all_tokens),
             "target_message_indices": selected_indices,
             "supervised_turn_numbers": supervised_turn_numbers,

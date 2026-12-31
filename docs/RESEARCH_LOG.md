@@ -3257,5 +3257,28 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
   - Any missed binary inequality in `1..6` scores strictly **`FALSIFIED`**.
 
 
+---
+
+### `[OUTCOME]` for `PR-118D` (Exact Law-8 Readout Impedance `1/12` + Negation- & Question-Echo-Guarded Zero-Teacher `Auto-Fan-Out` on RTX 4090 `tmux %5`) — **Verdict: `3 / 6 Criteria CONFIRMED, 3 / 6 FALSIFIED` (`6.0×` Negation-Guarded Cascade `2 → 2 → 5 → 12`, `11` Unlabeled `Looped K* = 2` Picard Steps Halving Runaway `40.0% → 20.0%`, Simultaneous 3-Axis Victory Over `C3_Null`, & Discovery of `Law 15f` Format-Prior `val_bpb` Ceiling)**
+- **Pre-Registration Reference**: `commit 2f193c0` (`scripts/run_pr118d_law8_negation_guarded_autofanout_4090.py`, `reports/pr118d_law8_negation_guarded_autofanout.{json,md}`).
+- **Observed Quantitative Matrix (`4` Rounds From `W_100`, `allow_fallback_on_zero_pass = False`, `543.1s` on RTX 4090)**:
+
+  | Arm | Stepped (`Ver R1→R4` / `Unlab` / `Trips`) | `ClimbMix val_bpb` (`Δbpb`) | `22`-Task `COREv2` / `COREnc` | Strict `All-40` (`T=0`) | Strict `OOD-32` | `A_sm` / `A_big` | `B` / `C` / `D` / `E` | Mean Tok (`Run%` / `Bluff%`) |
+  | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+  | `C0_W100_Baseline` | `0` | `0.838757` (`+0.00000`) | `0.17994` / `0.18496` | `10/40` (`25.0%`) | `7/32` (`21.9%`) | `2/4` / `1/4` | `4` / `3` / `0` / `0` | `126.5` (`70.0%` / `27.5%`) |
+  | **`D1_ZeroTeacher_Verifiable36_Law8`** | `21` (**`2→2→5→12`** / `0` / `3`) | **`0.841050` (`+0.00229`)** | **`0.18356`** / **`0.19067`** | **`12/40` (`30.0%`)** | **`9/32` (`28.1%`)** | `2/4` / `1/4` | **`6`** / `3` / `0` / `0` | `48.7` (`40.0%` / `22.5%`) |
+  | **`D2_ZeroTeacher_Full48_Picard_Law8`** | **`32`** (**`2→2→5→12`** / **`11`** / `4`) | `0.841553` (`+0.00280`) | **`0.18121`** / **`0.18712`** | **`12/40` (`30.0%`)** | **`9/32` (`28.1%`)** | `1/4` / `2/4` | **`6`** / `3` / `0` / `0` | **`32.7` (`20.0%` / `22.5%`)** |
+  | `C3_Unverified_M1_Null` | `22` (`M = 1` unfiltered) | `0.854495` (`+0.01574`) | `0.17798` / `0.19110` | `10/40` (`25.0%`) | `9/32` (`28.1%`) | `1/4` / `0/4` | `4` / `3` / `0` / `2` | `17.6` (`2.5%` / `30.0%`) |
+
+- **Strict Binary Scoring of All `6` Pre-Registered Criteria (`1..6`)**:
+  1. **Prediction 1 (`total_circuit_breaker_trips == 0` AND `val_bpb ≤ 0.841257` AND `COREv2 ≥ 0.179940` on both `D1` & `D2`) — `FALSIFIED`**: **`COREv2 ≥ 0.179940` passed on BOTH (`0.18356` & `0.18121`)** and `val_bpb(D1) = 0.841050 ≤ 0.841257` passed (`0` trips across Rounds 1–3 of `D1`), **but** Round 4's `12`-problem ignition crossed the tight `+0.00250` fast-BPB ceiling (`3` trips on `D1`, `4` on `D2`; `val_bpb(D2) = 0.841553`, `+0.00030` over `0.841257`), rolling back `10` of Round 4's `12` newly solved problems and isolating **`Law 15f` (benign `~0.004–0.006 bpb` conciseness length-prior shift on raw web `ClimbMix` while `22`-task `COREv2` rises `+0.36..+0.55 pp`)**.
+  2. **Prediction 2 (`Endogenous Negation-Guarded Cascade: verifiable_stepped(R4) > verifiable_stepped(R1)` in both `D1` & `D2`) — `CONFIRMED` (`12 > 2` in BOTH `D1` and `D2`, `6.0×` clean self-ignition `2 → 2 → 5 → 12`)**.
+  3. **Prediction 3 (`total_unlabeled_stepped(D2) ≥ 10` AND `runaway_or_loop_rate(D2) ≤ 0.2500`) — `CONFIRMED` (`11 ≥ 10` unlabeled `Looped K* = 2` Picard steps accepted, slashing `runaway` to `20.0% ≤ 25.0%` — half of `D1`'s `40.0%` and `3.5×` below `C0` & `C2`'s `70.0%`!)**.
+  4. **Prediction 4 (`max(All40) ≥ 15/40 AND max(OOD32) ≥ 10/32`) — `FALSIFIED` (`12/40` and `9/32`)**: Because Round 4's `+0.00250` circuit breaker rolled back `10` of the `12` newly solved verifiable problems right at ignition, `D1`/`D2` were capped at Round-3 action depth (`max_bpb_drift = 0.0065` in `PR-119` removes this premature truncation while guarding against true `B6`-style forgetting).
+  5. **Prediction 5 (`max(passed_A) ≥ 5/8` AND `bluff_or_echo_rate ≤ 20.0%` on both `D1` & `D2`) — `FALSIFIED` (`passed_A = 3/8`; `bluff_or_echo_rate = 22.5%` — improved `-5.0 pp` from `C0`'s `27.5%` and `-7.5 pp` from `C3_Null`'s `30.0%`, missing `20.0%` by `1/40` probe)**.
+  6. **Prediction 6 (`Both D1 & D2 simultaneously beat C3_Null on All40 > 10, COREv2 > 0.17798, AND val_bpb < 0.85450`) — `CONFIRMED` (`D1`: `12 > 10`, `0.18356 > 0.17798`, `0.84105 < 0.85450`; `D2`: `12 > 10`, `0.18121 > 0.17798`, `0.84155 < 0.85450`)**.
+
+
+
 
 

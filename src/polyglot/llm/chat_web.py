@@ -4012,6 +4012,8 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         system_prompt = str(req.get("system") or "").strip()
         raw_steps = req.get("steps", 1)
         raw_lr_scale = req.get("lr_scale", 1.0)
+        raw_readout_lr_scale = req.get("readout_lr_scale", 1.0)
+        raw_law8_cap = req.get("enforce_law8_readout_cap", True)
         raw_train_all = req.get("train_all_tokens", False)
         raw_target_indices = req.get("target_message_indices")
         raw_turn_candidates = req.get("target_turn_candidates")
@@ -4028,6 +4030,11 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
             if isinstance(raw_lr_scale, bool):
                 raise ValueError("lr_scale must be a number in [0.05, 5.0].")
             lr_scale = float(raw_lr_scale)
+            if isinstance(raw_readout_lr_scale, bool):
+                raise ValueError("readout_lr_scale must be a number in [0.0, 5.0].")
+            readout_lr_scale = float(raw_readout_lr_scale)
+            if not isinstance(raw_law8_cap, bool):
+                raise ValueError("enforce_law8_readout_cap must be a boolean.")
             if not isinstance(raw_train_all, bool):
                 raise ValueError("train_all_tokens must be a boolean.")
             target_indices: list[int] | None = None
@@ -4052,6 +4059,8 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                     system=system_prompt,
                     steps=steps,
                     lr_scale=lr_scale,
+                    readout_lr_scale=readout_lr_scale,
+                    enforce_law8_readout_cap=raw_law8_cap,
                     train_all_tokens=raw_train_all,
                     target_message_indices=target_indices,
                     target_turn_candidates=turn_candidates,

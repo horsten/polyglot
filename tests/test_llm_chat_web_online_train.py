@@ -1875,3 +1875,90 @@ def test_fanout_multiseed_sse_and_multicandidate_consensus_training(
         tr_row = next(r for r in rows if r["event"] == "train")
         assert tr_row["candidate_count"] == 3
         assert tr_row["target_turn_candidates"] == selected_cands
+
+
+def test_law8_readout_impedance_cap_and_frozen_readout_scale(
+    tmp_path: Path,
+    chat_tokenizer: LLMTokenizer,
+) -> None:
+    """Verify Law-15a automatic `lr_adamw <= 0.10 * lr_muon` safeguard on hot delimiter-SFT checkpoints."""
+    model = _make_tiny_causal_model(chat_tokenizer, seed=118)
+    cfg = PolyglotLLMConfig(
+        model=model.cfg,
+        data=LLMDataConfig(seq_len=64, buffer_size=8),
+        optim=OptimConfig(
+            muon_backend="custom",
+            muon_ortho="polar_express",
+            muon_lr=0.0025,
+            adamw_lr=0.0030,  # 1.20x hot delimiter-bootstrap ratio
+        ),
+        training=LLMTrainingConfig(
+            phase="sft",
+            device="cpu",
+            precision="fp32",
+            compile=False,
+            device_batch_size=1,
+            grad_accum_steps=1,
+            carnot_control=True,
+            ema_shadow_decay=0.96,
+        ),
+    )
+    opt = HybridMuonAdamW(model, cfg.optim, compile_muon=False)
+    ckpt_path = tmp_path / "hot_sft" / "best.pt"
+    save_llm_checkpoint(
+        ckpt_path,
+        model=model,
+        optimizer=opt,
+        cfg=cfg,
+        step=100,
+        epoch=1,
+        best_val_loss=1.5,
+        trainer_state={"carnot_state_c": 0.016, "phase": "sft", "seamless": True},
+    )
+
+    engine = LLMChatEngine(model, chat_tokenizer, device="cpu")
+    conv = [
+        {"role": "user", "content": "Which object was too small?"},
+        {"role": "assistant", "content": "The nylon pouch was too small."},
+    ]
+    with _running_server(engine, checkpoint_path=ckpt_path) as (base_url, _server):
+        # 1. Default `POST /chat/train` enforces Law-8 `lr_adamw_eff == 0.10 * lr_muon_eff`
+        c1, r1 = _http_post_json(
+            f"{base_url}/chat/train",
+            {"messages": conv, "steps": 1, "lr_scale": 1.0},
+        )
+        assert c1 == 200, r1
+        assert r1["law8_readout_capped"] is True
+        assert r1["lr_adamw_eff"] == pytest.approx(0.10 * r1["lr_muon_eff"], rel=1e-5)
+
+        # 2. `enforce_law8_readout_cap=False` restores raw `0.0030 * m_adamw`
+        _, m_adamw = compute_carnot_multipliers(cfg, 0.016)
+        c2, r2 = _http_post_json(
+            f"{base_url}/chat/train",
+            {
+                "messages": conv,
+                "steps": 1,
+                "lr_scale": 1.0,
+                "enforce_law8_readout_cap": False,
+            },
+        )
+        assert c2 == 200, r2
+        assert r2["law8_readout_capped"] is False
+        assert r2["lr_adamw_eff"] == pytest.approx(0.0030 * m_adamw, rel=1e-5)
+
+        # 3. `readout_lr_scale=0.0` freezes `token_embedding.weight` bit-identically while updating trunk
+        emb_before = model.token_embedding.weight.detach().clone()
+        trunk_before = model.layers[1].ffn.w_in.weight.detach().clone()
+        c3, r3 = _http_post_json(
+            f"{base_url}/chat/train",
+            {
+                "messages": conv,
+                "steps": 1,
+                "lr_scale": 1.0,
+                "readout_lr_scale": 0.0,
+            },
+        )
+        assert c3 == 200, r3
+        assert r3["lr_adamw_eff"] == 0.0
+        assert torch.equal(model.token_embedding.weight.detach(), emb_before)
+        assert not torch.equal(model.layers[1].ffn.w_in.weight.detach(), trunk_before)
