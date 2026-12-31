@@ -690,15 +690,25 @@ def _describe_llm_optimizer(cfg: PolyglotLLMConfig | None) -> str:
             torch_tag = f", torch(s={o.muon_torch_simmer:g},g={o.muon_torch_gain:g}{cc_s})"
     else:
         torch_tag = ""
+    eff_lr_m = getattr(cfg, "effective_muon_lr", o.muon_lr)
+    eff_lr_a = getattr(cfg, "effective_adamw_lr", o.adamw_lr)
+    eff_ema = getattr(cfg, "effective_ema_shadow_decay", t.ema_shadow_decay)
+    b_ratio = float(getattr(cfg, "batch_ratio", 1.0) or 1.0)
+    lr_mult = float(getattr(cfg, "batch_lr_scale", 1.0) or 1.0)
+    sb_note = (
+        f" [{lr_mult:g}x@{cfg.tokens_per_step // 1024}k]"
+        if abs(b_ratio - 1.0) > 1e-6 and cfg.tokens_per_step > 0
+        else ""
+    )
     parts = [
-        f"Muon lr={o.muon_lr:g} ({ortho}{', normuon' if o.muon_normuon else ''}{equi_tag}{torch_tag})",
-        f"AdamW lr={o.adamw_lr:g}",
+        f"Muon lr={eff_lr_m:g}{sb_note} ({ortho}{', normuon' if o.muon_normuon else ''}{equi_tag}{torch_tag})",
+        f"AdamW lr={eff_lr_a:g}",
         f"sched={o.scheduler}",
     ]
     if t.carnot_control:
         parts.append(f"Carnot[{t.carnot_gap_min:g}..{t.carnot_gap_max:g}]")
     if t.ema_shadow_decay > 0:
-        parts.append(f"EMA={t.ema_shadow_decay:g}")
+        parts.append(f"EMA={eff_ema:.6g}")
     if t.homeostatic_muon_norm != 0 or t.homeostatic_adamw_norm != 0:
         pm_s = ",per-matrix" if getattr(t, "homeostatic_per_matrix", False) else ""
         parts.append(f"Homeo(W={t.homeostatic_muon_norm:g},E={t.homeostatic_adamw_norm:g}{pm_s})")
@@ -771,6 +781,35 @@ def extract_llm_feature_tags(
         )
 
     # 2. Optimizer physics, Carnot, Homeostatic Sphere-Cap, EMA Belay & Solidification
+    tok_per_step = int(getattr(cfg, "tokens_per_step", 0) or 0)
+    b_ratio = float(getattr(cfg, "batch_ratio", 1.0) or 1.0)
+    if tok_per_step > 32_768:
+        k_tok = f"{tok_per_step // 1024}k" if tok_per_step % 1024 == 0 else f"{tok_per_step:,}"
+        lr_mult = float(getattr(cfg, "batch_lr_scale", 1.0) or 1.0)
+        _add(
+            f"Superbatch {k_tok}",
+            "info",
+            f"Superbatch gradient accumulation ({t.device_batch_size}×{cfg.data.seq_len}×{t.grad_accum_steps} = {tok_per_step:,} tok/step, B/B_ref={b_ratio:g}×, LR×{lr_mult:g})",
+        )
+    if getattr(t, "bf16_weights", False):
+        _add(
+            "BF16 Weights",
+            "info",
+            "Explicit non-autocast BF16 live model parameters with lossless FP32 optimizer master weights & states",
+        )
+    elif getattr(t, "explicit_dtype", False):
+        _add(
+            "Explicit BF16",
+            "info",
+            "Explicit non-autocast BF16 compute with FP32 live model weights",
+        )
+    c_mode = str(getattr(t, "compile_mode", "default") or "default")
+    if getattr(t, "compile", False) and c_mode != "default":
+        _add(
+            c_mode,
+            "info",
+            f"TorchInductor static compilation mode='{c_mode}'",
+        )
     if getattr(o, "muon_equipartition", False):
         _add(
             "EquiMuon",
@@ -5604,7 +5643,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
             <div class="mono" style="font-size:11.5px;">${r.latestStep.toLocaleString()}/${r.maxSteps.toLocaleString()} (${pct}%) &middot; ${fmtTokens(r.latestTokens)}</div>
             <div class="progress-track" style="margin:4px 0 0 0;height:5px;"><div class="progress-bar" style="width:${pct}%;background:${col};"></div></div>
           </td>
-          <td class="mono">${r.bestValBpb != null ? `<strong>${r.bestValBpb.toFixed(4)}</strong> <span class="sub">@${(r.bestValBpbStep / 1000).toFixed(r.bestValBpbStep % 1000 === 0 ? 0 : 1)}k</span>` : "—"}</td>
+          <td class="mono">${r.bestValBpb != null ? `<strong>${r.bestValBpb.toFixed(4)}</strong> <span class="sub">@${r.bestValBpbStep >= 1000 ? (r.bestValBpbStep / 1000).toFixed(r.bestValBpbStep % 1000 === 0 ? 0 : 1) + "k" : r.bestValBpbStep}</span>` : "—"}</td>
           <td>${dHtml}</td>
           <td class="mono">${r.bestValLoss != null ? r.bestValLoss.toFixed(4) : "—"}</td>
           <td class="mono">${coreCellHtml}</td>
@@ -8319,9 +8358,13 @@ def generate_llm_reports(
     if html_path is not None:
         out_html = Path(html_path)
         out_html.parent.mkdir(parents=True, exist_ok=True)
-        out_html.write_text(render_llm_html_report(bundle), encoding="utf-8")
+        tmp_html = out_html.with_name(f".{out_html.name}.tmp")
+        tmp_html.write_text(render_llm_html_report(bundle), encoding="utf-8")
+        tmp_html.replace(out_html)
     if markdown_path is not None:
         out_md = Path(markdown_path)
         out_md.parent.mkdir(parents=True, exist_ok=True)
-        out_md.write_text(render_llm_markdown_report(bundle), encoding="utf-8")
+        tmp_md = out_md.with_name(f".{out_md.name}.tmp")
+        tmp_md.write_text(render_llm_markdown_report(bundle), encoding="utf-8")
+        tmp_md.replace(out_md)
     return bundle

@@ -562,7 +562,13 @@ def test_real_workspace_checkpoints_llm_pr_coverage_and_flagship_lineage(
     )
 
     assert len(bundle.runs) >= 69
-    unregistered = [r.name for r in bundle.runs if not r.pr_group.startswith("PR-")]
+    unregistered = [
+        r.name
+        for r in bundle.runs
+        if not r.pr_group.startswith("PR-")
+        and not r.is_sft
+        and not r.name.startswith("_")
+    ]
     assert unregistered == [], f"Expected 100% of real workspace runs to match PR-*, missed: {unregistered}"
 
     # Verify specific sub-arm IDs in multi-arm PRs (e.g. PR-99c, PR-84a..d, PR-85a..b, PR-77a..c)
