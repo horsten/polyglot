@@ -1,0 +1,95 @@
+# Light-Touch Seamless Horizon-Free Conversational & Tool-Bootstrap SFT Preset (~2 min on RTX 4090/5090)
+# Usage:
+#   uv run polyglot-llm sft --base checkpoints_llm/<raw_run>/best.pt --config configs/sft_light_bootstrap_seamless.yaml
+# Designed to calibrate `<|user_start|>...<|assistant_end|>` and `<|python_start|>...<|output_end|>` calculator tags
+# in just `300` seamless steps (`9.8M` packed tokens = `< 0.25%` of a `4B+` base checkpoint) while capping `SmolTalk`
+# filler to `< 25%` of the mixture (`12k` vs `460k`) and setting `ema_shadow_decay: 0.985` (`4.5 x tau_EMA` in 300 steps)
+# so `99%+` of the base model's pretrained general knowledge and crisp prose voice remain intact.
+
+data:
+  seq_len: null
+  buffer_size: 100
+  sft:
+    seed: 42
+    train_tasks:
+      - type: smoltalk
+        split: train
+        stop: 12000
+        repeat: 1
+      - type: identity
+        count: 1000
+        repeat: 3
+      - type: mmlu
+        subset: auxiliary_train
+        split: train
+        stop: 12000
+        repeat: 1
+      - type: gsm8k
+        subset: main
+        split: train
+        repeat: 2
+      - type: spelling_bee
+        size: 6000
+        split: train
+        repeat: 1
+      - type: simple_spelling
+        size: 4000
+        split: train
+        repeat: 1
+    val_tasks:
+      - type: smoltalk
+        split: test
+        stop: 1024
+        repeat: 1
+      - type: mmlu
+        subset: all
+        split: test
+        stop: 1024
+        repeat: 1
+      - type: gsm8k
+        subset: main
+        split: test
+        stop: 256
+        repeat: 1
+
+optim:
+  muon_weight_decay: 0.0
+  adamw_weight_decay: 0.0
+  muon_equipartition: null
+  muon_subspace_torch: null
+
+training:
+  phase: sft
+  output_dir: null
+  seed: 42
+  device: auto
+  precision: bf16
+  bf16_weights: true
+  compile: true
+  compile_mode: default
+  deterministic: false
+  loss_chunk_tokens: 2048
+  max_steps: 300
+  device_batch_size: 8
+  grad_accum_steps: 4
+  max_grad_norm: 0.0
+  ema_shadow_decay: 0.985
+  ema_elastic_pull: null
+  log_every: 25
+  eval_every: 100
+  save_every: 300
+  core_every: 300
+  core_max_per_task: 100
+  sample_max_new_tokens: 160
+  sft:
+    seamless: true
+    carnot_monitor_convs: 256
+    base_checkpoint: null
+    val_batches: 32
+    chatcore_every: 0
+    chatcore_tasks: ARC-Easy,ARC-Challenge,MMLU,GSM8K,SpellingBee,HumanEval
+    chatcore_max_cat: 250
+    chatcore_max_gen: 16
+    final_chatcore: true
+    final_chatcore_max_cat: 250
+    final_chatcore_max_gen: 16

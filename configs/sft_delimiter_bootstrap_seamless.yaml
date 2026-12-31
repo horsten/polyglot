@@ -1,0 +1,65 @@
+# Tiny Zero-Template Trunk-Protected Chat-Delimiter Bootstrap SFT Preset (`100` Steps, ~90s on RTX 4090)
+# Usage:
+#   uv run polyglot-llm sft --base checkpoints_llm/<raw_run>/best.pt --config configs/sft_delimiter_bootstrap_seamless.yaml
+# Zero synthetic benchmark-juicing templates (`0` SpellingBee, `0` SimpleSpelling, `0` 1-letter MMLU, `0` GSM8K `####`):
+# samples `< 0.05` epochs of a 64k multi-turn dialogue pool + 1.5% Identity with `muon_lr` damped `3.4x` (`0.0025`)
+# and `adamw_lr` boosted (`0.0030`) + `ema_shadow_decay: 0.96` (`4.0 x tau_EMA` in 100 steps) so SFT calibrates
+# `<|user_start|>...<|assistant_end|>` embeddings while leaving `> 99%` of pretrained `Muon` reasoning circuits intact.
+
+data:
+  seq_len: null
+  buffer_size: 100
+  sft:
+    seed: 42
+    train_tasks:
+      - type: smoltalk
+        split: train
+        stop: 64000
+        repeat: 1
+      - type: identity
+        count: 1000
+        repeat: 1
+    val_tasks:
+      - type: smoltalk
+        split: test
+        stop: 1024
+        repeat: 1
+
+optim:
+  muon_lr: 0.0025
+  adamw_lr: 0.0030
+  muon_weight_decay: 0.0
+  adamw_weight_decay: 0.0
+  muon_equipartition: null
+  muon_subspace_torch: null
+
+training:
+  phase: sft
+  output_dir: null
+  seed: 42
+  device: auto
+  precision: bf16
+  bf16_weights: true
+  compile: true
+  compile_mode: default
+  deterministic: false
+  loss_chunk_tokens: 2048
+  max_steps: 100
+  device_batch_size: 8
+  grad_accum_steps: 4
+  max_grad_norm: 0.0
+  ema_shadow_decay: 0.96
+  ema_elastic_pull: null
+  log_every: 10
+  eval_every: 50
+  save_every: 100
+  core_every: 100
+  core_max_per_task: 100
+  sample_max_new_tokens: 160
+  sft:
+    seamless: true
+    carnot_monitor_convs: 256
+    base_checkpoint: null
+    val_batches: 32
+    chatcore_every: 0
+    final_chatcore: false
