@@ -3027,3 +3027,48 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
   2. **Prediction 2 (`Mid-Flight 32k → 128k Conversion Non-Regression: val_bpb(94,500) ≤ 0.83449 AND mean_COREv2 ≥ 0.1745`) — `CONFIRMED` (`0.82837` & `0.82843 ≤ 0.83449`; `mean_COREv2 = 0.17693` & `0.17636 ≥ 0.1745`)**: Instead of merely avoiding regression, mid-flight `32k → 128k` superbatch conversion (`PE-12 l0 = 1e-4` + Wiener-toned `batch_ema_scale_power = 1.00`) **accelerated convergence by `-0.00512 bpb` (`-16.78` mnats) over just `327.7M` tokens**, beating `PR-76 @ 150,000` (`4.92B` tok, `0.82847 bpb`) **`1.57B` tokens early** while lifting both `mean_COREv2` (`0.17693` vs. `0.17603`, peak **`0.18127 @ 93k`**) and terminal `COREnc` (`0.19023` vs. `0.18901`).
   3. **Prediction 3 (`Apochromatic Polar Notch Discrimination: mean_COREv2(116b) - mean_COREv2(116a) ≥ +0.0020`) — `FALSIFIED` (`0.176362 - 0.176926 = -0.000564` < `+0.0020`; Falsification Criterion #2 Triggered)**:
      - *Forensic Mechanism*: `PR-116b` (`κ = 0.45`) preserved `val_bpb` within `+0.00006 bpb` (`0.82843` vs. `0.82837`) and **successfully eliminated `PR-116a`'s `s = 93,500` transient noise dip** (`COREv2 = 0.17617` vs. `0.17224`, `+0.39 pp`; `COREnc = 0.18930` vs. `0.18577`, `+0.35 pp`), compressing 5-eval `COREv2` standard deviation by `-26%` (`0.0028` vs. `0.0038`). However, because a *static* notch $1 - \kappa (\sigma/\sigma_1)^2$ attenuates $\sigma_1(u)$ even when $\sigma_1(u)$ aligns with coherent Subspace-Torch drift, it equally damped `s = 93,000`'s coherent peak (`0.17737` vs. `0.18127`, `-0.39 pp`). This proves that **`128k` microbatch noise cancellation + Deep-Tail `PE-12 (l0 = 1e-4)` + `(1 - c)` Trace-Normalized Subspace-Torch already constitutes the primary apochromatic rare-tail lens** (and motivates testing an *innovation-only* notch orthogonal to the Subspace-Torch drift buffer in a future probe). Per committed `scripts/run_pr116_polar_notch_megabatch_5090.sh`, **`PR-116a` was automatically promoted into `PR-116c` (`94,500 → 114,000` = `5.898B` tokens)**.
+
+
+---
+
+### `[OUTCOME]` for `PR-115c` (`PR-115` Stage 2 — `1,500 → 10,000` Steps = `196.61M → 1,310.72M` Unique `ClimbMix-400B` Tokens on RTX 4090 `tmux %5` vs. `32k` RTX-5090 Flagship Control `PR-107 @ 40,000`) — **Stage-2 Verdict: `5 / 6 Sub-Criteria CONFIRMED, 1 / 6 FALSIFIED` (`PR-115c` Beat `32k` `PR-107 @ 40,000` by `-0.00440 bpb` / `-14.40` mnats on a Single 24 GB RTX 4090 at `87.8%` MFU!)**
+- **Pre-Registration Reference**: `commit 7fb6c1a` (`configs/llm_235m_d16_k2_chefs_torch_sb128k_p50_1311m.yaml`, resumed seamlessly at `s = 3,250` with `--device-batch-size 8` = `8 × 1024 × 16 = 131,072` tok/step, cutting RTX 4090 VRAM from `23.1 GiB` to `15.9 GiB` [`9.4 GiB` free] while sustaining **`51,010 tok/s` / `87.8%` BF16 MFU**).
+- **Observed Multi-Billion-FLOP Trajectory (`196.61M → 1,310.72M` Tokens vs. Token-Matched `32k` `PR-107`)**:
+
+  | Token Horizon | `PR-107` Step (`32k`, RTX 5090 `64.8%` MFU) | `PR-107` `val_bpb` (`val_loss`) / `COREnc` | `PR-115c` Step (`128k`, RTX 4090 **`87.8%` MFU**) | **`PR-115c` `val_bpb` (`val_loss`)** | **`Δ val_bpb` (`Δ NLL`)** | **`PR-115c` `COREv2` / `COREnc`** |
+  | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+  | `196.61M` | `6,000` | `0.98359` (`3.22945`) / — | `1,500` | `0.98835` (`3.24510`) | `+0.00476` (`+15.65` mnat) | `0.07463` / `0.08220` |
+  | **`524.29M`** | `16,000` | `0.89814` (`2.94881`) / `0.11411` | **`4,000`** | **`0.89809`** (`2.94869`) | **`-0.00005` (`-0.12` mnat — Crossover!)** | `0.12118` / **`0.12998` (`+1.59 pp`)** |
+  | `917.50M` | `28,000` | `0.86858` (`2.85175`) / `0.14620` | `7,000` | **`0.86493`** (`2.83980`) | **`-0.00365` (`-11.95` mnat)** | `0.14498` / **`0.15930` (`+1.31 pp`)** |
+  | **`1,048.58M`** | `32,000` | `0.86276` (`2.83265`) / `0.15718` | **`8,000`** | **`0.85906`** (`2.82053`) | **`-0.00370` (`-12.12` mnat)** | `0.14683` / **`0.15791`** |
+  | `1,179.65M` | `36,000` | `0.85838` (`2.81829`) / `0.16360` | `9,000` | **`0.85439`** (`2.80520`) | **`-0.00399` (`-13.09` mnat)** | `0.14665` / **`0.16009`** |
+  | **`1,310.72M`** | **`40,000`** | `0.85478` (`2.80645`) / `0.16789` | **`10,000`** | **`0.85038`** (**`2.79205`**) | **`-0.00440` (`-14.40` mnat!)** | **`0.14971`** / `0.15599` |
+
+- **Strict Binary Scoring of Prediction 4 (`6` Individual Numeric Thresholds in `[PRE-REG] PR-115`)**:
+  1. *`step = 4,000` (`524.29M` tok) `val_bpb ≤ 0.90550`*: **`CONFIRMED`** (`0.89809 ≤ 0.90550`, already crossing over `PR-107 @ 16,000`!).
+  2. *`step = 8,000` (`1,048.58M` tok) `val_bpb ≤ 0.86850`*: **`CONFIRMED`** (`0.85906 ≤ 0.86850`, `-12.12` mnats ahead of `PR-107 @ 32,000`).
+  3. *`step = 8,000` (`1,048.58M` tok) `COREnc ≥ 0.1480`*: **`CONFIRMED`** (`0.15791 ≥ 0.1480`).
+  4. *`step = 10,000` (`1,310.72M` tok) `val_bpb(10,000) ≤ 0.85980` (`val_loss ≤ 2.82295`)*: **`CONFIRMED`** (`0.85038 / 2.79205`, beating `32k` `PR-107 @ 40,000` by **`-14.40` mnats** and matching `PR-107 @ 46,000` `197M` tokens early!).
+  5. *`6k..10k` peak `COREnc ≥ 0.1600`*: **`CONFIRMED`** (`0.16009 @ s = 9,000 ≥ 0.1600`).
+  6. *`6k..10k` peak `COREv2 ≥ 0.1500`*: **`FALSIFIED` (`0.14971 @ s = 10,000 < 0.1500`, missed by `-0.00029` / `0.029 pp`)** — directly reflecting `PR-115c`'s `2×`-longer EMA token window (`batch_ema_scale_power = 0.50` $\Rightarrow$ `16.4M` tok vs. `8.2M` tok), which we correct to `batch_ema_scale_power = 1.00` in the `10,000 → 15,000` (`1.966B`-tok) completion extension **`PR-117`**.
+
+
+---
+
+### `[PRE-REG] PR-117` — Full-Horizon (`10,000 → 15,000` Steps = `1,310.72M → 1,966.08M` Unique `ClimbMix-400B` Tokens = Exact `PR-107 @ 60,000` Parity) Single-RTX-4090 `234.94M d16 K* = 2` `128k`-Superbatch Completion With Wiener-Toned `batch_ema_scale_power = 1.00` (`device_batch_size = 8`, `15.9 GiB` VRAM, `87.8%` MFU on RTX 4090 `tmux %5`)
+- **Date**: `2026-12-31`
+- **Config, Resume Origin & Token-Matched `60,000`-Step Flagship Control**:
+  - **Config**: `configs/llm_235m_d16_k2_chefs_torch_sb128k_p50_pema1_1966m.yaml` (resuming `checkpoints_llm/llm_235m_d16_k2_chefs_torch_sb128k_p50_1311m/latest.pt` [`step = 10,000`, `0.85038 bpb / 2.79205`] into `checkpoints_llm/llm_235m_d16_k2_chefs_torch_sb128k_p50_pema1_1966m` across `10,000 → 15,000` steps = `1.96608B` unique `ClimbMix-400B` tokens on `--device 4090` in `tmux %5`, `~3.6h` wall-clock).
+  - **Single Isolated Upgrade Over `PR-115c`**: `batch_ema_scale_power: 0.50 → 1.00` and `ema_max_decay: 0.9990 → 0.9960` (restoring exact `8.19M`-token base EMA horizon and `32.77M`-token max EMA ceiling per `PR-116` Cross-Batch-Size Brownian Thermal-Gap Invariance, while keeping `device_batch_size = 8, total_batch_size = "128k"` so RTX 4090 retains `> 8.5 GiB` free VRAM for concurrent interactive `--web` chat & `⚡ Train!` testing).
+  - **Token-Matched `1.966B`-Token Flagship Control (`PR-107 @ step 60,000`, `32k` on RTX 5090, `11.5h` wall-clock)**:
+    - `1.638B` tok (`s = 50,000` vs. `PR-117 s = 12,500`): `0.84819 bpb / 2.78480`, `COREnc = 0.17311`;
+    - **`1.966B` tok (`s = 60,000` vs. `PR-117 s = 15,000`)**: **`0.84345 bpb / 2.76922`**, terminal `COREv2 = 0.16244` (`COREnc = 0.17121`), `40k..60k` peak **`COREv2 = 0.16880 @ 56k`** (`COREnc = 0.18010 @ 56k`).
+- **Pre-Registered Quantitative Predictions**:
+  1. **`step = 12,500` (`1,638.40M` Tok — Midpoint Lead Over `PR-107 @ 50,000`)**: Online `1.05M` **`val_bpb(12,500) ≤ 0.84480`** (`val_loss ≤ 2.77368`, beating `PR-107 @ 50,000`'s `0.84819 / 2.78480` by `≥ -11.1` mnats).
+  2. **`step = 15,000` (`1,966.08M` Tok — Single-RTX-4090 Full-Horizon Victory Over RTX-5090 `32k` `PR-107 @ 60,000`)**:
+     - Online `1.05M` **`val_bpb(15,000) ≤ 0.84080`** (`val_loss ≤ 2.76055`, beating `PR-107 @ 60,000`'s `0.84345 / 2.76922` by `≥ -2.65 mbpb` / `≥ -8.67` mnats in `< 10.8h` total single-4090 wall-clock time!);
+     - `11k..15k` (`5` CORE evals) peak **`COREv2 ≥ 0.1640`** AND peak **`COREnc ≥ 0.1750`** (beating `PR-107 @ 60,000`'s `0.16244 / 0.17121`).
+  3. **VRAM Footprint & MFU Stability**: Sustains **`MFU ≥ 86.5%` (`≥ 50,200 tok/s`)** on RTX 4090 while keeping process VRAM `≤ 16,500 MiB` (`≥ 7.5 GiB` free on 24 GB RTX 4090).
+- **Explicit Falsification Criteria**:
+  1. `val_bpb(15,000) > 0.84345` (`failing to beat 32k PR-107 @ 60,000`), falsifying full-horizon `1.97B`-token sample-efficiency superiority of from-scratch `128k` superbatch `EquiMuon + PE-12`; OR
+  2. `11k..15k` peak `COREv2 < 0.1624`, falsifying recovery of multi-hop `COREv2` parity after toning EMA down from $p_{\text{ema}} = 0.50$ to $p_{\text{ema}} = 1.00$.
