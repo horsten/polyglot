@@ -43,6 +43,7 @@ __all__ = [
     "AutoConsensusResult",
     "CandidateEvaluation",
     "PicardDepthSignature",
+    "build_curriculum_replay_events",
     "build_symmetric_verifiable_curriculum",
     "check_candidate_hygiene",
     "compute_picard_depth_signature",
@@ -118,7 +119,29 @@ class AutoConsensusProblem:
     messages: list[dict[str, Any]]  # ends on a `"user"` turn
     verifier: Callable[[str], bool] | None = None
     max_concise_tokens: int = 84
-    fallback_gold_candidates: tuple[str, ...] = ()
+    fallback_gold_candidates: tuple[Any, ...] = ()
+
+
+def _content_to_plain_text(content: Any) -> str:
+    """Flatten string or structured tool-parts assistant `content` into plain text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        pieces: list[str] = []
+        for part in content:
+            if isinstance(part, dict):
+                p_type = part.get("type")
+                p_txt = str(part.get("text", ""))
+                if p_type == "text":
+                    pieces.append(p_txt)
+                elif p_type == "python":
+                    pieces.append(f" [calc: {p_txt}")
+                elif p_type == "python_output":
+                    pieces.append(f" = {p_txt}] ")
+            elif isinstance(part, str):
+                pieces.append(part)
+        return "".join(pieces).strip()
+    return str(content or "")
 
 
 @dataclass
@@ -623,9 +646,9 @@ def run_auto_consensus_loop(
             ):
                 selected = [
                     CandidateEvaluation(
-                        text=g,
+                        text=_content_to_plain_text(g),
                         content=g,
-                        tokens=len(g.split()),
+                        tokens=max(1, len(_content_to_plain_text(g).split())),
                         seed=0,
                         temperature=0.0,
                         hygiene_ok=True,
@@ -763,10 +786,44 @@ def _make_first_sentence_verifier(
     return _verify
 
 
-def build_symmetric_verifiable_curriculum() -> list[AutoConsensusProblem]:
-    """Return a polarity-balanced 24-problem verifiable curriculum strictly disjoint from `BLIND_PROBES_40`."""
+def build_symmetric_verifiable_curriculum(
+    *,
+    use_calculator_tools: bool = True,
+) -> list[AutoConsensusProblem]:
+    """Return a polarity-balanced 25-problem verifiable curriculum strictly disjoint from `BLIND_PROBES_40`.
+
+    Contains exact 50/50 spatial predicate polarity (`4` `"too small/narrow/low"` container answers
+    + `4` `"too large/big/wide/tall"` object answers + `1` multi-turn causal `"Why?"`), `6`
+    transitive/temporal order problems, `5` quantitative problems (with concise `<|python_start|>`
+    AST calculator tool-call candidates when `use_calculator_tools=True`), and `5` physical-mechanism
+    / false-premise problems (`25` total steps matching `W_125`'s step budget).
+    """
+
+    def _calc_cands(
+        expr1: str,
+        out1: str,
+        txt1: str,
+        expr2: str,
+        out2: str,
+        txt2: str,
+    ) -> tuple[Any, ...]:
+        if not use_calculator_tools:
+            return (txt1, txt2)
+        return (
+            [
+                {"type": "python", "text": expr1},
+                {"type": "python_output", "text": out1},
+                {"type": "text", "text": txt1},
+            ],
+            [
+                {"type": "python", "text": expr2},
+                {"type": "python_output", "text": out2},
+                {"type": "text", "text": txt2},
+            ],
+        )
+
     problems: list[AutoConsensusProblem] = [
-        # --- 1. Symmetric Spatial Containment (4 "too small/narrow" + 4 "too large/wide/tall" + 2 causal follow-ups) ---
+        # --- 1. Symmetric Spatial Containment (4 "too small/narrow/low" + 4 "too large/big/wide/tall" + 1 causal follow-up = 9) ---
         AutoConsensusProblem(
             "sp_small_1",
             "spatial_small",
@@ -892,6 +949,24 @@ def build_symmetric_verifiable_curriculum() -> list[AutoConsensusProblem]:
             ),
         ),
         AutoConsensusProblem(
+            "sp_low_4",
+            "spatial_small",
+            [
+                {
+                    "role": "user",
+                    "content": "The oak wardrobe couldn't stand upright in the basement room. Which had a ceiling that was too low?",
+                }
+            ],
+            verifier=_make_first_sentence_verifier(
+                ("basement", "room", "ceiling"),
+                ("wardrobe had", "wardrobe was too low"),
+            ),
+            fallback_gold_candidates=(
+                "The basement room had a ceiling that was too low.",
+                "The basement ceiling was too low for the oak wardrobe.",
+            ),
+        ),
+        AutoConsensusProblem(
             "sp_why_5",
             "spatial_why",
             [
@@ -1014,7 +1089,7 @@ def build_symmetric_verifiable_curriculum() -> list[AutoConsensusProblem]:
                 "Oskar is the oldest of the three.",
             ),
         ),
-        # --- 3. Quantitative Focus (5 problems) ---
+        # --- 3. Quantitative Focus with Concise `<|python_start|>` AST Calculator Commitment (5 problems) ---
         AutoConsensusProblem(
             "quant_1",
             "quantitative",
@@ -1025,8 +1100,12 @@ def build_symmetric_verifiable_curriculum() -> list[AutoConsensusProblem]:
                 }
             ],
             verifier=_make_first_sentence_verifier(("48", "forty-eight")),
-            fallback_gold_candidates=(
+            fallback_gold_candidates=_calc_cands(
+                "6 * 8",
+                "48",
                 "There are 48 glass jars in the crate.",
+                "8 * 6",
+                "48",
                 "6 rows of 8 jars equals 48 jars in total.",
             ),
         ),
@@ -1040,8 +1119,12 @@ def build_symmetric_verifiable_curriculum() -> list[AutoConsensusProblem]:
                 }
             ],
             verifier=_make_first_sentence_verifier(("25", "twenty-five")),
-            fallback_gold_candidates=(
+            fallback_gold_candidates=_calc_cands(
+                "40 - 3 * 5",
+                "25",
                 "Jonas has 25 euros left.",
+                "40 - 5 * 3",
+                "25",
                 "5 postcards cost 15 euros, leaving Jonas with 25 euros.",
             ),
         ),
@@ -1055,8 +1138,12 @@ def build_symmetric_verifiable_curriculum() -> list[AutoConsensusProblem]:
                 }
             ],
             verifier=_make_first_sentence_verifier(("80", "eighty")),
-            fallback_gold_candidates=(
+            fallback_gold_candidates=_calc_cands(
+                "20 * 4",
+                "80",
                 "The cyclist covers 80 kilometers.",
+                "4 * 20",
+                "80",
                 "At 20 km/h for 4 hours, the cyclist travels 80 kilometers.",
             ),
         ),
@@ -1070,8 +1157,12 @@ def build_symmetric_verifiable_curriculum() -> list[AutoConsensusProblem]:
                 }
             ],
             verifier=_make_first_sentence_verifier(("4", "four")),
-            fallback_gold_candidates=(
+            fallback_gold_candidates=_calc_cands(
+                "36 // 9",
+                "4",
                 "4 pencils go into each box.",
+                "36 / 9",
+                "4.0",
                 "Dividing 36 pencils equally among 9 boxes gives 4 pencils per box.",
             ),
         ),
@@ -1085,9 +1176,13 @@ def build_symmetric_verifiable_curriculum() -> list[AutoConsensusProblem]:
                 }
             ],
             verifier=_make_first_sentence_verifier(("28", "twenty-eight")),
-            fallback_gold_candidates=(
+            fallback_gold_candidates=_calc_cands(
+                "4 * 7",
+                "28",
                 "Its perimeter is 28 meters.",
-                "A square with 7-meter sides has a perimeter of 4 times 7, which is 28 meters.",
+                "7 * 4",
+                "28",
+                "A square with 7-meter sides has a perimeter of 28 meters.",
             ),
         ),
         # --- 4. Physical Mechanism & False-Premise Discrimination (5 problems) ---
@@ -1180,6 +1275,40 @@ def build_symmetric_verifiable_curriculum() -> list[AutoConsensusProblem]:
     return problems
 
 
+def build_curriculum_replay_events(
+    problems: Sequence[AutoConsensusProblem],
+    *,
+    steps_per_problem: int = 1,
+    lr_scale: float = 1.0,
+    weight_sync: str = "live",
+) -> list[dict[str, Any]]:
+    """Convert `AutoConsensusProblem` items with `fallback_gold_candidates` into replay ledger dicts."""
+    events: list[dict[str, Any]] = []
+    for prob in problems:
+        if not prob.fallback_gold_candidates:
+            continue
+        cands = list(prob.fallback_gold_candidates)
+        target_idx = len(prob.messages)
+        events.append(
+            {
+                "event": "train",
+                "problem_id": prob.problem_id,
+                "domain": prob.domain,
+                "messages": [
+                    *prob.messages,
+                    {"role": "assistant", "content": cands[0]},
+                ],
+                "steps": int(steps_per_problem),
+                "lr_scale": float(lr_scale),
+                "train_all_tokens": False,
+                "target_message_indices": [target_idx],
+                "target_turn_candidates": cands,
+                "weight_sync": weight_sync,
+            }
+        )
+    return events
+
+
 def run_controlled_optimizer_replay(
     trainer: ChatOnlineTrainer,
     curriculum_events: Sequence[dict[str, Any]],
@@ -1199,12 +1328,16 @@ def run_controlled_optimizer_replay(
         for group in trainer.optimizer.muon_opt.param_groups:
             group["subspace_torch"] = False
     elif optimizer_mode == "adamw_all":
-        # Replace optimizer with pure AdamW across ALL trainable parameters (including 2D trunk!)
-        # matched to `base_lr_adamw` so `lr_scale` controls step size cleanly.
+        # Replace optimizer with pure uniform-LR AdamW across ALL trainable parameters
+        # (including the 96 2D trunk matrices) scaled by `readout_lr_mult` when positive so
+        # readout LR (`base_lr_adamw * readout_lr_mult`) and Frobenius trunk step budget
+        # match `B2_ImpedanceMatched_Consensus` cleanly without a hot-readout confound.
+        eff_mult = float(readout_lr_mult) if float(readout_lr_mult) > 0.0 else 1.0
+        eff_adam_lr = max(1e-7, float(trainer.base_lr_adamw) * eff_mult)
         all_master = list(trainer._master_params)
         pure_adamw = torch.optim.AdamW(
             all_master,
-            lr=max(1e-6, float(trainer.base_lr_adamw)),
+            lr=eff_adam_lr,
             betas=trainer.cfg.effective_adamw_betas,
             eps=float(trainer.cfg.optim.adamw_eps),
             weight_decay=0.0,
@@ -1214,6 +1347,7 @@ def run_controlled_optimizer_replay(
             pure_adamw,
             curriculum_events,
             consensus_mode=consensus_mode,
+            readout_lr_mult=eff_mult,
             lr_scale_override=lr_scale_override,
         )
 
@@ -1222,6 +1356,7 @@ def run_controlled_optimizer_replay(
     steps_executed = 0
     losses_before: list[float] = []
     losses_after: list[float] = []
+    grad_norms: list[float] = []
 
     try:
         for ev in curriculum_events:
@@ -1259,6 +1394,7 @@ def run_controlled_optimizer_replay(
                 steps_executed += ev_steps
                 losses_before.append(float(res["loss_before"]))
                 losses_after.append(float(res["loss_after"]))
+                grad_norms.append(float(res.get("grad_norm", 0.0)))
             elif (
                 ev_cands
                 and isinstance(ev_cands, list)
@@ -1280,6 +1416,7 @@ def run_controlled_optimizer_replay(
                     steps_executed += ev_steps
                     losses_before.append(float(res["loss_before"]))
                     losses_after.append(float(res["loss_after"]))
+                    grad_norms.append(float(res.get("grad_norm", 0.0)))
             else:
                 res = trainer.train_conversation(
                     msgs,
@@ -1294,6 +1431,7 @@ def run_controlled_optimizer_replay(
                 steps_executed += ev_steps
                 losses_before.append(float(res["loss_before"]))
                 losses_after.append(float(res["loss_after"]))
+                grad_norms.append(float(res.get("grad_norm", 0.0)))
     finally:
         trainer._carnot_adamw_mult = orig_carnot_adamw
 
@@ -1304,6 +1442,7 @@ def run_controlled_optimizer_replay(
         "steps_executed": steps_executed,
         "mean_loss_before": round(sum(losses_before) / max(1, len(losses_before)), 6),
         "mean_loss_after": round(sum(losses_after) / max(1, len(losses_after)), 6),
+        "mean_grad_norm": round(sum(grad_norms) / max(1, len(grad_norms)), 4),
     }
 
 
@@ -1313,16 +1452,19 @@ def _replay_with_pure_adamw(
     curriculum_events: Sequence[dict[str, Any]],
     *,
     consensus_mode: ConsensusCombineMode,
+    readout_lr_mult: float = 1.0,
     lr_scale_override: float | None,
 ) -> dict[str, Any]:
     """Execute identical token/mask curriculum using full-parameter `AdamW` across all layers."""
-    assert trainer.optimizer is not None
+    assert trainer.optimizer is not None and trainer.cfg is not None
     model = trainer.engine.model
     base_lr = float(adamw_opt.param_groups[0]["lr"])
     uses_fp32_master = trainer.optimizer.uses_fp32_master
+    max_grad_norm = float(trainer.cfg.training.max_grad_norm)
     steps_executed = 0
     losses_before: list[float] = []
     losses_after: list[float] = []
+    grad_norms: list[float] = []
 
     with torch.inference_mode(False), torch.enable_grad():
         for ev in curriculum_events:
@@ -1382,6 +1524,27 @@ def _replay_with_pure_adamw(
                             * inv_m
                         )
                         loss_m.backward()
+                    if max_grad_norm > 0.0:
+                        gn = float(
+                            torch.nn.utils.clip_grad_norm_(
+                                trainer._trainable_params, max_grad_norm
+                            )
+                            .detach()
+                            .item()
+                        )
+                    else:
+                        gn = float(
+                            torch.linalg.vector_norm(
+                                torch.stack(
+                                    [
+                                        p.grad.detach().float().norm()
+                                        for p in trainer._trainable_params
+                                        if p.grad is not None
+                                    ]
+                                )
+                            ).item()
+                        )
+                    grad_norms.append(gn)
                     if uses_fp32_master:
                         for p_mod, p_mas in zip(
                             trainer._trainable_params,
@@ -1394,6 +1557,8 @@ def _replay_with_pure_adamw(
                                 else None
                             )
                     adamw_opt.step()
+                    eff_lr_now = base_lr * ev_lr
+                    trainer._apply_post_step_hooks(lr_m=eff_lr_now, lr_a=eff_lr_now)
                     if uses_fp32_master:
                         trainer.optimizer.sync_master_to_model()
                     steps_executed += 1
@@ -1406,8 +1571,9 @@ def _replay_with_pure_adamw(
     return {
         "optimizer_mode": "adamw_all",
         "consensus_mode": consensus_mode,
-        "readout_lr_mult": 1.0,
+        "readout_lr_mult": readout_lr_mult,
         "steps_executed": steps_executed,
         "mean_loss_before": round(sum(losses_before) / max(1, len(losses_before)), 6),
         "mean_loss_after": round(sum(losses_after) / max(1, len(losses_after)), 6),
+        "mean_grad_norm": round(sum(grad_norms) / max(1, len(grad_norms)), 4),
     }

@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import sys
+
 import torch
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from polyglot.llm.auto_consensus import (
     AutoConsensusProblem,
     CandidateEvaluation,
+    _content_to_plain_text,
+    build_curriculum_replay_events,
     build_symmetric_verifiable_curriculum,
     check_candidate_hygiene,
     compute_picard_depth_signature,
@@ -45,16 +54,24 @@ def test_curriculum_verifiers_and_disjointness_from_blind_probes() -> None:
     from scripts.run_pr118a_surgical_decomposition_4090 import BLIND_PROBES_40
 
     blind_prompts = {p.prompt.strip().lower() for p in BLIND_PROBES_40}
-    curriculum = build_symmetric_verifiable_curriculum()
-    assert len(curriculum) == 24
+    curriculum = build_symmetric_verifiable_curriculum(use_calculator_tools=True)
+    assert len(curriculum) == 25
+    assert sum(1 for p in curriculum if p.domain == "spatial_small") == 4
+    assert sum(1 for p in curriculum if p.domain == "spatial_big") == 4
 
     for prob in curriculum:
         user_txt = prob.messages[-1]["content"].strip().lower()
         assert user_txt not in blind_prompts
         assert prob.verifier is not None
         for gold in prob.fallback_gold_candidates:
-            assert check_candidate_hygiene(user_txt, gold, tokens=12)
-            assert prob.verifier(gold), f"Gold failed verifier on {prob.problem_id}: {gold}"
+            gold_txt = _content_to_plain_text(gold)
+            assert check_candidate_hygiene(user_txt, gold_txt, tokens=12)
+            assert prob.verifier(gold_txt), f"Gold failed verifier on {prob.problem_id}: {gold_txt}"
+
+    events = build_curriculum_replay_events(curriculum)
+    assert len(events) == 25
+    quant_ev = next(e for e in events if e["problem_id"] == "quant_1")
+    assert isinstance(quant_ev["target_turn_candidates"][0], list)
 
     # Verify opposite-polarity rejection on paired spatial problems
     sp_small = next(p for p in curriculum if p.problem_id == "sp_small_1")
@@ -226,6 +243,8 @@ def test_auto_consensus_loop_circuit_breaker_and_optimizer_replay_modes() -> Non
             events,
             optimizer_mode=opt_mode,  # type: ignore[arg-type]
             consensus_mode=cons_mode,  # type: ignore[arg-type]
+            readout_lr_mult=1.0 / 12.0,
         )
         assert out["steps_executed"] >= 1
         assert out["mean_loss_after"] < out["mean_loss_before"]
+        assert out["mean_grad_norm"] > 0.0
