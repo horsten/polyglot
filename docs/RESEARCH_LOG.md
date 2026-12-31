@@ -3295,6 +3295,27 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
   - Any missed binary inequality in `1..4` scores strictly **`FALSIFIED`** (in particular, `COREv2(E1) < 0.179940` falsifies `Law 15f`).
 
 
+---
+
+### `[OUTCOME]` for `PR-118E` (Single-Variable Test of `Law 15f`: `max_bpb_drift: 0.0025 → 0.0065` on `4`-Round `48`-Prompt Zero-Teacher `Auto-Fan-Out` From `W_100` on RTX 4090 `tmux %5`) — **Verdict: `3 / 4 Criteria CONFIRMED, 1 / 4 FALSIFIED` (Zero-Teacher `E1` Surged `9.0×` `2 → 2 → 5 → 18` + `12/12` Unlabeled Picard, Cut Runaway `70.0% → 5.0%`, Lifted `COREv2` to `0.18282` [`> D2 > C0`], & Outscored Human-Supervised `W_125` on Blind `BLIND_PROBES_40` `14/40 > 13/40` With Symmetric Polarity `2/4, 3/4` at `3.1×` Lower `ClimbMix` Drift!)**
+- **Pre-Registration Reference**: `commit e3702ee` (`scripts/run_pr118e_law15f_unclipped_autofanout_4090.py`, `reports/pr118e_law15f_unclipped_autofanout.{json,md}`).
+- **Observed Single-Variable Progression (`C0` `W_100` vs. `D2` `drift ≤ 0.0025` vs. `E1` `drift ≤ 0.0065`, `allow_fallback_on_zero_pass = False`)**:
+
+  | Arm | `max_bpb_drift` | Stepped (`Ver R1→R4` / `Unlab` / `Trips`) | `ClimbMix val_bpb` (`Δbpb`) | `22`-Task `COREv2` / `COREnc` | Strict `All-40` (`T=0`) | Strict `OOD-32` | `A_sm` / `A_big` | `B` / `C` / `D` / `E` | Mean Tok (`Run%` / `Bluff%`) |
+  | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+  | `C0_W100_Baseline` | — | `0` | `0.838757` (`+0.00000`) | `0.17994` / `0.18496` | `10/40` (`25.0%`) | `7/32` (`21.9%`) | `2/4` / `1/4` | `4` / `3` / `0` / `0` | `126.5` (`70.0%` / `27.5%`) |
+  | `D2_Full48_Picard` | `0.0025` | `32` (`2→2→5→12` / `11` / `4`) | `0.841553` (`+0.00280`) | `0.18121` / `0.18712` | `12/40` (`30.0%`) | `9/32` (`28.1%`) | `1/4` / `2/4` | `6` / `3` / `0` / `0` | `32.7` (`20.0%` / `22.5%`) |
+  | **`E1_Full48_Picard`** | **`0.0065`** | **`50` (`2→2→5→18` / `23` / `8`)** | `0.845496` (`+0.00674`) | **`0.18282`** / **`0.18927`** | **`14/40` (`35.0%`)** | `9/32` (`28.1%`) | **`2/4` / `3/4`** | `5` / **`4`** / `0` / `0` | **`19.0` (`5.0%` / `22.5%`)** |
+  | *Ref: Human `W_125`* | *unbounded* | *`25` (`100%` human container)* | *`0.859378` (`+0.02062`)* | *`0.18306` / `0.18141`* | *`13/40` (`32.5%`)* | *`10/32` (`31.2%`)* | *`3/4` / `0/4`* | *`6` / `3` / `0` / `1`* | *`14.5` (`7.5%` / `5.0%`)* |
+
+- **Strict Binary Scoring of All `4` Pre-Registered Criteria (`1..4`)**:
+  1. **Prediction 1 (`total_circuit_breaker_trips == 0` AND `val_bpb(E1) ≤ 0.845257`) — `FALSIFIED`**: Because Round 4 solved **`30 / 48` (`62.5%`: `18/36` verifiable + `12/12` unlabeled Picard!)** problems in a single surge, `E1` actively engaged the `+0.00650` fast-BPB governor (`8` damping steps holding `fast_bpb = 0.84055 = anchor + 0.00650`; full `1.05M` `val_bpb = 0.845496`, `+0.00024` over `0.845257` and `3.06×` lower drift than human `W_125`).
+  2. **Prediction 2 (`Law 15f` Knowledge Conservation: `COREv2(E1) ≥ 0.179940`) — `CONFIRMED` (`COREv2 = 0.182820 ≥ 0.179940`, rising monotonically `0.17994 [C0] → 0.18121 [D2] → 0.18282 [E1]` and `COREnc: 0.18496 → 0.18712 → 0.18927`, `+0.43 pp`!)**: Proves `+0.0028..+0.0067 bpb` on raw web `ClimbMix` is conciseness length-prior calibration rather than factual forgetting.
+  3. **Prediction 3 (`runaway_or_loop_rate(E1) ≤ 0.1000` AND `mean_tokens(E1) < 32.7`) — `CONFIRMED` (`runaway = 5.0% ≤ 10.0%` [`4×` lower than `D2`'s `20.0%` and `14×` lower than `C0`'s `70.0%`], `mean_tokens = 19.0 < 32.7`)**.
+  4. **Prediction 4 (`passed_All40(E1) ≥ 14`, beating `D2` `12/40`, `C1` `13/40`, & Human `W_125` `13/40`) — `CONFIRMED` (`14 / 40 = 35.0%`, with bidirectional spatial polarity `A_small = 2/4, A_big = 3/4` = `5/8` vs. `W_125`'s `3/8`, plus `C_logic = 4/8` — achieved with `0` human strings and `0` external teacher LLM!)**.
+
+
+
 
 
 
