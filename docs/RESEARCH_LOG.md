@@ -3315,6 +3315,49 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
   4. **Prediction 4 (`passed_All40(E1) ≥ 14`, beating `D2` `12/40`, `C1` `13/40`, & Human `W_125` `13/40`) — `CONFIRMED` (`14 / 40 = 35.0%`, with bidirectional spatial polarity `A_small = 2/4, A_big = 3/4` = `5/8` vs. `W_125`'s `3/8`, plus `C_logic = 4/8` — achieved with `0` human strings and `0` external teacher LLM!)**.
 
 
+---
+
+### `[OUTCOME]` for `PR-116c` (`PR-116` Stage 2 — `94,500 → 114,000` Steps = `3,342.34M → 5,898.24M` Unique `ClimbMix-400B` Tokens on RTX 5090 `tmux %1` vs. `PR-76 @ 180,000` `5.90B` & `PR-86 @ 360,000` `11.80B`) — **Stage-2 Verdict: `3 / 3 Thresholds CONFIRMED` (All-Time `234.94M` Flagship Record: `val_bpb = 0.80908` [`-48.75` mnats Over `5.90B` `PR-76` & `-12.74` mnats Over `2×`-Token `11.80B` `PR-86`!], Peak `COREv2 = 0.19202`, Peak `COREnc = 0.19626`, Peak `Canary = 62.5%` at `86.27%` MFU!)**
+- **Pre-Registration Reference**: `commit bebe9d0` (`configs/llm_235m_d16_k2_chefs_torch_sb128k_fork92k_ctrl_114k.yaml`, `checkpoints_llm/llm_235m_d16_k2_chefs_torch_sb128k_fork92k_ctrl_94k5/{best.pt,best_core.pt,metrics.jsonl}`).
+- **Observed Multi-Billion-Token Trajectory (`3.015B → 5.898B` Unique `ClimbMix-400B` Tokens on Single RTX 5090, `63,556.5 tok/s`, `86.27%` BF16 MFU)**:
+
+  | Step (`Tokens`) | `PR-116c` `val_bpb` (`val_loss`) | `COREv2` / `COREnc` | `Canary` | `carnot_gap` (`c`) | Reference Flagship Comparison |
+  | :---: | :---: | :---: | :---: | :---: | :--- |
+  | `92,000` (`3.015B` fork) | `0.83623` (`2.74551`) | `0.16961` / `0.18386` | `50.0%` | `+0.01590` (`0.01074`) | Fork origin (`PR-113 @ 92,000`) |
+  | `94,500` (`3.342B`) | `0.82837` (`2.71973`) | `0.18053` / `0.19023` | `56.25%` | `+0.01747` (`0.01955`) | `-16.78` mnat ahead of `32k` `PR-113 @ 102k` (`0.83349`) |
+  | `102,000` (`4.325B`) | `0.81822` (`2.68640`) | `0.18230` / `0.18515` | `56.25%` | `+0.01561` (`0.01613`) | Beats `5.90B` `PR-76 @ 180k` (`0.82393`) **`1.57B` tok early!** |
+  | `110,000` (`5.374B`) | `0.81176` (`2.66519`) | `0.18177` / `0.18472` | **`62.50%`** | `+0.01516` (`0.01494`) | Beats **`11.80B` `PR-86 @ 360k`** (`0.81296`) **`6.42B` tok early!** |
+  | **`113,000` (`5.767B`, `best_core.pt`)** | `0.80961` (`2.65813`) | **`0.19202`** / **`0.19626`** | `50.00%` | `+0.01563` (`0.01446`) | **Beats `1.51×`-larger `GPT-2 Medium 355M` (`0.1849`) on BOTH `COREv2` & `COREnc`!** |
+  | **`114,000` (`5.898B`, `best.pt`)** | **`0.80908` (`2.65641`)** | **`0.18870`** / **`0.19560`** | `50.00%` | `+0.01574` (`0.01448`) | **`-48.75` mnat vs. `5.90B` `PR-76`; `-12.74` mnat vs. `11.80B` `PR-86`!** |
+
+- **Strict Binary Scoring of `[PRE-REG] PR-116` Prediction 4 (`3` Individual Numeric Thresholds)**:
+  1. *`val_bpb(114,000) ≤ 0.82150`*: **`CONFIRMED` (`0.80908 ≤ 0.82150` — beat threshold by `-12.42 mbpb` / `-40.8` mnats, beat `5.90B` `PR-76` by `-48.75` mnats, and beat `11.80B` `PR-86` by `-12.74` mnats in `0.50×` the tokens!)**.
+  2. *Stage-2 peak `COREnc ≥ 0.1925`*: **`CONFIRMED` (`0.19626 @ s = 113,000` and `0.19560 @ s = 114,000 ≥ 0.1925` — all-time project record!)**.
+  3. *Stage-2 peak `COREv2 ≥ 0.1840`*: **`CONFIRMED` (`0.19202 @ s = 113,000` and `0.18870 @ s = 114,000 ≥ 0.1840` — surpassing `355M` OpenAI `GPT-2 Medium` `0.1849` on `234.94M` parameters!)**.
+
+
+---
+
+### `[PRE-REG] PR-119` — Flagship `5.90B`-Token (`PR-116c @ 114,000`) Zero-Template `Delimiter + 5.8% Calculator` Seamless Bootstrap (`Law 15d`) + Zero-Teacher `Auto-Fan-Out` & Multi-Seed `<|python_start|>` Polar Consensus Pipeline (`F0..F3` on RTX 4090 `tmux %5`)
+- **Date**: `2026-12-31`
+- **Base Checkpoint & 4 Flagship Arms** (`scripts/run_pr119_flagship_5b9_sft_and_consensus_4090.py` under `CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1`):
+  - **Base Pretrained Checkpoint**: `checkpoints_llm/llm_235m_d16_k2_chefs_torch_sb128k_fork92k_ctrl_94k5/best.pt` (`step = 114,000`, `5.898B` tokens, `val_bpb = 0.80908`, `COREv2 = 0.18870`, `COREnc = 0.19560`).
+  - **`F0_Delimiter100_5b9`**: `100`-step zero-template `Delimiter-Only` Seamless SFT (`configs/sft_delimiter_bootstrap_seamless.yaml` $\to$ `checkpoints_llm/sft_pr116c_5b9_delimiter_100/best.pt`) — exact `5.90B` counterpart of `4.89B` `W_100`.
+  - **`F1_DelimCalc100_5b9`**: `100`-step zero-template `Delimiter + 5.8% Calculator` Seamless SFT (`configs/sft_delimiter_and_calc_bootstrap_seamless.yaml` $\to$ `checkpoints_llm/sft_pr116c_5b9_delim_calc_100/best.pt`) — single-variable test of `Law 15d` (`4,000` `GSM8K` calculator conversations added; `0` SpellingBee / SimpleSpelling / 1-letter MMLU).
+  - **`F2_Flagship_ZeroTeacher_AutoFanOut_5b9`**: Starting from `F1`, runs `4`-round **100% Zero-Teacher `Auto-Fan-Out` + Unlabeled `Looped K* = 2` Picard Self-Distillation** (`allow_fallback_on_zero_pass = False`, `36` negation-guarded verifiable + `12` unlabeled Picard prompts, Law-8 `readout_lr_mult = 1/12`, `max_bpb_drift = 0.0065` per `Law 15f` $\to$ saved as `checkpoints_llm/sft_pr116c_5b9_delim_calc_100_interactive/flagship_zero_teacher_autofanout.pt`).
+  - **`F3_Flagship_ConciseCalc_Consensus_5b9`**: Starting from `F1`, runs `2` epochs (`50` steps, `readout_lr_mult = 1/12`, `lr_scale = 1.35`) of `M = 2` Multi-Seed `<|python_start|>`-enabled Polar Consensus Micro-Ignition over the strictly disjoint `25`-problem 4-domain curriculum (`build_symmetric_verifiable_curriculum(use_calculator_tools=True)`) followed by `2` rounds of Zero-Teacher `Auto-Fan-Out` + Unlabeled Picard consolidation (`allow_fallback_on_zero_pass = False`, `max_bpb_drift = 0.0065` $\to$ saved as `checkpoints_llm/sft_pr116c_5b9_delim_calc_100_interactive/flagship_concise_calc_consensus.pt`, auto-paired with `F1` for 1-click Dual-Stream Compare in `polyglot-llm chat --web`).
+- **Pre-Registered Quantitative Predictions (`6` Binary Criteria `1..6`)**:
+  1. **`+1.01B` Pretraining Horizon Transfer (`F0` vs. `4.89B` `W_100`)**: `val_bpb(F0) ≤ 0.835757` (`≥ -3.00 mbpb` better than `W_100`'s `0.838757`) AND `COREv2(F0) > 0.179940`.
+  2. **`Law 15d` Calculator-Delimiter Bootstrap Verification (`F1` vs. `F0`)**: `val_bpb(F1) ≤ val_bpb(F0) + 0.00250` AND `COREv2(F1) ≥ 0.18000` AND (`calculator_used(F1, Axis D) ≥ 1` OR `raw_GSM8K(F1) > 0.0`, vs. `0` on `F0`).
+  3. **Zero-Teacher `Auto-Fan-Out` Improvement on `5.90B` (`F2` vs. `F1`)**: `runaway_or_loop_rate(F2) ≤ 0.1500` (`≤ 15.0%`) AND `passed_All40(F2) > passed_All40(F1)` AND `COREv2(F2) ≥ 0.18200`.
+  4. **Endogenous `5.90B` Zero-Teacher Self-Bootstrapping (`Law 15e` on `F2`)**: `verifiable_stepped(F2, round_4) > verifiable_stepped(F2, round_1)` AND `total_unlabeled_stepped(F2) ≥ 8`.
+  5. **Unified `<|python_start|>` Consensus + `Auto-Fan-Out` Multi-Axis Breakthrough (`F3` vs. `F1` & `W_125`)**: `passed_All40(F3) ≥ 18` (`≥ 45.0%`, beating `W_125` `13/40` by `≥ +12.5 pp`) AND **`passed_D(F3) ≥ 3` (`≥ 3/8` on blind quantitative probes with `calculator_used ≥ 3`, up from `0/8` on `W_100` & `W_125`!)** AND `runaway_or_loop_rate(F3) ≤ 0.1250` (`≤ 12.5%`).
+  6. **Flagship World-Knowledge & Bidirectional Spatial Polarity Conservation (`F3`)**: `COREv2(F3) ≥ 0.18200` AND `val_bpb(F3) ≤ val_bpb(F1) + 0.00650` AND `passed_A_small(F3) ≥ 2` AND `passed_A_big(F3) ≥ 2` (`passed_A(F3) ≥ 5/8`).
+- **Explicit Falsification Criteria**:
+  - Any missed binary inequality in `1..6` scores strictly **`FALSIFIED`**.
+
+
+
 
 
 
