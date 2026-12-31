@@ -3279,6 +3279,23 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
   6. **Prediction 6 (`Both D1 & D2 simultaneously beat C3_Null on All40 > 10, COREv2 > 0.17798, AND val_bpb < 0.85450`) — `CONFIRMED` (`D1`: `12 > 10`, `0.18356 > 0.17798`, `0.84105 < 0.85450`; `D2`: `12 > 10`, `0.18121 > 0.17798`, `0.84155 < 0.85450`)**.
 
 
+---
+
+### `[PRE-REG] PR-118E` — Single-Variable Test of `Law 15f` (Format-Prior `val_bpb` Ceiling `max_bpb_drift: 0.0025 → 0.0065` on `4`-Round Negation-Guarded `48`-Prompt Zero-Teacher `Auto-Fan-Out` From `W_100` on RTX 4090 `tmux %5`)
+- **Date**: `2026-12-31`
+- **Single Isolated Variable Changed Relative to `PR-118D` Arm `D2_ZeroTeacher_Full48_Picard_Law8`** (`scripts/run_pr118e_law15f_unclipped_autofanout_4090.py`):
+  - **Control (`D2` in `PR-118D`)**: `max_bpb_drift = 0.0025` (`4` circuit-breaker rollbacks in Rounds 3–4 discarded `10` of Round 4's `12` newly solved verifiable problems; `val_bpb = 0.841553`, `COREv2 = 0.18121`, `All-40 = 12/40`, `OOD-32 = 9/32`, `runaway = 20.0%`, `mean_tokens = 32.7`).
+  - **Treatment (`E1_Law15f_Full48_Picard_Drift0065`)**: Identical `W_100` checkpoint, `48`-prompt pool (`36` negation-guarded verifiable + `12` unlabeled `Looped K* = 2` Picard), `4` rounds, `fanout_count = 8`, `readout_lr_mult = 1/12`, `steps_per_problem = 2`, `lr_scale = 1.40`, `allow_fallback_on_zero_pass = False`, and `seed_base = 200_000 + r * 70_000` — changing **only** `max_bpb_drift: 0.0025 → 0.0065`.
+- **Pre-Registered Quantitative Predictions (`4` Binary Criteria `1..4`)**:
+  1. **Zero Premature Rollbacks Within `+0.0065` Envelope**: `total_circuit_breaker_trips(E1) == 0` AND `val_bpb(E1) ≤ val_bpb(C0) + 0.00650` (`≤ 0.845257`, still `> 9 mbpb` below `C3_Null` `0.854495` and `> 14 mbpb` below `W_125` `0.859378`).
+  2. **`Law 15f` Knowledge Conservation Proof (`22`-Task `COREv2` Non-Degradation)**: Despite relaxing the raw web `val_bpb` ceiling from `+0.0025` to `+0.0065`, **`22`-task `COREv2(E1) ≥ COREv2(C0)` (`≥ 0.179940`)** — proving `+0.0025..+0.0065 bpb` is conciseness length-prior shift rather than knowledge forgetting.
+  3. **Full Halting Convergence Over Truncated `D2`**: Retaining Round 4's solved problems cuts `BLIND_PROBES_40` (`T = 0.0`) **`runaway_or_loop_rate(E1) ≤ 0.1000` (`≤ 10.0%`, at least `2×` lower than `D2`'s `20.0%` and `7×` lower than `C0`'s `70.0%`)** with `mean_tokens(E1) < mean_tokens(D2)` (`< 32.7`).
+  4. **Blind Accuracy Gain Over Truncated `D2` (`12/40`) & Human `W_125` (`13/40`)**: **`passed_All40(E1) ≥ 14` (`≥ 14/40 = 35.0%`, strictly beating `D2`'s `12/40`, `C1`'s `13/40`, and `25`-step human-supervised `W_125`'s `13/40` with zero human/teacher strings!)**.
+- **Explicit Falsification Criteria**:
+  - Any missed binary inequality in `1..4` scores strictly **`FALSIFIED`** (in particular, `COREv2(E1) < 0.179940` falsifies `Law 15f`).
+
+
+
 
 
 
