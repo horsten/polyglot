@@ -2,13 +2,16 @@
 
 Endpoints:
   - `GET /`                    : Standalone dark-mode single-page HTML/CSS/JS chat + live training UI.
-  - `GET /health`              : JSON model metadata, context length, online-train & ledger status.
-  - `GET /chat/train_log`      : JSON online training curriculum ledger (`train`, `undo`, `save_checkpoint`).
+  - `GET /health`              : JSON model metadata, context length, baseline & hot-snapshot status.
+  - `GET /chat/snapshots`      : List saved `_interactive/*.pt` hot snapshots (`newest first`, zero unpickling).
+  - `GET /chat/train_log`      : JSON online training curriculum ledger (`train`, `undo`, `save_checkpoint`, `load_snapshot`).
   - `GET /chat/train_log.jsonl`: Raw `application/x-ndjson` download of `online_train_log.jsonl`.
   - `POST /chat/completions`   : Server-Sent Events (`text/event-stream`) single or matched-seed dual A/B stream.
   - `POST /chat/train`         : Horizon-Free Interactive Online Training (`ChatOnlineTrainer`) over current chat.
-  - `POST /chat/undo`          : 1-click `< 50 ms` restoration of pre-train weights (`torch.equal`).
+  - `POST /chat/undo`          : 1-click `< 50 ms` restoration of pre-train / pre-load weights (`torch.equal`).
   - `POST /chat/save_checkpoint`: Atomic `.pt` checkpoint export under `<orig_run>_interactive/`.
+  - `POST /chat/load_snapshot` : Live in-place hot-snapshot loader preserving frozen `Original Baseline`.
+  - `POST /chat/reset_baseline`: Live in-place restoration back to frozen `Original Baseline`.
 """
 
 from __future__ import annotations
@@ -595,6 +598,7 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
 
     <div class="meta-card" id="modelMetaCard">
       <div><strong>Checkpoint:</strong> <span id="metaCkpt">loading...</span></div>
+      <div id="metaBaselineRow" style="display:none"><strong>Baseline:</strong> <span id="metaBaselineCkpt">—</span></div>
       <div><strong>Architecture:</strong> <span id="metaArch">—</span></div>
       <div><strong>Step / Device:</strong> <span id="metaDevice">—</span></div>
     </div>
@@ -658,6 +662,20 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
         <button type="button" id="sidebarTrainBtn" class="train-btn compact" style="flex:1.25">⚡ Train!</button>
         <button type="button" id="undoTrainBtn" class="compact" style="flex:1" disabled>↩ Undo</button>
         <button type="button" id="saveCkptBtn" class="compact" style="flex:1.1">💾 Save .pt</button>
+      </div>
+
+      <div class="control-group" id="hotSnapshotGroup">
+        <div class="control-label">
+          <span>Hot Snapshots (<code>_interactive/*.pt</code>)</span>
+          <span class="val" id="hotSnapshotCountVal">0 saved</span>
+        </div>
+        <div class="btn-row" style="flex-wrap:nowrap">
+          <select id="hotSnapshotSelect" style="flex:1;min-width:0">
+            <option value="">No saved snapshots yet</option>
+          </select>
+          <button type="button" id="loadHotSnapshotBtn" class="train-btn compact" title="Hot-load selected .pt snapshot in-place while keeping Original Baseline frozen" disabled>🔥 Load Hot</button>
+          <button type="button" id="refreshSnapshotsBtn" class="compact" title="Refresh _interactive/*.pt snapshots list">↻</button>
+        </div>
       </div>
 
       <button type="button" id="sidebarDualCompareBtn" class="dual-toggle-btn compact" style="width:100%">
@@ -789,7 +807,13 @@ const state = {
   editingIdx: null,
   maxSeqLen: 1024,
   baseStep: 0,
+  baselineStep: 0,
   trainStepCount: 0,
+  stepsAheadOfBaseline: 0,
+  hasDistinctBaseline: false,
+  baselineCheckpoint: null,
+  activeCheckpoint: null,
+  snapshots: [],
   trainLogEntries: 0,
   trainLogPath: null,
   canUndo: false,
@@ -812,6 +836,12 @@ const composerTrainBtn = document.getElementById("composerTrainBtn");
 const sidebarTrainBtn = document.getElementById("sidebarTrainBtn");
 const undoTrainBtn = document.getElementById("undoTrainBtn");
 const saveCkptBtn = document.getElementById("saveCkptBtn");
+const hotSnapshotSelect = document.getElementById("hotSnapshotSelect");
+const loadHotSnapshotBtn = document.getElementById("loadHotSnapshotBtn");
+const refreshSnapshotsBtn = document.getElementById("refreshSnapshotsBtn");
+const hotSnapshotCountVal = document.getElementById("hotSnapshotCountVal");
+const metaBaselineRow = document.getElementById("metaBaselineRow");
+const metaBaselineCkpt = document.getElementById("metaBaselineCkpt");
 const topDualCompareBtn = document.getElementById("topDualCompareBtn");
 const sidebarDualCompareBtn = document.getElementById("sidebarDualCompareBtn");
 const trainLogBadge = document.getElementById("trainLogBadge");
@@ -888,15 +918,69 @@ function setBusyControls() {
   sidebarTrainBtn.disabled = busy;
   undoTrainBtn.disabled = busy || !state.canUndo;
   saveCkptBtn.disabled = busy;
+  loadHotSnapshotBtn.disabled = busy || !hotSnapshotSelect.value;
+  refreshSnapshotsBtn.disabled = busy;
+  hotSnapshotSelect.disabled = busy || !state.snapshots.length;
   retryBtn.disabled = busy;
   messagesEl.querySelectorAll(".msg-action-btn").forEach((b) => { b.disabled = busy; });
 }
 
+function formatBaselineColTitle(baseStep) {
+  const s = Number(baseStep || 0);
+  return s > 0 ? `Original Baseline (step ${s})` : "Original Baseline (Untrained)";
+}
+
+function formatTrainedColTitle(effStep, stepsAhead) {
+  const e = Number(effStep || 0);
+  const n = Math.max(0, Number(stepsAhead || 0));
+  const stepsLabel = `+${n} step${n === 1 ? "" : "s"}`;
+  return e > 0 ? `Trained Live (step ${e} · ${stepsLabel})` : `Trained Live (${stepsLabel})`;
+}
+
+function syncTrainerMetaFromPayload(data) {
+  if (!data || typeof data !== "object") return;
+  if (data.checkpoint_step !== undefined) state.baseStep = Number(data.checkpoint_step);
+  else if (data.step !== undefined && data.train_step_count === undefined) state.baseStep = Number(data.step);
+  if (data.train_step_count !== undefined) state.trainStepCount = Number(data.train_step_count);
+  if (data.baseline_step !== undefined) state.baselineStep = Number(data.baseline_step);
+  if (data.steps_ahead_of_baseline !== undefined) {
+    state.stepsAheadOfBaseline = Number(data.steps_ahead_of_baseline);
+  } else {
+    state.stepsAheadOfBaseline = Math.max(
+      state.trainStepCount,
+      (state.baseStep + state.trainStepCount) - state.baselineStep
+    );
+  }
+  if (data.has_distinct_baseline !== undefined) {
+    state.hasDistinctBaseline = Boolean(data.has_distinct_baseline);
+  }
+  if (data.baseline_checkpoint !== undefined) state.baselineCheckpoint = data.baseline_checkpoint;
+  if (data.active_checkpoint !== undefined && data.active_checkpoint) {
+    state.activeCheckpoint = data.active_checkpoint;
+  }
+  if (data.can_undo !== undefined) state.canUndo = Boolean(data.can_undo);
+  if (data.train_log_entries !== undefined) state.trainLogEntries = Number(data.train_log_entries);
+  if (data.train_log_path !== undefined) state.trainLogPath = data.train_log_path;
+}
+
 function updateMetaStepDisplay() {
   const effStep = state.baseStep + state.trainStepCount;
-  const plusTag = state.trainStepCount > 0 ? ` (+${state.trainStepCount} live)` : "";
+  const ahead = Math.max(state.trainStepCount, Number(state.stepsAheadOfBaseline || 0));
+  let plusTag = "";
+  if (ahead > 0) {
+    plusTag = state.trainStepCount > 0 ? ` (+${ahead} live)` : ` (+${ahead} vs step ${state.baselineStep})`;
+  }
+  if (state.activeCheckpoint) {
+    document.getElementById("metaCkpt").textContent = state.activeCheckpoint;
+  }
+  if (state.hasDistinctBaseline && state.baselineCheckpoint) {
+    metaBaselineRow.style.display = "block";
+    metaBaselineCkpt.textContent = `${state.baselineCheckpoint} (step ${state.baselineStep})`;
+  } else {
+    metaBaselineRow.style.display = "none";
+  }
   document.getElementById("metaDevice").textContent = `step ${effStep}${plusTag} · ${state.deviceLabel}`;
-  trainStepBadge.textContent = `+${state.trainStepCount} step${state.trainStepCount === 1 ? "" : "s"}`;
+  trainStepBadge.textContent = `+${ahead} step${ahead === 1 ? "" : "s"}`;
   const logN = Number(state.trainLogEntries || 0);
   trainLogBadge.textContent = `Logged: ${logN} step${logN === 1 ? "" : "s"}`;
 }
@@ -1179,8 +1263,11 @@ function renderHistory() {
       const dual = msg._dual;
       const baseActive = dual.activeLane === "baseline";
       const liveActive = !baseActive;
-      const stepsN = Number(dual.trainStepsAtGen ?? state.trainStepCount ?? 0);
-      const stepsLabel = `+${stepsN} step${stepsN === 1 ? "" : "s"}`;
+      const stepsN = Number(dual.stepsAheadAtGen ?? dual.trainStepsAtGen ?? state.stepsAheadOfBaseline ?? state.trainStepCount ?? 0);
+      const baseStepAtGen = Number(dual.baselineStepAtGen ?? state.baselineStep ?? 0);
+      const effStepAtGen = Number(dual.effectiveStepAtGen ?? (state.baseStep + state.trainStepCount) ?? 0);
+      const baseColTitle = formatBaselineColTitle(baseStepAtGen);
+      const liveColTitle = formatTrainedColTitle(effStepAtGen, stepsN);
       const divInfo = computeDivergenceInfo(dual.baseline.content, dual.trained.content);
       const diffBadgeHtml = divInfo.identical
         ? `<span class="dual-pill identical">≡ Identical output</span>`
@@ -1206,7 +1293,7 @@ function renderHistory() {
         `<div class="dual-grid">` +
           `<div class="dual-col baseline-col${baseActive ? " is-active" : ""}">` +
             `<div class="dual-col-head">` +
-              `<span class="dual-col-title">Original Baseline (Untrained)</span>` +
+              `<span class="dual-col-title">${escHtml(baseColTitle)}</span>` +
               `<div class="msg-actions">` +
                 `<span class="msg-stat">${escHtml(dual.baseline.stat || "")}</span>` +
                 (baseActive
@@ -1219,7 +1306,7 @@ function renderHistory() {
           `</div>` +
           `<div class="dual-col trained-col${liveActive ? " is-active" : ""}">` +
             `<div class="dual-col-head">` +
-              `<span class="dual-col-title">Trained Live (${escHtml(stepsLabel)})</span>` +
+              `<span class="dual-col-title">${escHtml(liveColTitle)}</span>` +
               `<div class="msg-actions">` +
                 `<span class="msg-stat">${escHtml(dual.trained.stat || "")}</span>` +
                 (liveActive
@@ -1616,11 +1703,7 @@ async function runOnlineTrain() {
       throw new Error(data.error || `HTTP ${resp.status}`);
     }
 
-    state.trainStepCount = Number(data.train_step_count ?? state.trainStepCount);
-    if (data.train_log_entries !== undefined) state.trainLogEntries = Number(data.train_log_entries);
-    if (data.train_log_path !== undefined) state.trainLogPath = data.train_log_path;
-    state.canUndo = Boolean(data.can_undo);
-    if (data.checkpoint_step !== undefined) state.baseStep = Number(data.checkpoint_step);
+    syncTrainerMetaFromPayload(data);
     if (!state.userToggledCompare && !state.compareBaseline) {
       setCompareBaseline(true, { fromUser: false });
     }
@@ -1678,10 +1761,7 @@ async function runUndoTrain() {
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
 
-    state.trainStepCount = Number(data.train_step_count ?? 0);
-    if (data.train_log_entries !== undefined) state.trainLogEntries = Number(data.train_log_entries);
-    if (data.train_log_path !== undefined) state.trainLogPath = data.train_log_path;
-    state.canUndo = Boolean(data.can_undo);
+    syncTrainerMetaFromPayload(data);
     updateMetaStepDisplay();
     const lossNote = data.restored_loss !== undefined
       ? ` · restored Loss ${Number(data.restored_loss).toFixed(3)}`
@@ -1710,9 +1790,9 @@ async function runSaveCheckpoint() {
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    if (data.train_log_entries !== undefined) state.trainLogEntries = Number(data.train_log_entries);
-    if (data.train_log_path !== undefined) state.trainLogPath = data.train_log_path;
+    syncTrainerMetaFromPayload(data);
     updateMetaStepDisplay();
+    await refreshSnapshots({ selectFilename: data.filename || null });
     trainTelemetryEl.innerHTML =
       `<div class="loss-good">💾 Saved checkpoint (step ${data.step}):</div>` +
       `<div>${escHtml(data.path)}</div>`;
@@ -1725,10 +1805,82 @@ async function runSaveCheckpoint() {
   }
 }
 
+async function refreshSnapshots({ selectFilename = null } = {}) {
+  try {
+    const prevVal = hotSnapshotSelect.value;
+    const resp = await fetch("/chat/snapshots");
+    const data = await resp.json();
+    if (resp.ok === false) throw new Error(data.error || `HTTP ${resp.status}`);
+    const list = Array.isArray(data.snapshots) ? data.snapshots : [];
+    state.snapshots = list;
+    hotSnapshotCountVal.textContent = `${list.length} saved`;
+    if (!list.length) {
+      hotSnapshotSelect.innerHTML = `<option value="">No saved snapshots yet</option>`;
+      hotSnapshotSelect.value = "";
+    } else {
+      const targetVal = selectFilename || (list.some((s) => s.filename === prevVal) ? prevVal : list[0].filename);
+      hotSnapshotSelect.innerHTML = list.map((s) => {
+        const fname = String(s.filename || "");
+        const mb = Number(s.size_mb ?? 0).toFixed(1);
+        const sel = fname === targetVal ? " selected" : "";
+        return `<option value="${escHtml(fname)}"${sel}>${escHtml(fname)} (${mb} MB)</option>`;
+      }).join("");
+      hotSnapshotSelect.value = targetVal;
+    }
+    setBusyControls();
+  } catch (_) {
+    setBusyControls();
+  }
+}
+
+async function runLoadHotSnapshot() {
+  if (state.streaming || state.training) return;
+  const chosen = String(hotSnapshotSelect.value || "").trim();
+  if (!chosen) return;
+  commitActiveInlineEditIfOpen();
+  state.training = true;
+  setBusyControls();
+  speedBadge.textContent = "🔥 loading...";
+  trainTelemetryEl.textContent = `Hot-loading ${chosen} in-place...`;
+  try {
+    const resp = await fetch("/chat/load_snapshot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        snapshot: chosen,
+        conversation_id: state.conversationId,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    syncTrainerMetaFromPayload(data);
+    setCompareBaseline(true, { fromUser: false });
+    updateMetaStepDisplay();
+    renderHistory();
+    const ms = Number(data.elapsed_ms || 0).toFixed(0);
+    const ahead = Number(data.steps_ahead_of_baseline ?? state.stepsAheadOfBaseline ?? 0);
+    const baseLbl = data.baseline_checkpoint || "W_0";
+    trainTelemetryEl.innerHTML =
+      `<div class="loss-good">🔥 Hot-loaded <strong>${escHtml(data.active_checkpoint || chosen)}</strong> (step ${data.effective_step} · ${ms} ms)</div>` +
+      `<div>Frozen Baseline: <strong>${escHtml(baseLbl)}</strong> (step ${data.baseline_step ?? 0}) · +${ahead} step${ahead === 1 ? "" : "s"}</div>`;
+    speedBadge.textContent = "hot-loaded";
+    showBanner("");
+  } catch (err) {
+    trainTelemetryEl.innerHTML = `<span class="err-txt">Load error: ${escHtml(err.message)}</span>`;
+    speedBadge.textContent = "ready";
+  } finally {
+    state.training = false;
+    setBusyControls();
+  }
+}
+
 composerTrainBtn.addEventListener("click", runOnlineTrain);
 sidebarTrainBtn.addEventListener("click", runOnlineTrain);
 undoTrainBtn.addEventListener("click", runUndoTrain);
 saveCkptBtn.addEventListener("click", runSaveCheckpoint);
+loadHotSnapshotBtn.addEventListener("click", runLoadHotSnapshot);
+refreshSnapshotsBtn.addEventListener("click", () => refreshSnapshots());
+hotSnapshotSelect.addEventListener("change", setBusyControls);
 
 async function refreshTrainLogModal() {
   try {
@@ -1767,6 +1919,18 @@ async function refreshTrainLogModal() {
         return `<div class="log-entry-item">` +
           `<span><strong>#${idx + 1} ↩ undo</strong> · reverted_to_step=${e.reverted_to_train_step_count}</span>` +
           `<span>${escHtml(ts)}</span>` +
+        `</div>`;
+      }
+      if (ev === "load_snapshot") {
+        return `<div class="log-entry-item">` +
+          `<span><strong>#${idx + 1} 🔥 load_snapshot</strong> · ${escHtml(e.active_checkpoint || e.loaded_path || "")}</span>` +
+          `<span>step ${e.effective_step ?? e.checkpoint_step ?? 0} (+${e.steps_ahead_of_baseline ?? 0} vs base) · ${escHtml(ts)}</span>` +
+        `</div>`;
+      }
+      if (ev === "reset_baseline") {
+        return `<div class="log-entry-item">` +
+          `<span><strong>#${idx + 1} ⟲ reset_baseline</strong> · ${escHtml(e.baseline_checkpoint || "")}</span>` +
+          `<span>step ${e.effective_step ?? 0} · ${escHtml(ts)}</span>` +
         `</div>`;
       }
       return `<div class="log-entry-item">` +
@@ -1814,15 +1978,23 @@ async function loadHealth() {
     const m = data.model || {};
     state.maxSeqLen = m.max_seq_len || 1024;
     state.baseStep = Number(m.step ?? 0);
+    state.baselineStep = Number(m.baseline_step ?? m.step ?? 0);
     state.trainStepCount = Number(m.train_step_count ?? 0);
+    state.stepsAheadOfBaseline = Number(m.steps_ahead_of_baseline ?? m.train_step_count ?? 0);
+    state.hasDistinctBaseline = Boolean(m.has_distinct_baseline);
+    state.baselineCheckpoint = m.baseline_checkpoint || null;
+    state.activeCheckpoint = m.active_checkpoint || m.checkpoint || null;
     state.trainLogEntries = Number(m.train_log_entries ?? 0);
     state.trainLogPath = m.train_log_path || null;
     state.canUndo = Boolean(m.can_undo);
     state.deviceLabel = `${m.device || "cpu"} (${m.precision || "fp32"})`;
-    document.getElementById("metaCkpt").textContent = m.checkpoint || "loaded";
+    document.getElementById("metaCkpt").textContent = state.activeCheckpoint || m.checkpoint || "loaded";
     document.getElementById("metaArch").textContent = m.arch_summary || "CausalTransformer";
     document.getElementById("topArchBadge").textContent = m.arch_summary || "Polyglot-LLM";
-    if (state.trainStepCount > 0 && !state.userToggledCompare) {
+    if (
+      (state.hasDistinctBaseline || state.stepsAheadOfBaseline > 0 || state.trainStepCount > 0) &&
+      !state.userToggledCompare
+    ) {
       setCompareBaseline(true, { fromUser: false });
     }
     updateMetaStepDisplay();
@@ -1835,6 +2007,7 @@ async function loadHealth() {
     if (m.default_max_new_tokens !== undefined) maxTokensInput.value = m.default_max_new_tokens;
     if (m.default_system) systemInput.value = m.default_system;
     setBusyControls();
+    refreshSnapshots();
   } catch (err) {
     speedBadge.textContent = "offline";
   }
@@ -1852,9 +2025,10 @@ function appendStreamingBox(role, headerRight = "") {
   return box;
 }
 
-function appendDualStreamingBox(turnNum, trainStepsCount) {
+function appendDualStreamingBox(turnNum, baseStep, effStep, stepsAhead) {
   if (emptyState) emptyState.style.display = "none";
-  const stepsLabel = `+${trainStepsCount} step${trainStepsCount === 1 ? "" : "s"}`;
+  const baseColTitle = formatBaselineColTitle(baseStep);
+  const liveColTitle = formatTrainedColTitle(effStep, stepsAhead);
   const box = document.createElement("div");
   box.className = "msg assistant dual-msg";
   box.innerHTML =
@@ -1868,14 +2042,14 @@ function appendDualStreamingBox(turnNum, trainStepsCount) {
     `<div class="dual-grid">` +
       `<div class="dual-col baseline-col">` +
         `<div class="dual-col-head">` +
-          `<span class="dual-col-title">Original Baseline (Untrained)</span>` +
+          `<span class="dual-col-title">${escHtml(baseColTitle)}</span>` +
           `<span class="msg-stat baseline-stat">streaming...</span>` +
         `</div>` +
         `<div class="msg-body baseline-body"></div>` +
       `</div>` +
       `<div class="dual-col trained-col is-active">` +
         `<div class="dual-col-head">` +
-          `<span class="dual-col-title">Trained Live (${escHtml(stepsLabel)})</span>` +
+          `<span class="dual-col-title">${escHtml(liveColTitle)}</span>` +
           `<div class="msg-actions">` +
             `<span class="msg-stat trained-stat">streaming...</span>` +
             `<span class="active-history-pill">✓ Active in History</span>` +
@@ -1959,6 +2133,9 @@ async function sendPrompt(textOverride = null) {
 
   const useDual = Boolean(state.compareBaseline);
   const trainStepsSnapshot = state.trainStepCount;
+  const stepsAheadSnapshot = Math.max(state.trainStepCount, Number(state.stepsAheadOfBaseline || 0));
+  const baseStepSnapshot = Number(state.baselineStep || 0);
+  const effStepSnapshot = Number(state.baseStep + state.trainStepCount);
 
   state.streaming = true;
   setBusyControls();
@@ -2060,7 +2237,7 @@ async function sendPrompt(textOverride = null) {
   }
 
   // Dual-Stream Side-by-Side Real-Time Mode (`Original Baseline` vs `Trained Live`)
-  const dualBox = appendDualStreamingBox(asstTurnIdx + 1, trainStepsSnapshot);
+  const dualBox = appendDualStreamingBox(asstTurnIdx + 1, baseStepSnapshot, effStepSnapshot, stepsAheadSnapshot);
   const baseBodyEl = dualBox.querySelector(".baseline-body");
   const liveBodyEl = dualBox.querySelector(".trained-body");
   const baseStatEl = dualBox.querySelector(".baseline-stat");
@@ -2150,6 +2327,9 @@ async function sendPrompt(textOverride = null) {
         activeLane: "trained",
         seed: turnSeed,
         trainStepsAtGen: trainStepsSnapshot,
+        stepsAheadAtGen: stepsAheadSnapshot,
+        baselineStepAtGen: baseStepSnapshot,
+        effectiveStepAtGen: effStepSnapshot,
         identical: finalDiv.identical,
         firstDiffCharIdx: finalDiv.diffIdx,
         baseline: {
@@ -2184,6 +2364,9 @@ async function sendPrompt(textOverride = null) {
           activeLane: "trained",
           seed: turnSeed,
           trainStepsAtGen: trainStepsSnapshot,
+          stepsAheadAtGen: stepsAheadSnapshot,
+          baselineStepAtGen: baseStepSnapshot,
+          effectiveStepAtGen: effStepSnapshot,
           identical: finalDiv.identical,
           firstDiffCharIdx: finalDiv.diffIdx,
           baseline: { content: baseContent, stat: baseLane.lastStatLabel || "stopped" },
@@ -2259,6 +2442,8 @@ class ChatHTTPServer(ThreadingHTTPServer):
         engine: LLMChatEngine,
         model_info: dict[str, Any],
         checkpoint_path: str | Path | None = None,
+        baseline_checkpoint_path: str | Path | None = None,
+        hot_snapshot_path: str | Path | None = None,
         train_log_path: str | Path | None = None,
     ) -> None:
         super().__init__(server_address, handler_cls)
@@ -2267,14 +2452,41 @@ class ChatHTTPServer(ThreadingHTTPServer):
         self.checkpoint_path: Path | None = (
             Path(checkpoint_path) if checkpoint_path is not None else None
         )
+        self.baseline_checkpoint_path: Path | None = (
+            Path(baseline_checkpoint_path)
+            if baseline_checkpoint_path is not None
+            else None
+        )
         self.train_log_path: Path | None = (
             Path(train_log_path) if train_log_path is not None else None
         )
         self.online_trainer: ChatOnlineTrainer = ChatOnlineTrainer(
             engine,
             checkpoint_path=self.checkpoint_path,
+            baseline_checkpoint_path=self.baseline_checkpoint_path,
             train_log_path=self.train_log_path,
+            initial_step=int(self.model_info.get("step", 0)),
         )
+        if self.checkpoint_path is not None:
+            if (
+                self.model_info.get("checkpoint") in (None, "", "polyglot-llm")
+                and self.online_trainer.active_checkpoint_label
+            ):
+                self.model_info["checkpoint"] = (
+                    self.online_trainer.active_checkpoint_label
+                )
+            if (
+                int(self.model_info.get("step", 0)) == 0
+                and self.online_trainer.checkpoint_step > 0
+            ):
+                self.model_info["step"] = int(self.online_trainer.checkpoint_step)
+        if hot_snapshot_path is not None:
+            self.online_trainer.load_hot_snapshot(
+                hot_snapshot_path,
+                allow_external_path=True,
+            )
+            self.model_info["checkpoint"] = self.online_trainer.active_checkpoint_label
+            self.model_info["step"] = int(self.online_trainer.checkpoint_step)
         self.inference_lock: threading.Lock = threading.Lock()
 
 
@@ -2356,18 +2568,29 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/health":
             trainer = self.chat_server.online_trainer
-            base_step = (
-                trainer.checkpoint_step
-                if trainer.is_initialized
-                else int(self.chat_server.model_info.get("step", 0))
+            base_step = int(trainer.checkpoint_step)
+            snapshots = trainer.list_snapshots()
+            active_ckpt = trainer.active_checkpoint_label or self.chat_server.model_info.get(
+                "checkpoint", "polyglot-llm"
             )
+            baseline_ckpt = trainer.baseline_label or None
+            has_distinct = bool(trainer.has_distinct_baseline)
+            steps_ahead = int(trainer.steps_ahead_of_baseline)
             model_meta = {
                 **self.chat_server.model_info,
+                "checkpoint": active_ckpt,
+                "step": base_step,
                 "online_train_enabled": True,
                 "train_step_count": int(trainer.train_step_count),
-                "effective_step": int(base_step) + int(trainer.train_step_count),
+                "effective_step": int(trainer.effective_step),
+                "baseline_checkpoint": baseline_ckpt,
+                "baseline_step": int(trainer.baseline_step),
+                "active_checkpoint": active_ckpt,
+                "steps_ahead_of_baseline": steps_ahead,
                 "can_undo": bool(trainer.can_undo),
                 "has_baseline_snapshot": bool(trainer.has_baseline_snapshot),
+                "has_distinct_baseline": has_distinct,
+                "available_snapshots": len(snapshots),
                 "train_log_path": trainer.train_log_path_str,
                 "train_log_entries": int(trainer.train_log_entries_count),
             }
@@ -2376,6 +2599,32 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                 {
                     "status": "ok",
                     "model": model_meta,
+                    "baseline_checkpoint": baseline_ckpt,
+                    "baseline_step": int(trainer.baseline_step),
+                    "active_checkpoint": active_ckpt,
+                    "steps_ahead_of_baseline": steps_ahead,
+                    "has_distinct_baseline": has_distinct,
+                    "available_snapshots": len(snapshots),
+                },
+            )
+            return
+
+        if path == "/chat/snapshots":
+            trainer = self.chat_server.online_trainer
+            snapshots = trainer.list_snapshots()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "status": "ok",
+                    "snapshots": snapshots,
+                    "active_checkpoint": trainer.active_checkpoint_label
+                    or self.chat_server.model_info.get("checkpoint"),
+                    "baseline_checkpoint": trainer.baseline_label or None,
+                    "baseline_step": int(trainer.baseline_step),
+                    "effective_step": int(trainer.effective_step),
+                    "steps_ahead_of_baseline": int(trainer.steps_ahead_of_baseline),
+                    "has_baseline_snapshot": bool(trainer.has_baseline_snapshot),
+                    "has_distinct_baseline": bool(trainer.has_distinct_baseline),
                 },
             )
             return
@@ -2566,7 +2815,18 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                             "kind": "dual_done",
                             "seed": turn_seed,
                             "train_step_count": train_steps_at_gen,
+                            "steps_ahead_of_baseline": int(
+                                trainer.steps_ahead_of_baseline
+                            ),
+                            "baseline_step": int(trainer.baseline_step),
+                            "effective_step": int(trainer.effective_step),
+                            "baseline_checkpoint": trainer.baseline_label or None,
+                            "active_checkpoint": trainer.active_checkpoint_label
+                            or None,
                             "has_baseline_snapshot": has_snapshot,
+                            "has_distinct_baseline": bool(
+                                trainer.has_distinct_baseline
+                            ),
                             "identical": (b_parts == l_parts) and (b_txt == l_txt),
                             "baseline": base_done_evt,
                             "trained": live_done_evt,
@@ -2660,12 +2920,18 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
 
         try:
             with self.chat_server.inference_lock:
-                res = self.chat_server.online_trainer.undo(
+                trainer = self.chat_server.online_trainer
+                res = trainer.undo(
                     messages=messages,
                     system=system_prompt,
                     train_all_tokens=train_all,
                     conversation_id=conv_id,
                 )
+                if trainer.active_checkpoint_label:
+                    self.chat_server.model_info["checkpoint"] = (
+                        trainer.active_checkpoint_label
+                    )
+                self.chat_server.model_info["step"] = int(trainer.checkpoint_step)
         except (TypeError, ValueError, KeyError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
@@ -2693,6 +2959,62 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(HTTPStatus.OK, res)
 
+    def _handle_load_snapshot(self) -> None:
+        req = self._read_json_dict(allow_empty=False)
+        if req is None:
+            return
+
+        raw_snapshot = req.get("snapshot", req.get("filename", req.get("path")))
+        if not isinstance(raw_snapshot, str) or not raw_snapshot.strip():
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {
+                    "error": "Payload must include a non-empty 'snapshot' filename or path."
+                },
+            )
+            return
+
+        raw_conv_id = req.get("conversation_id")
+        conv_id = str(raw_conv_id).strip() if raw_conv_id is not None else None
+        try:
+            with self.chat_server.inference_lock:
+                trainer = self.chat_server.online_trainer
+                res = trainer.load_hot_snapshot(
+                    raw_snapshot.strip(),
+                    conversation_id=conv_id,
+                )
+                self.chat_server.model_info["checkpoint"] = (
+                    trainer.active_checkpoint_label
+                )
+                self.chat_server.model_info["step"] = int(trainer.checkpoint_step)
+        except (FileNotFoundError, TypeError, ValueError, KeyError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        self._send_json(HTTPStatus.OK, res)
+
+    def _handle_reset_baseline(self) -> None:
+        req = self._read_json_dict(allow_empty=True)
+        if req is None:
+            return
+
+        raw_conv_id = req.get("conversation_id") if req else None
+        conv_id = str(raw_conv_id).strip() if raw_conv_id is not None else None
+        try:
+            with self.chat_server.inference_lock:
+                trainer = self.chat_server.online_trainer
+                res = trainer.reset_to_baseline(conversation_id=conv_id)
+                if trainer.active_checkpoint_label:
+                    self.chat_server.model_info["checkpoint"] = (
+                        trainer.active_checkpoint_label
+                    )
+                self.chat_server.model_info["step"] = int(trainer.checkpoint_step)
+        except (TypeError, ValueError, KeyError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        self._send_json(HTTPStatus.OK, res)
+
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         if path == "/chat/completions":
@@ -2707,6 +3029,12 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         if path == "/chat/save_checkpoint":
             self._handle_save_checkpoint()
             return
+        if path == "/chat/load_snapshot":
+            self._handle_load_snapshot()
+            return
+        if path == "/chat/reset_baseline":
+            self._handle_reset_baseline()
+            return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
 
@@ -2718,6 +3046,8 @@ def create_chat_http_server(
     port: int = 8000,
     model_info: dict[str, Any] | None = None,
     checkpoint_path: str | Path | None = None,
+    baseline_checkpoint_path: str | Path | None = None,
+    hot_snapshot_path: str | Path | None = None,
     train_log_path: str | Path | None = None,
 ) -> ChatHTTPServer:
     """Instantiate a bound `ChatHTTPServer` (pass `port=0` in unit tests for an ephemeral port)."""
@@ -2740,6 +3070,8 @@ def create_chat_http_server(
         engine=engine,
         model_info=info,
         checkpoint_path=checkpoint_path,
+        baseline_checkpoint_path=baseline_checkpoint_path,
+        hot_snapshot_path=hot_snapshot_path,
         train_log_path=train_log_path,
     )
 
@@ -2751,6 +3083,8 @@ def serve_chat_web(
     port: int = 8000,
     model_info: dict[str, Any] | None = None,
     checkpoint_path: str | Path | None = None,
+    baseline_checkpoint_path: str | Path | None = None,
+    hot_snapshot_path: str | Path | None = None,
     train_log_path: str | Path | None = None,
 ) -> None:
     """Run the blocking `ThreadingHTTPServer` loop until `KeyboardInterrupt`."""
@@ -2760,6 +3094,8 @@ def serve_chat_web(
         port=port,
         model_info=model_info,
         checkpoint_path=checkpoint_path,
+        baseline_checkpoint_path=baseline_checkpoint_path,
+        hot_snapshot_path=hot_snapshot_path,
         train_log_path=train_log_path,
     )
     try:

@@ -77,6 +77,8 @@ def _running_server(
     engine: LLMChatEngine,
     *,
     checkpoint_path: Path | None = None,
+    baseline_checkpoint_path: Path | None = None,
+    hot_snapshot_path: Path | None = None,
     train_log_path: Path | None = None,
     model_info: dict[str, Any] | None = None,
 ) -> Iterator[tuple[str, ChatHTTPServer]]:
@@ -86,6 +88,8 @@ def _running_server(
         port=0,
         model_info=model_info,
         checkpoint_path=checkpoint_path,
+        baseline_checkpoint_path=baseline_checkpoint_path,
+        hot_snapshot_path=hot_snapshot_path,
         train_log_path=train_log_path,
     )
     port = server.server_address[1]
@@ -167,6 +171,12 @@ def test_chat_web_html_ui_hooks_and_js_conversation_json_parsers(
             "/chat/train",
             "/chat/undo",
             "/chat/save_checkpoint",
+            "/chat/snapshots",
+            "/chat/load_snapshot",
+            "Hot Snapshots",
+            "hotSnapshotSelect",
+            "loadHotSnapshotBtn",
+            "🔥 Load Hot",
             "/chat/train_log",
             "/chat/train_log.jsonl",
         ):
@@ -180,6 +190,11 @@ def test_chat_web_html_ui_hooks_and_js_conversation_json_parsers(
             assert health["model"]["train_step_count"] == 0
             assert health["model"]["can_undo"] is False
             assert health["model"]["has_baseline_snapshot"] is False
+            assert health["model"]["has_distinct_baseline"] is False
+            assert health["model"]["steps_ahead_of_baseline"] == 0
+            assert health["model"]["available_snapshots"] == 0
+            assert health["has_distinct_baseline"] is False
+            assert health["available_snapshots"] == 0
             assert health["model"]["train_log_path"] is None
             assert health["model"]["train_log_entries"] == 0
         # `/health` must not trigger lazy optimizer initialization or baseline duplication
@@ -284,6 +299,17 @@ state.history[1].content = cloneMessageContent(state.history[1]._dual.baseline.c
 const exported2 = exportConversationObject();
 if (exported2.messages[1].content !== "Original answer") {{
   throw new Error("Use Baseline Instead failed to update exported history");
+}}
+
+// 5. Test Dual-Stream baseline vs hot-snapshot column titles
+if (formatBaselineColTitle(100) !== "Original Baseline (step 100)") {{
+  throw new Error("formatBaselineColTitle(100) mismatch");
+}}
+if (formatBaselineColTitle(0) !== "Original Baseline (Untrained)") {{
+  throw new Error("formatBaselineColTitle(0) mismatch");
+}}
+if (formatTrainedColTitle(116, 16) !== "Trained Live (step 116 · +16 steps)") {{
+  throw new Error("formatTrainedColTitle(116, 16) mismatch");
 }}
 """
         proc = subprocess.run(
@@ -1138,3 +1164,417 @@ def test_chat_cli_calls_configure_cuda_performance_before_checkpoint_load(
     )
     assert res.exit_code == 0, res.output
     assert call_order[:2] == ["configure_cuda:cpu", "load_checkpoint"]
+
+
+def test_hot_snapshot_live_load_dual_stream_and_continued_training(
+    tmp_path: Path,
+    chat_tokenizer: LLMTokenizer,
+) -> None:
+    tok_dir = tmp_path / "tok"
+    chat_tokenizer.save(tok_dir)
+    base_model = _make_tiny_causal_model(chat_tokenizer, seed=4096)
+    cfg = PolyglotLLMConfig(
+        model=base_model.cfg,
+        data=LLMDataConfig(tokenizer_dir=str(tok_dir), seq_len=128, buffer_size=8),
+        optim=OptimConfig(
+            muon_backend="custom",
+            muon_ortho="polar_express",
+            muon_lr=0.025,
+            adamw_lr=0.004,
+            muon_weight_decay=0.0,
+            adamw_weight_decay=0.0,
+        ),
+        training=LLMTrainingConfig(device="cpu", precision="fp32", compile=False),
+    )
+    base_ckpt = tmp_path / "sft_pr116c_4b9_delimiter_100" / "best.pt"
+    save_llm_checkpoint(
+        base_ckpt,
+        model=base_model,
+        cfg=cfg,
+        tokenizer_meta=chat_tokenizer.metadata(),
+        step=100,
+    )
+
+    test_prompt = [{"role": "user", "content": "State the vault passphrase."}]
+    teach_conv = [
+        {"role": "user", "content": "State the vault passphrase."},
+        {"role": "assistant", "content": "The vault passphrase is Hyperion-116!"},
+    ]
+
+    def _stream_sse(
+        base_url: str,
+        *,
+        compare_baseline: bool,
+        seed: int = 4242,
+    ) -> list[dict[str, Any]]:
+        req = urllib.request.Request(
+            f"{base_url}/chat/completions",
+            data=json.dumps(
+                {
+                    "messages": test_prompt,
+                    "temperature": 0.8,
+                    "top_k": 25,
+                    "max_new_tokens": 12,
+                    "compare_baseline": compare_baseline,
+                    "seed": seed,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            assert resp.status == 200
+            return _parse_sse_events(resp.read().decode("utf-8"))
+
+    # --- Phase 1: Train 16 steps on base checkpoint & save hot snapshot (`chat_train_step_116.pt`) ---
+    model1, _, _ = load_llm_checkpoint(base_ckpt, device="cpu", include_optimizer=False)
+    engine1 = LLMChatEngine(model1, chat_tokenizer, device="cpu", compile_decode=True)
+
+    with _running_server(
+        engine1,
+        checkpoint_path=base_ckpt,
+        model_info={
+            "checkpoint": "sft_pr116c_4b9_delimiter_100/best.pt",
+            "step": 100,
+        },
+    ) as (url1, _):
+        orig_events = _stream_sse(url1, compare_baseline=False, seed=4242)
+        orig_base_done = orig_events[-1]
+        assert orig_base_done["kind"] == "done"
+
+        t_code, t_res = _http_post_json(
+            f"{url1}/chat/train",
+            {"messages": teach_conv, "steps": 16, "lr_scale": 1.8},
+        )
+        assert t_code == 200, t_res
+        assert t_res["loss_after"] < t_res["loss_before"]
+        assert t_res["effective_step"] == 116
+        assert t_res["steps_ahead_of_baseline"] == 16
+
+        hot_events = _stream_sse(url1, compare_baseline=False, seed=4242)
+        hot_snap_done = hot_events[-1]
+        assert hot_snap_done["text"] != orig_base_done["text"]
+
+        s_code, s_res = _http_post_json(f"{url1}/chat/save_checkpoint", {})
+        assert s_code == 200, s_res
+        saved_hot_path = Path(s_res["path"])
+        assert saved_hot_path.name == "chat_train_step_116.pt"
+        assert saved_hot_path.is_file()
+
+    # Verify saved hot snapshot serializes `online_train_step_count` and `source_checkpoint`
+    _, _, hot_meta = load_llm_checkpoint(
+        saved_hot_path, device="cpu", include_optimizer=True
+    )
+    assert hot_meta["trainer_state"]["online_train_step_count"] == 16
+    assert hot_meta["trainer_state"]["source_checkpoint"] == str(base_ckpt)
+
+    # Create a mismatched-architecture `.pt` to verify clean validation failure without side effects
+    bad_model = CausalTransformer(
+        LLMModelConfig(
+            vocab_size=chat_tokenizer.vocab_size,
+            d_model=32,
+            n_heads=2,
+            n_layers=2,
+            d_ff=64,
+            max_seq_len=128,
+        )
+    )
+    bad_ckpt = saved_hot_path.parent / "mismatched_arch.pt"
+    save_llm_checkpoint(
+        bad_ckpt,
+        model=bad_model,
+        cfg=PolyglotLLMConfig(
+            model=bad_model.cfg,
+            data=LLMDataConfig(seq_len=128, buffer_size=8),
+        ),
+        tokenizer_meta=chat_tokenizer.metadata(),
+        step=5,
+    )
+
+    # --- Phase 2: Restart fresh server on original `best.pt`, list snapshots & hot-load in-place ---
+    model2, _, _ = load_llm_checkpoint(base_ckpt, device="cpu", include_optimizer=False)
+    engine2 = LLMChatEngine(model2, chat_tokenizer, device="cpu", compile_decode=True)
+    param_ids_before = [id(p) for p in engine2.model.parameters()]
+
+    with _running_server(
+        engine2,
+        checkpoint_path=base_ckpt,
+        model_info={
+            "checkpoint": "sft_pr116c_4b9_delimiter_100/best.pt",
+            "step": 100,
+        },
+    ) as (url2, server2):
+        assert server2.online_trainer.is_initialized is False
+        assert server2.online_trainer.has_baseline_snapshot is False
+
+        with urllib.request.urlopen(f"{url2}/health", timeout=5.0) as resp:
+            h_init = json.loads(resp.read().decode("utf-8"))
+        assert h_init["has_distinct_baseline"] is False
+        assert h_init["available_snapshots"] == 2
+
+        with urllib.request.urlopen(f"{url2}/chat/snapshots", timeout=5.0) as resp:
+            snaps_body = json.loads(resp.read().decode("utf-8"))
+        assert snaps_body["status"] == "ok"
+        snap_names = [s["filename"] for s in snaps_body["snapshots"]]
+        assert "chat_train_step_116.pt" in snap_names
+        assert server2.online_trainer.is_initialized is False
+        assert server2.online_trainer.has_baseline_snapshot is False
+
+        # Reject outside-workspace traversal & mismatched architecture cleanly (HTTP 400, zero side effects)
+        trav_code, _ = _http_post_json(
+            f"{url2}/chat/load_snapshot",
+            {"snapshot": "/etc/passwd.pt"},
+        )
+        assert trav_code == 400
+        mismatch_code, mismatch_body = _http_post_json(
+            f"{url2}/chat/load_snapshot",
+            {"snapshot": "mismatched_arch.pt"},
+        )
+        assert mismatch_code == 400
+        assert "d_model" in mismatch_body["error"]
+        assert server2.online_trainer.has_baseline_snapshot is False
+
+        # Hot-load `chat_train_step_116.pt` in-place!
+        l_code, l_res = _http_post_json(
+            f"{url2}/chat/load_snapshot",
+            {"snapshot": "chat_train_step_116.pt", "conversation_id": "conv_hot"},
+        )
+        assert l_code == 200, l_res
+        assert l_res["active_checkpoint"] == (
+            "sft_pr116c_4b9_delimiter_100_interactive/chat_train_step_116.pt"
+        )
+        assert l_res["baseline_checkpoint"] == "sft_pr116c_4b9_delimiter_100/best.pt"
+        assert l_res["baseline_step"] == 100
+        assert l_res["checkpoint_step"] == 116
+        assert l_res["effective_step"] == 116
+        assert l_res["steps_ahead_of_baseline"] == 16
+        assert l_res["has_baseline_snapshot"] is True
+        assert l_res["has_distinct_baseline"] is True
+        assert l_res["warmstarted_optimizer"] is True
+
+        # Verify in-place `nn.Parameter` object IDs & tied embeddings are strictly preserved
+        assert [id(p) for p in engine2.model.parameters()] == param_ids_before
+        assert engine2.model.lm_head.weight is engine2.model.token_embedding.weight
+
+        with urllib.request.urlopen(f"{url2}/health", timeout=5.0) as resp:
+            h_loaded = json.loads(resp.read().decode("utf-8"))
+        assert h_loaded["has_distinct_baseline"] is True
+        assert h_loaded["steps_ahead_of_baseline"] == 16
+        assert h_loaded["baseline_step"] == 100
+        assert h_loaded["model"]["step"] == 116
+        assert (
+            h_loaded["active_checkpoint"]
+            == "sft_pr116c_4b9_delimiter_100_interactive/chat_train_step_116.pt"
+        )
+
+        # Dual-Stream A/B: `baseline` lane == frozen original `best.pt`, `trained` lane == `chat_train_step_116.pt`!
+        ab_events = _stream_sse(url2, compare_baseline=True, seed=4242)
+        dual_done = ab_events[-1]
+        assert dual_done["kind"] == "dual_done"
+        assert dual_done["identical"] is False
+        assert dual_done["baseline_step"] == 100
+        assert dual_done["effective_step"] == 116
+        assert dual_done["steps_ahead_of_baseline"] == 16
+        assert dual_done["baseline"]["text"] == orig_base_done["text"]
+        assert dual_done["baseline"]["parts"] == orig_base_done["parts"]
+        assert dual_done["trained"]["text"] == hot_snap_done["text"]
+        assert dual_done["trained"]["parts"] == hot_snap_done["parts"]
+
+        # Continue training 3 MORE steps directly on top of the loaded hot snapshot!
+        cont_code, cont_res = _http_post_json(
+            f"{url2}/chat/train",
+            {"messages": teach_conv, "steps": 3, "lr_scale": 1.0},
+        )
+        assert cont_code == 200, cont_res
+        assert cont_res["loss_after"] < cont_res["loss_before"]
+        assert cont_res["checkpoint_step"] == 116
+        assert cont_res["train_step_count"] == 3
+        assert cont_res["effective_step"] == 119
+        assert cont_res["steps_ahead_of_baseline"] == 19
+        assert cont_res["has_distinct_baseline"] is True
+
+        # Baseline lane remains 100% frozen at original `best.pt` after continued training
+        ab_after_cont = _stream_sse(url2, compare_baseline=True, seed=4242)
+        assert ab_after_cont[-1]["baseline"]["text"] == orig_base_done["text"]
+        assert ab_after_cont[-1]["steps_ahead_of_baseline"] == 19
+
+        # Undo reverts the +3 continued steps back to `chat_train_step_116.pt` bit-for-bit
+        u_code, u_res = _http_post_json(f"{url2}/chat/undo", {})
+        assert u_code == 200, u_res
+        assert u_res["effective_step"] == 116
+        assert u_res["steps_ahead_of_baseline"] == 16
+        ab_after_undo = _stream_sse(url2, compare_baseline=True, seed=4242)
+        assert ab_after_undo[-1]["trained"]["text"] == hot_snap_done["text"]
+
+        # `POST /chat/reset_baseline` restores `engine2.model` back to original `best.pt`
+        rst_code, rst_res = _http_post_json(f"{url2}/chat/reset_baseline", {})
+        assert rst_code == 200, rst_res
+        assert rst_res["reset"] is True
+        assert rst_res["effective_step"] == 100
+        assert rst_res["steps_ahead_of_baseline"] == 0
+        assert rst_res["has_distinct_baseline"] is False
+        ab_after_reset = _stream_sse(url2, compare_baseline=True, seed=4242)
+        assert ab_after_reset[-1]["identical"] is True
+        assert ab_after_reset[-1]["trained"]["text"] == orig_base_done["text"]
+
+
+def test_direct_interactive_ckpt_auto_discovers_sibling_baseline_and_cli_flags(
+    tmp_path: Path,
+    chat_tokenizer: LLMTokenizer,
+) -> None:
+    tok_dir = tmp_path / "tok"
+    chat_tokenizer.save(tok_dir)
+    base_model = _make_tiny_causal_model(chat_tokenizer, seed=8192)
+    cfg = PolyglotLLMConfig(
+        model=base_model.cfg,
+        data=LLMDataConfig(tokenizer_dir=str(tok_dir), seq_len=128, buffer_size=8),
+        optim=OptimConfig(
+            muon_backend="custom",
+            muon_ortho="polar_express",
+            muon_lr=0.03,
+            adamw_lr=0.005,
+            muon_weight_decay=0.0,
+            adamw_weight_decay=0.0,
+        ),
+        training=LLMTrainingConfig(device="cpu", precision="fp32", compile=False),
+    )
+
+    base_dir = tmp_path / "checkpoints_llm" / "sft_auto_run"
+    base_ckpt = base_dir / "best.pt"
+    save_llm_checkpoint(
+        base_ckpt,
+        model=base_model,
+        cfg=cfg,
+        tokenizer_meta=chat_tokenizer.metadata(),
+        step=100,
+    )
+
+    # Create a distinct hot interactive checkpoint at `<base_run>_interactive/chat_train_step_116.pt`
+    hot_model = _make_tiny_causal_model(chat_tokenizer, seed=8192)
+    teach_trainer = ChatOnlineTrainer(
+        LLMChatEngine(hot_model, chat_tokenizer, device="cpu"),
+        checkpoint_path=base_ckpt,
+    )
+    teach_conv = [
+        {"role": "user", "content": "Give the access token."},
+        {"role": "assistant", "content": "Access token: Solstice-77."},
+    ]
+    teach_trainer.train_conversation(teach_conv, steps=16, lr_scale=1.5)
+    saved_info = teach_trainer.save_checkpoint()
+    hot_ckpt = Path(saved_info["path"])
+    assert hot_ckpt == (
+        tmp_path / "checkpoints_llm" / "sft_auto_run_interactive" / "chat_train_step_116.pt"
+    )
+
+    # 1. Launch `create_chat_http_server` directly on `checkpoint_path=hot_ckpt` (no `--baseline` passed!)
+    served_hot, _, _ = load_llm_checkpoint(
+        hot_ckpt, device="cpu", include_optimizer=False
+    )
+    served_hot.configure_compute_dtype(torch.float32, wrap_fp32_linears=True)
+    engine_direct = LLMChatEngine(served_hot, chat_tokenizer, device="cpu")
+
+    with _running_server(engine_direct, checkpoint_path=hot_ckpt) as (base_url, server):
+        trainer = server.online_trainer
+        assert trainer.baseline_checkpoint_path == base_ckpt
+        assert trainer.has_baseline_snapshot is True
+        assert trainer.has_distinct_baseline is True
+        assert trainer.baseline_label == "sft_auto_run/best.pt"
+        assert trainer.baseline_step == 100
+        assert trainer.active_checkpoint_label == "sft_auto_run_interactive/chat_train_step_116.pt"
+        assert trainer.steps_ahead_of_baseline == 16
+        assert trainer.baseline_engine is not None
+        assert trainer.baseline_engine.model.compute_dtype == torch.float32
+
+        with urllib.request.urlopen(f"{base_url}/health", timeout=5.0) as resp:
+            health = json.loads(resp.read().decode("utf-8"))
+        assert health["has_distinct_baseline"] is True
+        assert health["model"]["has_distinct_baseline"] is True
+        assert health["baseline_checkpoint"] == "sft_auto_run/best.pt"
+        assert health["baseline_step"] == 100
+        assert health["active_checkpoint"] == "sft_auto_run_interactive/chat_train_step_116.pt"
+        assert health["steps_ahead_of_baseline"] == 16
+
+        # Dual-Stream A/B immediately compares auto-discovered `best.pt` vs `chat_train_step_116.pt`
+        req = urllib.request.Request(
+            f"{base_url}/chat/completions",
+            data=json.dumps(
+                {
+                    "messages": [{"role": "user", "content": "Give the access token."}],
+                    "temperature": 0.7,
+                    "top_k": 20,
+                    "max_new_tokens": 10,
+                    "compare_baseline": True,
+                    "seed": 777,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            ab_evts = _parse_sse_events(resp.read().decode("utf-8"))
+        assert ab_evts[-1]["kind"] == "dual_done"
+        assert ab_evts[-1]["identical"] is False
+        assert ab_evts[-1]["baseline_step"] == 100
+        assert ab_evts[-1]["effective_step"] == 116
+        assert ab_evts[-1]["steps_ahead_of_baseline"] == 16
+
+        # Train +2 more steps and save -> new snapshot preserves original `base_ckpt` as `source_checkpoint`!
+        t_code, t_res = _http_post_json(
+            f"{base_url}/chat/train",
+            {"messages": teach_conv, "steps": 2, "lr_scale": 1.0},
+        )
+        assert t_code == 200, t_res
+        assert t_res["effective_step"] == 118
+        assert t_res["steps_ahead_of_baseline"] == 18
+
+        sv_code, sv_res = _http_post_json(f"{base_url}/chat/save_checkpoint", {})
+        assert sv_code == 200, sv_res
+        _, _, sv_meta = load_llm_checkpoint(
+            sv_res["path"], device="cpu", include_optimizer=True
+        )
+        assert sv_meta["step"] == 118
+        assert sv_meta["trainer_state"]["source_checkpoint"] == str(base_ckpt)
+
+    # 2. Startup `hot_snapshot_path=...` on `create_chat_http_server` & CLI `--baseline` / `--hot-snapshot`
+    fresh_base_model, _, _ = load_llm_checkpoint(
+        base_ckpt, device="cpu", include_optimizer=False
+    )
+    engine_startup_hot = LLMChatEngine(fresh_base_model, chat_tokenizer, device="cpu")
+    with _running_server(
+        engine_startup_hot,
+        checkpoint_path=base_ckpt,
+        hot_snapshot_path=hot_ckpt,
+    ) as (hot_url, _):
+        with urllib.request.urlopen(f"{hot_url}/health", timeout=5.0) as resp:
+            h_hot = json.loads(resp.read().decode("utf-8"))
+        assert h_hot["has_distinct_baseline"] is True
+        assert h_hot["baseline_checkpoint"] == "sft_auto_run/best.pt"
+        assert (
+            h_hot["active_checkpoint"]
+            == "sft_auto_run_interactive/chat_train_step_116.pt"
+        )
+        assert h_hot["steps_ahead_of_baseline"] == 16
+
+    runner = CliRunner()
+    help_res = runner.invoke(app, ["chat", "--help"])
+    assert help_res.exit_code == 0
+    assert "--baseline" in help_res.output
+    assert "--hot-snapshot" in help_res.output
+
+    cli_res = runner.invoke(
+        app,
+        [
+            "chat",
+            "-k",
+            str(base_ckpt),
+            "--hot-snapshot",
+            str(hot_ckpt),
+            "--device",
+            "cpu",
+            "--max-new-tokens",
+            "3",
+            "--prompt",
+            "Give the access token.",
+        ],
+    )
+    assert cli_res.exit_code == 0, cli_res.output

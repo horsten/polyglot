@@ -35,6 +35,7 @@ from polyglot.llm.chat import (
     evaluate_chatcore,
     format_model_arch_summary,
 )
+from polyglot.llm.chat_train import ChatOnlineTrainer
 from polyglot.llm.chat_web import serve_chat_web
 from polyglot.llm.checkpoint import load_llm_checkpoint
 from polyglot.llm.config import default_llm_canaries, load_llm_config, parse_token_count
@@ -1272,6 +1273,20 @@ def chat_cmd(
         Path,
         typer.Option("--checkpoint", "-k", help="Trained SFT/Chat Causal LLM .pt checkpoint."),
     ],
+    baseline: Annotated[
+        Path | None,
+        typer.Option(
+            "--baseline",
+            help="Optional frozen baseline .pt checkpoint for Dual-Stream A/B comparison (auto-discovered when -k is inside <run>_interactive/).",
+        ),
+    ] = None,
+    hot_snapshot: Annotated[
+        Path | None,
+        typer.Option(
+            "--hot-snapshot",
+            help="Optional hot interactive .pt snapshot to load in-place on top of -k at startup (freezing -k as Original Baseline).",
+        ),
+    ] = None,
     device: Annotated[
         str | None,
         typer.Option(
@@ -1322,6 +1337,8 @@ def chat_cmd(
 ) -> None:
     """Interactive terminal chat (or `--web` HTTP/SSE chat app) with live Python calculator tool."""
     ckpt_path = _require_checkpoint(checkpoint)
+    baseline_path = _require_checkpoint(baseline) if baseline is not None else None
+    hot_path = _require_checkpoint(hot_snapshot) if hot_snapshot is not None else None
     dev_spec = device if device is not None else _default_chat_device_spec()
     resolved_dev = resolve_device(dev_spec)
     configure_cuda_performance(resolved_dev)
@@ -1360,9 +1377,15 @@ def chat_cmd(
                 / "online_train_log.jsonl"
             )
         )
+        extra_lines = ""
+        if baseline_path is not None:
+            extra_lines += f"[bold cyan]Baseline:[/bold cyan] {baseline_path.parent.name}/{baseline_path.name}\n"
+        if hot_path is not None:
+            extra_lines += f"[bold cyan]Hot Snapshot:[/bold cyan] {hot_path.parent.name}/{hot_path.name}\n"
         console.print(
             Panel(
                 f"[bold cyan]Model:[/bold cyan] {ckpt_label} ({arch_summary}, step={ckpt_step:,})\n"
+                f"{extra_lines}"
                 f"[bold cyan]Device:[/bold cyan] {resolved_dev} ({precision}) | max_seq_len={engine.max_seq_len}\n"
                 f"[bold cyan]Train Log:[/bold cyan] {eff_log_hint}\n"
                 f"[bold green]Web UI:[/bold green] {url}  (Press Ctrl+C to stop)",
@@ -1375,6 +1398,8 @@ def chat_cmd(
             host=host,
             port=port,
             checkpoint_path=ckpt_path,
+            baseline_checkpoint_path=baseline_path,
+            hot_snapshot_path=hot_path,
             train_log_path=train_log,
             model_info={
                 "checkpoint": ckpt_label,
@@ -1390,6 +1415,18 @@ def chat_cmd(
             },
         )
         return
+
+    if hot_path is not None:
+        cli_trainer = ChatOnlineTrainer(
+            engine,
+            checkpoint_path=ckpt_path,
+            baseline_checkpoint_path=baseline_path,
+            train_log_path=train_log,
+            initial_step=ckpt_step,
+        )
+        cli_trainer.load_hot_snapshot(hot_path, allow_external_path=True)
+        ckpt_label = cli_trainer.active_checkpoint_label or ckpt_label
+        ckpt_step = int(cli_trainer.checkpoint_step)
 
     cur_temp = float(temperature)
     cur_top_k = int(top_k)

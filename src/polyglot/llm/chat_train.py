@@ -13,15 +13,18 @@ from collections.abc import Sequence
 import copy
 from dataclasses import replace as dc_replace
 import datetime as dt
+import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import time
-from typing import Any, Literal
+from typing import Any, Literal, cast
 import uuid
 
 import torch
+import torch._weights_only_unpickler as _weights_only_unpickler
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -108,6 +111,154 @@ def _sanitize_filename_stem(raw_name: str | None, *, default_stem: str) -> str:
     if not sanitized or sanitized in (".", ".."):
         raise ValueError(f"Invalid checkpoint filename: {raw_name!r}")
     return sanitized
+
+
+def _format_checkpoint_label(path: Path | None) -> str:
+    if path is None:
+        return ""
+    parent_name = path.parent.name
+    if parent_name and parent_name not in (".", ".."):
+        return f"{parent_name}/{path.name}"
+    if path.exists():
+        resolved = path.resolve()
+        if resolved.parent.name:
+            return f"{resolved.parent.name}/{resolved.name}"
+    return path.name
+
+
+def _models_config_match(a: LLMModelConfig, b: LLMModelConfig) -> bool:
+    """Return True when two `LLMModelConfig` instances have identical tensor shapes & topology."""
+    return (
+        int(a.vocab_size) == int(b.vocab_size)
+        and int(a.d_model) == int(b.d_model)
+        and int(a.n_heads) == int(b.n_heads)
+        and int(a.effective_kv_heads) == int(b.effective_kv_heads)
+        and int(a.n_layers) == int(b.n_layers)
+        and int(a.n_loops) == int(b.n_loops)
+        and int(a.ffn_extra_loops) == int(b.ffn_extra_loops)
+        and int(a.d_ff) == int(b.d_ff)
+        and a.ffn_type == b.ffn_type
+        and a.norm_type == b.norm_type
+        and a.pos_encoding == b.pos_encoding
+        and bool(a.bias) == bool(b.bias)
+        and bool(a.tie_embeddings) == bool(b.tie_embeddings)
+        and bool(a.scale_embeddings) == bool(b.scale_embeddings)
+    )
+
+
+def _describe_model_config_mismatch(expected: LLMModelConfig, actual: LLMModelConfig) -> str:
+    diffs: list[str] = []
+    for attr in (
+        "vocab_size",
+        "d_model",
+        "n_heads",
+        "effective_kv_heads",
+        "n_layers",
+        "n_loops",
+        "ffn_extra_loops",
+        "d_ff",
+        "ffn_type",
+        "norm_type",
+        "pos_encoding",
+        "bias",
+        "tie_embeddings",
+        "scale_embeddings",
+    ):
+        v_exp = getattr(expected, attr)
+        v_act = getattr(actual, attr)
+        if v_exp != v_act:
+            diffs.append(f"{attr}: expected {v_exp!r}, got {v_act!r}")
+    return ", ".join(diffs) if diffs else "unknown model config mismatch"
+
+
+def _peek_llm_checkpoint_header(path: Path) -> dict[str, Any]:
+    """Read scalar header (`step`, `config`, `trainer_state`) from `data.pkl` without loading tensors."""
+    try:
+        reader: Any = cast(Any, torch._C.PyTorchFileReader(os.fspath(path)))
+        meta_cache: dict[str, Any] = {}
+
+        def _persistent_load_meta(pid: Any) -> Any:
+            if not isinstance(pid, tuple) or len(pid) < 5:
+                raise RuntimeError("Unexpected checkpoint storage tuple")
+            storage_type, key, _location, numel = pid[1], pid[2], pid[3], pid[4]
+            cached = meta_cache.get(key)
+            if cached is not None:
+                return cached
+            dtype: torch.dtype = (
+                torch.uint8 if storage_type is torch.UntypedStorage else storage_type.dtype
+            )
+            nbytes = int(numel) * int(dtype.itemsize)
+            meta_u = torch.UntypedStorage(nbytes, device="meta")
+            ts = torch.storage.TypedStorage(wrap_storage=meta_u, dtype=dtype, _internal=True)
+            meta_cache[key] = ts
+            return ts
+
+        with torch.serialization.safe_globals([bytes]):
+            unpickler: Any = _weights_only_unpickler.Unpickler(
+                io.BytesIO(reader.get_record("data.pkl"))
+            )
+            unpickler.persistent_load = _persistent_load_meta
+            try:
+                payload: dict[str, Any] = unpickler.load()
+            finally:
+                unpickler.persistent_load = None
+
+        raw_cfg = payload.get("config")
+        parsed_cfg = (
+            PolyglotLLMConfig.from_dict(raw_cfg) if isinstance(raw_cfg, dict) else None
+        )
+        raw_ts = payload.get("trainer_state")
+        clean_ts = (
+            {
+                str(k): v
+                for k, v in raw_ts.items()
+                if v is None or isinstance(v, (bool, int, float, str))
+            }
+            if isinstance(raw_ts, dict)
+            else {}
+        )
+        return {
+            "step": int(payload.get("step", 0)),
+            "config": parsed_cfg,
+            "trainer_state": clean_ts,
+        }
+    except Exception:
+        return {}
+
+
+@torch.no_grad()
+def _match_baseline_model_dtype_and_device(
+    baseline_model: CausalTransformer,
+    ref_model: nn.Module,
+    *,
+    device: torch.device,
+) -> CausalTransformer:
+    """Configure a freshly loaded `baseline_model` to match `ref_model`'s exact compute dtype & device."""
+    unwrapped: Any = getattr(ref_model, "_orig_mod", ref_model)
+    has_explicit_linear = any(
+        isinstance(m, ExplicitLinear) for m in unwrapped.modules()
+    )
+    ref_params = list(unwrapped.parameters())
+    first_float_p = next((p for p in ref_params if p.is_floating_point()), None)
+    if (
+        first_float_p is not None
+        and first_float_p.dtype in (torch.bfloat16, torch.float16)
+        and not has_explicit_linear
+    ):
+        baseline_model.to(device=device, dtype=first_float_p.dtype)
+    else:
+        baseline_model.to(device=device)
+
+    ref_compute_dtype = getattr(unwrapped, "compute_dtype", None)
+    if ref_compute_dtype is not None or has_explicit_linear:
+        baseline_model.configure_compute_dtype(
+            ref_compute_dtype,
+            wrap_fp32_linears=has_explicit_linear,
+        )
+
+    baseline_model.requires_grad_(False)
+    baseline_model.eval()
+    return baseline_model
 
 
 def _clone_messages_for_log(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -216,12 +367,21 @@ class ChatOnlineTrainer:
         engine: LLMChatEngine,
         *,
         checkpoint_path: str | Path | None = None,
+        baseline_checkpoint_path: str | Path | None = None,
         train_log_path: str | Path | None = None,
         session_id: str | None = None,
+        initial_step: int | None = None,
     ) -> None:
         self.engine: LLMChatEngine = engine
         self.checkpoint_path: Path | None = (
             Path(checkpoint_path) if checkpoint_path is not None else None
+        )
+        self.active_checkpoint_path: Path | None = self.checkpoint_path
+        self.active_checkpoint_label: str = _format_checkpoint_label(self.checkpoint_path)
+        self.baseline_checkpoint_path: Path | None = (
+            Path(baseline_checkpoint_path)
+            if baseline_checkpoint_path is not None
+            else None
         )
         self.baseline_engine: LLMChatEngine | None = None
 
@@ -255,7 +415,22 @@ class ChatOnlineTrainer:
         self._adamw_decay_indices: list[int] = []
         self._token_bytes: torch.Tensor | None = None
 
-        self.checkpoint_step: int = 0
+        self.checkpoint_step: int = int(initial_step or 0)
+        self._loaded_online_step_offset: int = 0
+        if self.checkpoint_path is not None and self.checkpoint_path.is_file():
+            hdr = _peek_llm_checkpoint_header(self.checkpoint_path)
+            if "step" in hdr:
+                self.checkpoint_step = int(hdr["step"])
+            ts_hdr = hdr.get("trainer_state")
+            if isinstance(ts_hdr, dict):
+                self._loaded_online_step_offset = int(
+                    ts_hdr.get(
+                        "online_train_step_count",
+                        ts_hdr.get("interactive_train_steps", 0),
+                    )
+                    or 0
+                )
+
         self.train_step_count: int = 0
         self.epoch: int = 1
         self.tokens_seen: int = 0
@@ -285,6 +460,85 @@ class ChatOnlineTrainer:
         # Single-level bounded (depth-1) Undo snapshot stored in host RAM
         self._undo_snapshot: dict[str, Any] | None = None
 
+        # Auto-discover sibling base checkpoint when `-k` lives inside `<base_name>_interactive/`
+        if self.baseline_checkpoint_path is None and self.checkpoint_path is not None:
+            self.baseline_checkpoint_path = self._auto_discover_sibling_baseline(
+                self.checkpoint_path
+            )
+
+        self.baseline_label: str = self.active_checkpoint_label
+        self.baseline_step: int = int(self.checkpoint_step)
+        if self.baseline_checkpoint_path is not None:
+            if not self.baseline_checkpoint_path.is_file():
+                raise FileNotFoundError(
+                    f"Baseline checkpoint not found: {self.baseline_checkpoint_path}"
+                )
+            self._load_explicit_baseline_engine(self.baseline_checkpoint_path)
+
+    def _auto_discover_sibling_baseline(self, ckpt_path: Path) -> Path | None:
+        parent_dir = ckpt_path.parent
+        if (not parent_dir.name or parent_dir.name in (".", "..")) and ckpt_path.exists():
+            parent_dir = ckpt_path.resolve().parent
+        parent_name = parent_dir.name
+        suffix = "_interactive"
+        if not (parent_name.endswith(suffix) and len(parent_name) > len(suffix)):
+            return None
+
+        base_name = parent_name[: -len(suffix)]
+        sibling_dir = parent_dir.parent / base_name
+        if not sibling_dir.is_dir():
+            return None
+
+        engine_mcfg = getattr(self.engine.model, "cfg", None)
+        ckpt_resolved = ckpt_path.resolve() if ckpt_path.exists() else None
+
+        for cand_name in ("best.pt", "latest.pt"):
+            cand = sibling_dir / cand_name
+            if not cand.is_file():
+                continue
+            if ckpt_resolved is not None and cand.resolve() == ckpt_resolved:
+                continue
+            hdr = _peek_llm_checkpoint_header(cand)
+            cand_cfg = hdr.get("config")
+            if isinstance(engine_mcfg, LLMModelConfig):
+                if not (
+                    isinstance(cand_cfg, PolyglotLLMConfig)
+                    and _models_config_match(engine_mcfg, cand_cfg.model)
+                ):
+                    continue
+            return cand
+        return None
+
+    def _load_explicit_baseline_engine(self, baseline_path: Path) -> None:
+        with torch.inference_mode(False), torch.no_grad():
+            baseline_model, base_cfg, base_meta = load_llm_checkpoint(
+                baseline_path,
+                device="cpu",
+                include_optimizer=False,
+            )
+            engine_mcfg = getattr(self.engine.model, "cfg", None)
+            if isinstance(engine_mcfg, LLMModelConfig) and not _models_config_match(
+                engine_mcfg, base_cfg.model
+            ):
+                mismatch = _describe_model_config_mismatch(engine_mcfg, base_cfg.model)
+                raise ValueError(
+                    f"Baseline checkpoint {baseline_path} is incompatible with active model ({mismatch})."
+                )
+            _match_baseline_model_dtype_and_device(
+                baseline_model,
+                self.engine.model,
+                device=self.engine.device,
+            )
+            self.baseline_engine = LLMChatEngine(
+                baseline_model,
+                self.engine.tokenizer,
+                device=self.engine.device,
+                precision=self.engine.precision,
+                compile_decode=self.engine.compile_decode,
+            )
+            self.baseline_label = _format_checkpoint_label(baseline_path)
+            self.baseline_step = int(base_meta.get("step", 0))
+
     @property
     def is_initialized(self) -> bool:
         return self._initialized
@@ -300,6 +554,40 @@ class ChatOnlineTrainer:
     @property
     def has_baseline_snapshot(self) -> bool:
         return self.baseline_engine is not None
+
+    @property
+    def steps_ahead_of_baseline(self) -> int:
+        if not self.has_baseline_snapshot:
+            return int(self.train_step_count)
+        diff = int(self.effective_step) - int(self.baseline_step)
+        if diff > 0:
+            return max(int(self.train_step_count), diff)
+        fallback_online = int(self._loaded_online_step_offset) + int(self.train_step_count)
+        if (
+            int(self.effective_step) == int(self.baseline_step)
+            and self.active_checkpoint_label != self.baseline_label
+            and fallback_online > 0
+        ):
+            return max(int(self.train_step_count), fallback_online)
+        return max(0, int(self.train_step_count), diff)
+
+    @property
+    def has_distinct_baseline(self) -> bool:
+        if not self.has_baseline_snapshot:
+            return False
+        if self.train_step_count > 0:
+            return True
+        if self.active_checkpoint_label != self.baseline_label:
+            return True
+        if (
+            self.active_checkpoint_path is not None
+            and self.baseline_checkpoint_path is not None
+            and self.active_checkpoint_path.exists()
+            and self.baseline_checkpoint_path.exists()
+            and self.active_checkpoint_path.resolve() != self.baseline_checkpoint_path.resolve()
+        ):
+            return True
+        return False
 
     @property
     def train_log_path_str(self) -> str | None:
@@ -333,6 +621,11 @@ class ChatOnlineTrainer:
                     precision=self.engine.precision,
                     compile_decode=self.engine.compile_decode,
                 )
+                if self.baseline_checkpoint_path is None and self.checkpoint_path is not None:
+                    self.baseline_checkpoint_path = self.checkpoint_path
+                if not self.baseline_label:
+                    self.baseline_label = self.active_checkpoint_label
+                self.baseline_step = int(self.checkpoint_step)
         return self.baseline_engine
 
     def _format_session_id(self, conversation_id: str | None = None) -> str:
@@ -342,7 +635,8 @@ class ChatOnlineTrainer:
         return self.server_session_id
 
     def _source_checkpoint_str(self) -> str | None:
-        return str(self.checkpoint_path) if self.checkpoint_path is not None else None
+        src = self.baseline_checkpoint_path or self.checkpoint_path
+        return str(src) if src is not None else None
 
     def _read_log_entries_from_disk(self) -> list[dict[str, Any]]:
         if self.train_log_path is None or not self.train_log_path.is_file():
@@ -433,41 +727,43 @@ class ChatOnlineTrainer:
             ),
         )
 
-    def ensure_initialized(self) -> None:
-        """Lazily load optimizer state, EMA Belay shadow, Law-12 caps, and Carnot LRs."""
-        if self._initialized:
-            return
-
-        model = self.engine.model
-        device = self.engine.device
-
+    def _collect_unique_trainable_params(self) -> tuple[list[nn.Parameter], list[str]]:
         seen_ids: set[int] = set()
         trainable_params: list[nn.Parameter] = []
         param_names: list[str] = []
-        for name, param in model.named_parameters():
+        for name, param in self.engine.model.named_parameters():
             if not param.requires_grad or id(param) in seen_ids:
                 continue
             seen_ids.add(id(param))
             trainable_params.append(param)
-            param_names.append(name)
-
+            clean_name = (
+                name[len("_orig_mod.") :] if name.startswith("_orig_mod.") else name
+            )
+            param_names.append(clean_name)
         if not trainable_params:
             raise ValueError("Model has no trainable parameters.")
+        return trainable_params, param_names
 
-        # Snapshot frozen untrained baseline engine (`W_0`) lazily before any optimizer setup/step.
-        self.ensure_baseline_snapshot()
+    def _configure_optimizer_and_states(
+        self,
+        ckpt_cfg: PolyglotLLMConfig | None,
+        ckpt_meta: dict[str, Any] | None,
+        *,
+        plastic_live_sd: dict[str, torch.Tensor] | None = None,
+        served_mode: WeightSyncMode = "live",
+        trust_ckpt_ema: bool = False,
+    ) -> None:
+        model = self.engine.model
+        device = self.engine.device
+        trainable_params, param_names = self._collect_unique_trainable_params()
 
         opt_sd: dict[str, Any] | None = None
         raw_ema_list: list[torch.Tensor] | None = None
         raw_live_sd: dict[str, Any] | None = None
+        self.warmstarted_optimizer = False
+        self.has_ckpt_live_weights = False
 
-        if self.checkpoint_path is not None and self.checkpoint_path.is_file():
-            loaded_model, ckpt_cfg, ckpt_meta = load_llm_checkpoint(
-                self.checkpoint_path,
-                device="cpu",
-                include_optimizer=True,
-            )
-            del loaded_model
+        if ckpt_cfg is not None and ckpt_meta is not None:
             self.cfg = ckpt_cfg
             self.checkpoint_step = int(ckpt_meta.get("step", 0))
             self.epoch = int(ckpt_meta.get("epoch", 1))
@@ -481,16 +777,26 @@ class ChatOnlineTrainer:
             self.ckpt_metrics = dict(raw_metrics) if isinstance(raw_metrics, dict) else {}
             raw_ts = ckpt_meta.get("trainer_state")
             self.trainer_state = dict(raw_ts) if isinstance(raw_ts, dict) else {}
+            self._loaded_online_step_offset = int(
+                self.trainer_state.get(
+                    "online_train_step_count",
+                    self.trainer_state.get("interactive_train_steps", 0),
+                )
+                or 0
+            )
 
             if isinstance(ckpt_meta.get("optimizer_state_dict"), dict):
                 opt_sd = ckpt_meta["optimizer_state_dict"]
             if isinstance(ckpt_meta.get("ema_shadow_fp32"), list):
                 raw_ema_list = ckpt_meta["ema_shadow_fp32"]
             if isinstance(ckpt_meta.get("live_model_state_dict"), dict):
-                raw_live_sd = ckpt_meta["live_model_state_dict"]
+                raw_live_sd = clean_state_dict(ckpt_meta["live_model_state_dict"])
                 self.has_ckpt_live_weights = bool(raw_live_sd)
         else:
             self.cfg = self._build_fallback_config()
+            self.trainer_state = {}
+            self.ckpt_metrics = {}
+            self._loaded_online_step_offset = 0
 
         assert self.cfg is not None
         cfg = self.cfg
@@ -514,11 +820,20 @@ class ChatOnlineTrainer:
             compile_muon=False,
             fp32_master_weights=has_reduced_prec,
         )
+
+        master_params = list(optimizer.master_params)
+        if plastic_live_sd is not None and optimizer.uses_fp32_master:
+            with torch.no_grad():
+                for p_name, m_p in zip(param_names, master_params, strict=True):
+                    if p_name in plastic_live_sd:
+                        m_p.data.copy_(
+                            plastic_live_sd[p_name].to(device=m_p.device, dtype=m_p.dtype)
+                        )
+
         if opt_sd is not None:
             optimizer.load_state_dict(opt_sd)
             self.warmstarted_optimizer = True
 
-        master_params = list(optimizer.master_params)
         master_id_to_idx = {id(p): i for i, p in enumerate(master_params)}
         self._muon_indices = [
             master_id_to_idx[id(p)]
@@ -535,13 +850,18 @@ class ChatOnlineTrainer:
             i for i in range(len(master_params)) if i not in muon_idx_set
         ]
 
-        # Anchor initial interactive plastic weights at the consolidated served `engine.model`
-        # weights (`W_0`) so step 1 descends directly from the served model without injecting
-        # stale pretraining `(W_live - W_EMA)` thermal noise.
         self._trainable_params = trainable_params
         self._master_params = master_params
         self._param_names = param_names
-        self._live_params_cpu = [p.detach().cpu().clone() for p in master_params]
+        if plastic_live_sd is not None and served_mode != "live":
+            self._live_params_cpu = [
+                plastic_live_sd[p_name].detach().cpu().to(dtype=m_p.dtype).clone()
+                if p_name in plastic_live_sd
+                else m_p.detach().cpu().clone()
+                for p_name, m_p in zip(param_names, master_params, strict=True)
+            ]
+        else:
+            self._live_params_cpu = [p.detach().cpu().clone() for p in master_params]
 
         ema_shadow: list[torch.Tensor] = []
         can_use_ckpt_ema = (
@@ -552,13 +872,31 @@ class ChatOnlineTrainer:
                 for t, p in zip(raw_ema_list, master_params, strict=True)
             )
         )
-        for idx, m_p in enumerate(master_params):
+        for idx, (p_name, m_p) in enumerate(zip(param_names, master_params, strict=True)):
             live_fp32_cpu = m_p.detach().cpu().to(dtype=torch.float32)
             if can_use_ckpt_ema:
                 assert raw_ema_list is not None
                 cand = raw_ema_list[idx].detach().cpu().to(dtype=torch.float32)
+                if trust_ckpt_ema:
+                    ema_shadow.append(cand.clone())
+                    continue
                 # Use checkpoint FP32 shadow directly when engine.model was not externally mutated
-                if float((cand - live_fp32_cpu).abs().max().item()) <= 2e-2:
+                matches_ema = float((cand - live_fp32_cpu).abs().max().item()) <= 2e-2
+                matches_live = (
+                    raw_live_sd is not None
+                    and p_name in raw_live_sd
+                    and float(
+                        (
+                            raw_live_sd[p_name].detach().cpu().to(dtype=torch.float32)
+                            - live_fp32_cpu
+                        )
+                        .abs()
+                        .max()
+                        .item()
+                    )
+                    <= 2e-2
+                )
+                if matches_ema or matches_live:
                     ema_shadow.append(cand.clone())
                     continue
             ema_shadow.append(live_fp32_cpu.clone())
@@ -593,6 +931,13 @@ class ChatOnlineTrainer:
             self.homeo_adamw_cap = abs(float(cfg.training.homeostatic_adamw_norm)) * base_a
         else:
             self.homeo_adamw_cap = 0.0
+
+        self._homeo_muon_wd_eff = float(
+            self.trainer_state.get("homeo_muon_wd_eff", 0.0) or 0.0
+        )
+        self._homeo_adamw_wd_eff = float(
+            self.trainer_state.get("homeo_adamw_wd_eff", 0.0) or 0.0
+        )
 
         # Resolve Horizon-Free Carnot / Base Learning Rates
         if bool(cfg.training.carnot_control):
@@ -631,8 +976,37 @@ class ChatOnlineTrainer:
         self._token_bytes = self.engine.tokenizer.compute_token_bytes(device)
         self._eff_optim_cfg = eff_optim_cfg
         self.optimizer = optimizer
-        self._served_mode = "live"
+        self._served_mode = served_mode
         self._initialized = True
+
+    def ensure_initialized(self) -> None:
+        """Lazily load optimizer state, EMA Belay shadow, Law-12 caps, and Carnot LRs."""
+        if self._initialized:
+            return
+
+        _ = self._collect_unique_trainable_params()
+
+        # Snapshot frozen untrained baseline engine (`W_0`) lazily before any optimizer setup/step.
+        self.ensure_baseline_snapshot()
+
+        ckpt_for_init = self.active_checkpoint_path or self.checkpoint_path
+        ckpt_cfg: PolyglotLLMConfig | None = None
+        ckpt_meta: dict[str, Any] | None = None
+        if ckpt_for_init is not None and ckpt_for_init.is_file():
+            loaded_model, ckpt_cfg, ckpt_meta = load_llm_checkpoint(
+                ckpt_for_init,
+                device="cpu",
+                include_optimizer=True,
+            )
+            del loaded_model
+
+        self._configure_optimizer_and_states(
+            ckpt_cfg,
+            ckpt_meta,
+            plastic_live_sd=None,
+            served_mode="live",
+            trust_ckpt_ema=False,
+        )
 
     def prepare_conversation_tensors(
         self,
@@ -754,9 +1128,30 @@ class ChatOnlineTrainer:
             )
             return self._evaluate_loss_and_bpb(input_ids, labels)
 
-    def _capture_undo_snapshot(self) -> None:
+    def _capture_undo_snapshot(self, *, include_optimizer_state: bool = False) -> None:
         """Capture bounded depth-1 CPU weight snapshot (`< 900 MB` at 235M) before mutating weights."""
-        assert self.optimizer is not None
+        if not self._initialized or self.optimizer is None:
+            trainable_params, _ = self._collect_unique_trainable_params()
+            served_cpu = [p.detach().cpu().clone() for p in trainable_params]
+            self._undo_snapshot = {
+                "served_cpu": served_cpu,
+                "live_cpu": served_cpu,
+                "ema_cpu": [t.to(dtype=torch.float32).clone() for t in served_cpu],
+                "served_mode": self._served_mode,
+                "checkpoint_step": int(self.checkpoint_step),
+                "active_checkpoint_path": self.active_checkpoint_path,
+                "active_checkpoint_label": self.active_checkpoint_label,
+                "loaded_online_step_offset": int(self._loaded_online_step_offset),
+                "train_step_count": int(self.train_step_count),
+                "tokens_seen": int(self.tokens_seen),
+                "supervised_tokens_trained": int(self.supervised_tokens_trained),
+                "homeo_muon_wd_eff": float(self._homeo_muon_wd_eff),
+                "homeo_adamw_wd_eff": float(self._homeo_adamw_wd_eff),
+                "last_ema_beta_eff": float(self._last_ema_beta_eff),
+                "invalidate_optimizer_on_undo": True,
+            }
+            return
+
         served_cpu = [p.detach().cpu().clone() for p in self._trainable_params]
         if (
             self._served_mode == "live"
@@ -769,18 +1164,39 @@ class ChatOnlineTrainer:
             live_cpu = [t.clone() for t in self._live_params_cpu]
 
         ema_cpu = [t.clone() for t in self._ema_shadow_fp32]
-        self._undo_snapshot = {
+        snap: dict[str, Any] = {
             "served_cpu": served_cpu,
             "live_cpu": live_cpu,
             "ema_cpu": ema_cpu,
             "served_mode": self._served_mode,
+            "checkpoint_step": int(self.checkpoint_step),
+            "active_checkpoint_path": self.active_checkpoint_path,
+            "active_checkpoint_label": self.active_checkpoint_label,
+            "loaded_online_step_offset": int(self._loaded_online_step_offset),
             "train_step_count": int(self.train_step_count),
             "tokens_seen": int(self.tokens_seen),
             "supervised_tokens_trained": int(self.supervised_tokens_trained),
             "homeo_muon_wd_eff": float(self._homeo_muon_wd_eff),
             "homeo_adamw_wd_eff": float(self._homeo_adamw_wd_eff),
             "last_ema_beta_eff": float(self._last_ema_beta_eff),
+            "invalidate_optimizer_on_undo": False,
         }
+        if include_optimizer_state:
+            snap["opt_sd_cpu"] = copy.deepcopy(self.optimizer.state_dict(cpu=True))
+            snap["cfg"] = copy.deepcopy(self.cfg)
+            snap["trainer_state"] = dict(self.trainer_state)
+            snap["ckpt_metrics"] = dict(self.ckpt_metrics)
+            snap["epoch"] = int(self.epoch)
+            snap["best_val_loss"] = float(self.best_val_loss)
+            snap["best_val_bpb"] = float(self.best_val_bpb)
+            snap["best_core_metric"] = float(self.best_core_metric)
+            snap["dataloader_state"] = (
+                dict(self.dataloader_state)
+                if isinstance(self.dataloader_state, dict)
+                else None
+            )
+            snap["warmstarted_optimizer"] = bool(self.warmstarted_optimizer)
+        self._undo_snapshot = snap
 
     @torch.no_grad()
     def _apply_post_step_hooks(self, *, lr_m: float, lr_a: float) -> None:
@@ -1030,8 +1446,13 @@ class ChatOnlineTrainer:
             "train_step_count": int(self.train_step_count),
             "checkpoint_step": int(self.checkpoint_step),
             "effective_step": int(self.effective_step),
+            "baseline_checkpoint": self.baseline_label or None,
+            "baseline_step": int(self.baseline_step),
+            "active_checkpoint": self.active_checkpoint_label or None,
+            "steps_ahead_of_baseline": int(self.steps_ahead_of_baseline),
             "can_undo": self.can_undo,
             "has_baseline_snapshot": self.has_baseline_snapshot,
+            "has_distinct_baseline": self.has_distinct_baseline,
             "train_log_path": self.train_log_path_str,
             "train_log_entries": self.train_log_entries_count,
             "elapsed_ms": elapsed_ms_r,
@@ -1045,7 +1466,7 @@ class ChatOnlineTrainer:
         train_all_tokens: bool = False,
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
-        """Restore exact pre-train served, live, and EMA weights (`torch.equal`) in `< 50 ms`."""
+        """Restore exact pre-train (or pre-snapshot-load) weights (`torch.equal`) in `< 50 ms`."""
         t0 = time.perf_counter()
         snap = self._undo_snapshot
         if snap is None:
@@ -1055,14 +1476,25 @@ class ChatOnlineTrainer:
             served_cpu: list[torch.Tensor] = snap["served_cpu"]
             live_cpu: list[torch.Tensor] = snap["live_cpu"]
             ema_cpu: list[torch.Tensor] = snap["ema_cpu"]
+            trainable_params = (
+                self._trainable_params
+                if self._trainable_params
+                else self._collect_unique_trainable_params()[0]
+            )
 
-            for p, src in zip(self._trainable_params, served_cpu, strict=True):
+            for p, src in zip(trainable_params, served_cpu, strict=True):
                 p.data.copy_(src.to(device=p.device, dtype=p.dtype))
-            for m_p, m_src in zip(self._master_params, live_cpu, strict=True):
-                m_p.data.copy_(m_src.to(device=m_p.device, dtype=m_p.dtype))
 
-            self._live_params_cpu = [t.clone() for t in live_cpu]
-            self._ema_shadow_fp32 = [t.clone() for t in ema_cpu]
+            self.checkpoint_step = int(snap.get("checkpoint_step", self.checkpoint_step))
+            self.active_checkpoint_path = snap.get(
+                "active_checkpoint_path", self.active_checkpoint_path
+            )
+            self.active_checkpoint_label = str(
+                snap.get("active_checkpoint_label", self.active_checkpoint_label)
+            )
+            self._loaded_online_step_offset = int(
+                snap.get("loaded_online_step_offset", self._loaded_online_step_offset)
+            )
             self._served_mode = snap["served_mode"]
             self.train_step_count = int(snap["train_step_count"])
             self.tokens_seen = int(snap["tokens_seen"])
@@ -1070,6 +1502,46 @@ class ChatOnlineTrainer:
             self._homeo_muon_wd_eff = float(snap["homeo_muon_wd_eff"])
             self._homeo_adamw_wd_eff = float(snap["homeo_adamw_wd_eff"])
             self._last_ema_beta_eff = float(snap["last_ema_beta_eff"])
+
+            if bool(snap.get("invalidate_optimizer_on_undo", False)):
+                self._initialized = False
+                self.optimizer = None
+                self._master_params = []
+                self._live_params_cpu = []
+                self._ema_shadow_fp32 = []
+                self.warmstarted_optimizer = False
+            else:
+                if "opt_sd_cpu" in snap and snap.get("cfg") is not None:
+                    restored_meta = {
+                        "step": self.checkpoint_step,
+                        "epoch": int(snap.get("epoch", self.epoch)),
+                        "tokens_seen": self.tokens_seen,
+                        "best_val_loss": float(snap.get("best_val_loss", self.best_val_loss)),
+                        "best_val_bpb": float(snap.get("best_val_bpb", self.best_val_bpb)),
+                        "best_core_metric": float(
+                            snap.get("best_core_metric", self.best_core_metric)
+                        ),
+                        "dataloader_state": snap.get("dataloader_state"),
+                        "metrics": snap.get("ckpt_metrics", {}),
+                        "trainer_state": snap.get("trainer_state", {}),
+                        "optimizer_state_dict": snap["opt_sd_cpu"],
+                        "ema_shadow_fp32": ema_cpu,
+                    }
+                    self._configure_optimizer_and_states(
+                        snap["cfg"],
+                        restored_meta,
+                        plastic_live_sd=None,
+                        served_mode=self._served_mode,
+                        trust_ckpt_ema=True,
+                    )
+                    self.warmstarted_optimizer = bool(
+                        snap.get("warmstarted_optimizer", self.warmstarted_optimizer)
+                    )
+                for m_p, m_src in zip(self._master_params, live_cpu, strict=True):
+                    m_p.data.copy_(m_src.to(device=m_p.device, dtype=m_p.dtype))
+                self._live_params_cpu = [t.clone() for t in live_cpu]
+                self._ema_shadow_fp32 = [t.clone() for t in ema_cpu]
+
             self._undo_snapshot = None
             self.engine.model.eval()
 
@@ -1091,6 +1563,7 @@ class ChatOnlineTrainer:
             "session_id": self._format_session_id(conversation_id),
             "reverted_to_train_step_count": int(self.train_step_count),
             "effective_step": int(self.effective_step),
+            "active_checkpoint": self.active_checkpoint_label or None,
             "source_checkpoint": self._source_checkpoint_str(),
             "elapsed_ms": elapsed_ms_r,
         }
@@ -1107,6 +1580,12 @@ class ChatOnlineTrainer:
             "train_step_count": int(self.train_step_count),
             "checkpoint_step": int(self.checkpoint_step),
             "effective_step": int(self.effective_step),
+            "baseline_checkpoint": self.baseline_label or None,
+            "baseline_step": int(self.baseline_step),
+            "active_checkpoint": self.active_checkpoint_label or None,
+            "steps_ahead_of_baseline": int(self.steps_ahead_of_baseline),
+            "has_baseline_snapshot": self.has_baseline_snapshot,
+            "has_distinct_baseline": self.has_distinct_baseline,
             "reverted_to_train_step_count": int(self.train_step_count),
             "train_log_path": self.train_log_path_str,
             "train_log_entries": self.train_log_entries_count,
@@ -1117,6 +1596,370 @@ class ChatOnlineTrainer:
             out["restored_bpb"] = round(restored_bpb, 6)
         return out
 
+    def list_snapshots(self) -> list[dict[str, Any]]:
+        """List saved `*.pt` files inside `<run>_interactive/` sorted newest-first without unpickling."""
+        if self.checkpoint_path is None and (
+            self.cfg is None or not self.cfg.training.output_dir
+        ):
+            return []
+        out_dir = self._resolve_interactive_output_dir()
+        if not out_dir.is_dir():
+            return []
+
+        entries: list[tuple[float, str, dict[str, Any]]] = []
+        for p in out_dir.glob("*.pt"):
+            if p.name.endswith(".tmp.pt") or not p.is_file():
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            entries.append(
+                (
+                    float(st.st_mtime),
+                    p.name,
+                    {
+                        "filename": p.name,
+                        "path": str(p),
+                        "size_mb": round(st.st_size / (1024.0 * 1024.0), 1),
+                        "mtime": float(st.st_mtime),
+                    },
+                )
+            )
+        entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [item[2] for item in entries]
+
+    def _resolve_snapshot_target(
+        self,
+        snapshot_path_or_name: str | Path,
+        *,
+        allow_external_path: bool = False,
+    ) -> Path:
+        raw_str = str(snapshot_path_or_name).strip() if snapshot_path_or_name is not None else ""
+        if not raw_str:
+            raise ValueError("Snapshot filename or path must be non-empty.")
+
+        interactive_dir = self._resolve_interactive_output_dir()
+
+        # Case 1: Bare filename inside `<run>_interactive/`
+        if "/" not in raw_str and "\\" not in raw_str:
+            if raw_str in (".", "..") or raw_str.lower().endswith(".tmp.pt"):
+                raise ValueError(f"Invalid snapshot filename: {raw_str!r}")
+            stem = _sanitize_filename_stem(raw_str, default_stem="")
+            cand = interactive_dir / f"{stem}.pt"
+            if cand.resolve().parent != interactive_dir.resolve():
+                raise ValueError(f"Invalid snapshot filename traversal: {raw_str!r}")
+            if not cand.is_file():
+                raise FileNotFoundError(f"Hot snapshot not found: {cand}")
+            return cand
+
+        # Case 2: Explicit relative or absolute `.pt` path
+        cand_path = Path(raw_str)
+        if not cand_path.name.lower().endswith(".pt") or cand_path.name.lower().endswith(
+            ".tmp.pt"
+        ):
+            raise ValueError(f"Snapshot path must point to a .pt file: {raw_str!r}")
+
+        if not allow_external_path:
+            allowed_roots: list[Path] = [
+                Path("checkpoints_llm").resolve(),
+                interactive_dir.resolve(),
+                interactive_dir.resolve().parent,
+            ]
+            for ref_p in (self.checkpoint_path, self.baseline_checkpoint_path):
+                if ref_p is not None:
+                    allowed_roots.append(ref_p.resolve().parent)
+                    allowed_roots.append(ref_p.resolve().parent.parent)
+
+            resolved_cand = cand_path.resolve()
+            if not any(
+                resolved_cand == root or resolved_cand.is_relative_to(root)
+                for root in allowed_roots
+            ):
+                raise ValueError(
+                    f"Snapshot path {raw_str!r} is outside allowed checkpoint directories."
+                )
+
+        if not cand_path.is_file():
+            raise FileNotFoundError(f"Hot snapshot not found: {cand_path}")
+        return cand_path
+
+    def load_hot_snapshot(
+        self,
+        snapshot_path_or_name: str | Path,
+        *,
+        conversation_id: str | None = None,
+        allow_external_path: bool = False,
+    ) -> dict[str, Any]:
+        """Hot-load an `_interactive/*.pt` snapshot in-place while keeping `baseline_engine` frozen."""
+        t0 = time.perf_counter()
+        target_path = self._resolve_snapshot_target(
+            snapshot_path_or_name,
+            allow_external_path=allow_external_path,
+        )
+
+        with torch.inference_mode(False):
+            # Pre-load and validate architecture + parameter shapes on CPU before mutating any state.
+            loaded_model, ckpt_cfg, ckpt_meta = load_llm_checkpoint(
+                target_path,
+                device="cpu",
+                include_optimizer=True,
+            )
+            engine_mcfg = getattr(self.engine.model, "cfg", None)
+            if isinstance(engine_mcfg, LLMModelConfig) and not _models_config_match(
+                engine_mcfg, ckpt_cfg.model
+            ):
+                mismatch = _describe_model_config_mismatch(engine_mcfg, ckpt_cfg.model)
+                del loaded_model
+                raise ValueError(
+                    f"Hot snapshot {target_path.name} model config does not match active model ({mismatch})."
+                )
+
+            raw_ts = ckpt_meta.get("trainer_state")
+            saved_served = (
+                raw_ts.get("interactive_served_weights")
+                if isinstance(raw_ts, dict)
+                else None
+            )
+            eff_served_mode: WeightSyncMode = (
+                "ema" if saved_served == "ema" else self._served_mode
+            )
+            loaded_served_sd = clean_state_dict(loaded_model.state_dict())
+            del loaded_model
+            raw_live_meta = ckpt_meta.get("live_model_state_dict")
+            clean_live_sd = (
+                clean_state_dict(raw_live_meta)
+                if isinstance(raw_live_meta, dict) and raw_live_meta
+                else None
+            )
+            target_served_sd = (
+                clean_live_sd
+                if (eff_served_mode == "live" and clean_live_sd is not None)
+                else loaded_served_sd
+            )
+            plastic_live_sd = (
+                clean_live_sd if clean_live_sd is not None else loaded_served_sd
+            )
+
+            for raw_name, param in self.engine.model.named_parameters():
+                clean_name = (
+                    raw_name[len("_orig_mod.") :]
+                    if raw_name.startswith("_orig_mod.")
+                    else raw_name
+                )
+                src_t = target_served_sd.get(clean_name)
+                if src_t is None:
+                    raise ValueError(
+                        f"Hot snapshot {target_path.name} is missing parameter {clean_name!r}."
+                    )
+                if tuple(src_t.shape) != tuple(param.shape):
+                    raise ValueError(
+                        f"Hot snapshot {target_path.name} shape mismatch for {clean_name!r}: "
+                        f"expected {tuple(param.shape)}, got {tuple(src_t.shape)}."
+                    )
+
+            # 1. Freeze Original Baseline (`W_0`) BEFORE mutating `self.engine.model`!
+            self.ensure_baseline_snapshot()
+
+            # 2. Capture depth-1 Undo snapshot so `↩ Undo` can revert the hot-snapshot load
+            self._capture_undo_snapshot(include_optimizer_state=True)
+
+            # 3. Copy hot snapshot weights strictly in-place (`p.data.copy_(...)`) preserving all parameter IDs
+            with torch.no_grad():
+                seen_param_ids: set[int] = set()
+                for raw_name, param in self.engine.model.named_parameters():
+                    if id(param) in seen_param_ids:
+                        continue
+                    seen_param_ids.add(id(param))
+                    clean_name = (
+                        raw_name[len("_orig_mod.") :]
+                        if raw_name.startswith("_orig_mod.")
+                        else raw_name
+                    )
+                    src_t = target_served_sd[clean_name]
+                    param.data.copy_(src_t.to(device=param.device, dtype=param.dtype))
+
+                seen_buf_ids: set[int] = set()
+                for raw_bname, buf in self.engine.model.named_buffers():
+                    if id(buf) in seen_buf_ids:
+                        continue
+                    seen_buf_ids.add(id(buf))
+                    clean_bname = (
+                        raw_bname[len("_orig_mod.") :]
+                        if raw_bname.startswith("_orig_mod.")
+                        else raw_bname
+                    )
+                    src_b = target_served_sd.get(clean_bname)
+                    if src_b is not None and tuple(src_b.shape) == tuple(buf.shape):
+                        buf.data.copy_(src_b.to(device=buf.device, dtype=buf.dtype))
+
+                if getattr(self.engine.model, "cfg", None) is not None and bool(
+                    getattr(self.engine.model.cfg, "tie_embeddings", False)
+                ):
+                    self.engine.model.lm_head.weight = (
+                        self.engine.model.token_embedding.weight
+                    )
+
+            # 4. Reload optimizer state, master_params, live_params_cpu, EMA shadow, Carnot & Law-12 caps
+            self._configure_optimizer_and_states(
+                ckpt_cfg,
+                ckpt_meta,
+                plastic_live_sd=plastic_live_sd,
+                served_mode=eff_served_mode,
+                trust_ckpt_ema=True,
+            )
+            self.train_step_count = 0
+            self.supervised_tokens_trained = 0
+            self.active_checkpoint_path = target_path
+            self.active_checkpoint_label = _format_checkpoint_label(target_path)
+            self.engine.model.eval()
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        load_log_entry: dict[str, Any] = {
+            "event": "load_snapshot",
+            "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "session_id": self._format_session_id(conversation_id),
+            "loaded_path": str(target_path),
+            "active_checkpoint": self.active_checkpoint_label,
+            "baseline_checkpoint": self.baseline_label or None,
+            "baseline_step": int(self.baseline_step),
+            "checkpoint_step": int(self.checkpoint_step),
+            "effective_step": int(self.effective_step),
+            "steps_ahead_of_baseline": int(self.steps_ahead_of_baseline),
+            "warmstarted_optimizer": bool(self.warmstarted_optimizer),
+            "source_checkpoint": self._source_checkpoint_str(),
+            "elapsed_ms": elapsed_ms,
+        }
+        self._append_train_log_event(load_log_entry)
+
+        return {
+            "status": "ok",
+            "path": str(target_path),
+            "filename": target_path.name,
+            "active_checkpoint": self.active_checkpoint_label,
+            "baseline_checkpoint": self.baseline_label or None,
+            "baseline_step": int(self.baseline_step),
+            "checkpoint_step": int(self.checkpoint_step),
+            "train_step_count": int(self.train_step_count),
+            "effective_step": int(self.effective_step),
+            "steps_ahead_of_baseline": int(self.steps_ahead_of_baseline),
+            "served_mode": self._served_mode,
+            "warmstarted_optimizer": bool(self.warmstarted_optimizer),
+            "carnot_c": round(self.carnot_state_c, 6),
+            "can_undo": self.can_undo,
+            "has_baseline_snapshot": self.has_baseline_snapshot,
+            "has_distinct_baseline": self.has_distinct_baseline,
+            "train_log_path": self.train_log_path_str,
+            "train_log_entries": self.train_log_entries_count,
+            "elapsed_ms": elapsed_ms,
+        }
+
+    def reset_to_baseline(
+        self,
+        *,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Restore `self.engine.model` strictly in-place back to frozen `self.baseline_engine` (`W_0`)."""
+        t0 = time.perf_counter()
+        if self.baseline_engine is None:
+            return {
+                "status": "ok",
+                "reset": False,
+                "active_checkpoint": self.active_checkpoint_label or None,
+                "baseline_checkpoint": self.baseline_label or None,
+                "baseline_step": int(self.baseline_step),
+                "checkpoint_step": int(self.checkpoint_step),
+                "train_step_count": int(self.train_step_count),
+                "effective_step": int(self.effective_step),
+                "steps_ahead_of_baseline": int(self.steps_ahead_of_baseline),
+                "can_undo": self.can_undo,
+                "has_baseline_snapshot": False,
+                "has_distinct_baseline": False,
+                "train_log_path": self.train_log_path_str,
+                "train_log_entries": self.train_log_entries_count,
+                "elapsed_ms": 0.0,
+            }
+
+        with torch.inference_mode(False), torch.no_grad():
+            self._capture_undo_snapshot(include_optimizer_state=True)
+            base_sd = clean_state_dict(self.baseline_engine.model.state_dict())
+
+            seen_param_ids: set[int] = set()
+            for raw_name, param in self.engine.model.named_parameters():
+                if id(param) in seen_param_ids:
+                    continue
+                seen_param_ids.add(id(param))
+                clean_name = (
+                    raw_name[len("_orig_mod.") :]
+                    if raw_name.startswith("_orig_mod.")
+                    else raw_name
+                )
+                if clean_name in base_sd:
+                    param.data.copy_(
+                        base_sd[clean_name].to(device=param.device, dtype=param.dtype)
+                    )
+
+            seen_buf_ids: set[int] = set()
+            for raw_bname, buf in self.engine.model.named_buffers():
+                if id(buf) in seen_buf_ids:
+                    continue
+                seen_buf_ids.add(id(buf))
+                clean_bname = (
+                    raw_bname[len("_orig_mod.") :]
+                    if raw_bname.startswith("_orig_mod.")
+                    else raw_bname
+                )
+                src_b = base_sd.get(clean_bname)
+                if src_b is not None and tuple(src_b.shape) == tuple(buf.shape):
+                    buf.data.copy_(src_b.to(device=buf.device, dtype=buf.dtype))
+
+            self.checkpoint_step = int(self.baseline_step)
+            self.train_step_count = 0
+            self.supervised_tokens_trained = 0
+            self._loaded_online_step_offset = 0
+            self.active_checkpoint_path = (
+                self.baseline_checkpoint_path or self.checkpoint_path
+            )
+            self.active_checkpoint_label = self.baseline_label
+            self._served_mode = "live"
+            self._initialized = False
+            self.optimizer = None
+            self._master_params = []
+            self._live_params_cpu = []
+            self._ema_shadow_fp32 = []
+            self.warmstarted_optimizer = False
+            self.engine.model.eval()
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        reset_log_entry: dict[str, Any] = {
+            "event": "reset_baseline",
+            "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "session_id": self._format_session_id(conversation_id),
+            "active_checkpoint": self.active_checkpoint_label or None,
+            "baseline_checkpoint": self.baseline_label or None,
+            "effective_step": int(self.effective_step),
+            "source_checkpoint": self._source_checkpoint_str(),
+            "elapsed_ms": elapsed_ms,
+        }
+        self._append_train_log_event(reset_log_entry)
+
+        return {
+            "status": "ok",
+            "reset": True,
+            "active_checkpoint": self.active_checkpoint_label or None,
+            "baseline_checkpoint": self.baseline_label or None,
+            "baseline_step": int(self.baseline_step),
+            "checkpoint_step": int(self.checkpoint_step),
+            "train_step_count": int(self.train_step_count),
+            "effective_step": int(self.effective_step),
+            "steps_ahead_of_baseline": int(self.steps_ahead_of_baseline),
+            "can_undo": self.can_undo,
+            "has_baseline_snapshot": self.has_baseline_snapshot,
+            "has_distinct_baseline": self.has_distinct_baseline,
+            "train_log_path": self.train_log_path_str,
+            "train_log_entries": self.train_log_entries_count,
+            "elapsed_ms": elapsed_ms,
+        }
     def _resolve_interactive_output_dir(self) -> Path:
         if self.checkpoint_path is not None:
             parent_dir = self.checkpoint_path.parent
@@ -1175,13 +2018,16 @@ class ChatOnlineTrainer:
             out_dir = self._resolve_interactive_output_dir()
             target_path = out_dir / f"{stem}.pt"
 
-            # Never overwrite the original source checkpoint under any circumstance
-            if (
-                self.checkpoint_path is not None
-                and target_path.resolve() == self.checkpoint_path.resolve()
-            ):
+            # Never overwrite the original source or baseline checkpoint under any circumstance
+            protected_paths = {
+                p.resolve()
+                for p in (self.checkpoint_path, self.baseline_checkpoint_path)
+                if p is not None and p.exists()
+            }
+            if target_path.resolve() in protected_paths:
                 target_path = out_dir / f"{stem}_{int(time.time())}.pt"
 
+            src_ckpt = self.baseline_checkpoint_path or self.checkpoint_path
             live_sd = self._export_live_state_dict_cpu()
             updated_ts = {
                 **self.trainer_state,
@@ -1192,11 +2038,11 @@ class ChatOnlineTrainer:
                 "homeo_muon_wd_eff": float(self._homeo_muon_wd_eff),
                 "homeo_adamw_wd_eff": float(self._homeo_adamw_wd_eff),
                 "last_ema_beta_eff": float(self._last_ema_beta_eff),
+                "online_train_step_count": int(self.train_step_count),
                 "interactive_train_steps": int(self.train_step_count),
+                "steps_ahead_of_baseline": int(self.steps_ahead_of_baseline),
                 "interactive_served_weights": self._served_mode,
-                "source_checkpoint": (
-                    str(self.checkpoint_path) if self.checkpoint_path is not None else None
-                ),
+                "source_checkpoint": str(src_ckpt) if src_ckpt is not None else None,
             }
             updated_metrics = {
                 **self.ckpt_metrics,
@@ -1277,6 +2123,10 @@ class ChatOnlineTrainer:
             "filename": saved.name,
             "step": int(eff_step),
             "train_step_count": int(self.train_step_count),
+            "steps_ahead_of_baseline": int(self.steps_ahead_of_baseline),
+            "active_checkpoint": self.active_checkpoint_label or None,
+            "baseline_checkpoint": self.baseline_label or None,
+            "baseline_step": int(self.baseline_step),
             "train_log_path": self.train_log_path_str,
             "train_log_entries": self.train_log_entries_count,
             "elapsed_ms": elapsed_ms_r,
