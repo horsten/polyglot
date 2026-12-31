@@ -24,7 +24,11 @@ from rich.table import Table
 import torch
 import typer
 
-from polyglot.hardware import get_autocast_context, resolve_device
+from polyglot.hardware import (
+    configure_cuda_performance,
+    get_autocast_context,
+    resolve_device,
+)
 from polyglot.llm.chat import (
     CHATCORE_ALL_TASKS,
     LLMChatEngine,
@@ -1313,6 +1317,7 @@ def chat_cmd(
     ckpt_path = _require_checkpoint(checkpoint)
     dev_spec = device if device is not None else _default_chat_device_spec()
     resolved_dev = resolve_device(dev_spec)
+    configure_cuda_performance(resolved_dev)
 
     model, cfg, meta = load_llm_checkpoint(
         ckpt_path,
@@ -1348,6 +1353,7 @@ def chat_cmd(
             engine,
             host=host,
             port=port,
+            checkpoint_path=ckpt_path,
             model_info={
                 "checkpoint": ckpt_label,
                 "arch_summary": arch_summary,

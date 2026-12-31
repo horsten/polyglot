@@ -1,9 +1,12 @@
 """Zero-dependency stdlib HTTP + SSE web server & dark-mode standalone HTML UI for `polyglot-llm chat --web`.
 
 Endpoints:
-  - `GET /`                 : Standalone dark-mode single-page HTML/CSS/JS chat interface.
-  - `GET /health`           : JSON model metadata, context length, and server status.
-  - `POST /chat/completions`: Server-Sent Events (`text/event-stream`) token + calculator stream.
+  - `GET /`                    : Standalone dark-mode single-page HTML/CSS/JS chat + live training UI.
+  - `GET /health`              : JSON model metadata, context length, online-train status, and server health.
+  - `POST /chat/completions`   : Server-Sent Events (`text/event-stream`) token + calculator stream.
+  - `POST /chat/train`         : Horizon-Free Interactive Online Training (`ChatOnlineTrainer`) over current chat.
+  - `POST /chat/undo`          : 1-click `< 50 ms` restoration of pre-train weights (`torch.equal`).
+  - `POST /chat/save_checkpoint`: Atomic `.pt` checkpoint export under `<orig_run>_interactive/`.
 """
 
 from __future__ import annotations
@@ -11,10 +14,12 @@ from __future__ import annotations
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import threading
 from typing import Any
 
 from polyglot.llm.chat import LLMChatEngine
+from polyglot.llm.chat_train import ChatOnlineTrainer
 
 __all__ = [
     "CHAT_WEB_HTML",
@@ -34,11 +39,16 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
     --bg: #0b0f17;
     --panel: #111827;
     --panel-2: #182234;
+    --panel-3: #0f1624;
     --border: #243047;
     --text: #e5e7eb;
     --muted: #94a3b8;
     --accent: #6366f1;
     --accent-hover: #818cf8;
+    --train: #10b981;
+    --train-hover: #34d399;
+    --train-bg: rgba(16, 185, 129, 0.12);
+    --train-border: rgba(16, 185, 129, 0.42);
     --user-bg: #1e293b;
     --asst-bg: #111827;
     --calc-bg: #0f2922;
@@ -46,6 +56,7 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
     --calc-text: #6ee7b7;
     --code-bg: #070a10;
     --danger: #ef4444;
+    --warn: #f59e0b;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -56,26 +67,26 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
   }
   .layout {
     display: grid;
-    grid-template-columns: 290px 1fr;
+    grid-template-columns: 315px 1fr;
     height: 100vh;
     overflow: hidden;
   }
-  @media (max-width: 840px) {
+  @media (max-width: 880px) {
     .layout { grid-template-columns: 1fr; }
     .sidebar { display: none; }
   }
   .sidebar {
     background: var(--panel);
     border-right: 1px solid var(--border);
-    padding: 18px 16px;
+    padding: 16px 14px;
     display: flex;
     flex-direction: column;
-    gap: 15px;
+    gap: 12px;
     overflow-y: auto;
   }
   .brand {
     display: flex; align-items: center; gap: 10px;
-    padding-bottom: 12px; border-bottom: 1px solid var(--border);
+    padding-bottom: 10px; border-bottom: 1px solid var(--border);
   }
   .brand-logo {
     width: 32px; height: 32px; border-radius: 9px;
@@ -85,67 +96,120 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
   }
   .brand-title { font-weight: 700; font-size: 15px; letter-spacing: 0.2px; }
   .brand-sub { font-size: 11.5px; color: var(--muted); }
-  .meta-card {
+  .meta-card, .section-card {
     background: var(--panel-2);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 10px 12px;
+    padding: 10px 11px;
     font-size: 12px;
     color: var(--muted);
     display: grid;
-    gap: 4px;
+    gap: 7px;
+  }
+  .section-card.train-card {
+    border-color: rgba(16, 185, 129, 0.32);
+    background: linear-gradient(180deg, rgba(16, 185, 129, 0.06), var(--panel-2));
+  }
+  .card-title {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 12px; font-weight: 700; color: var(--text);
+    letter-spacing: 0.15px;
+  }
+  .card-title .pill {
+    font-size: 10.5px; font-weight: 600;
+    padding: 1px 7px; border-radius: 999px;
+    background: var(--train-bg); color: var(--calc-text);
+    border: 1px solid var(--train-border);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   .meta-card strong { color: var(--text); font-weight: 600; }
-  .control-group { display: flex; flex-direction: column; gap: 5px; }
+  .control-group { display: flex; flex-direction: column; gap: 4px; }
+  .control-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
   .control-label {
     display: flex; justify-content: space-between;
-    font-size: 12px; color: var(--muted); font-weight: 500;
+    font-size: 11.5px; color: var(--muted); font-weight: 500;
   }
   .control-label span.val { color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
-  input[type="number"], textarea {
+  input[type="number"], select, textarea {
     width: 100%;
     background: var(--bg);
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 7px 9px;
-    font-size: 13px;
+    padding: 6px 8px;
+    font-size: 12.5px;
     font-family: inherit;
   }
-  textarea { resize: vertical; min-height: 68px; }
-  input:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
-  .btn-row { display: flex; gap: 8px; }
+  textarea { resize: vertical; min-height: 60px; }
+  input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .btn-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   button {
     cursor: pointer;
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 8px 12px;
-    font-size: 13px;
+    padding: 7px 10px;
+    font-size: 12.5px;
     font-weight: 600;
     background: var(--panel-2);
     color: var(--text);
-    transition: background 0.14s, border-color 0.14s;
+    transition: background 0.14s, border-color 0.14s, opacity 0.14s;
   }
-  button:hover { border-color: var(--accent); }
+  button.compact { padding: 5px 8px; font-size: 11.8px; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
   button.primary {
     background: var(--accent); border-color: var(--accent); color: #fff;
   }
-  button.primary:hover { background: var(--accent-hover); }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+  button.train-btn {
+    background: var(--train-bg);
+    border-color: var(--train-border);
+    color: #a7f3d0;
+  }
+  button.train-btn:hover:not(:disabled) {
+    background: rgba(16, 185, 129, 0.24);
+    border-color: var(--train-hover);
+    color: #ecfdf5;
+  }
   button.danger { border-color: #7f1d1d; color: #fca5a5; }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .train-telemetry {
+    background: var(--panel-3);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 9px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.3px;
+    line-height: 1.45;
+    color: var(--muted);
+    word-break: break-word;
+  }
+  .train-telemetry .loss-good { color: #6ee7b7; font-weight: 700; }
+  .train-telemetry .loss-warn { color: #fcd34d; font-weight: 700; }
+  .train-telemetry .err-txt { color: #f87171; }
   .main {
-    display: flex; flex-direction: column; height: 100vh; overflow: hidden;
+    display: flex; flex-direction: column; height: 100vh; overflow: hidden; position: relative;
+  }
+  .main.drag-over::after {
+    content: "Drop Polyglot conversation .json file to load";
+    position: absolute; inset: 12px;
+    border: 2px dashed var(--train);
+    border-radius: 14px;
+    background: rgba(11, 15, 23, 0.86);
+    display: grid; place-items: center;
+    font-size: 16px; font-weight: 700; color: #a7f3d0;
+    z-index: 30; pointer-events: none;
   }
   .topbar {
-    height: 54px;
+    min-height: 54px;
     border-bottom: 1px solid var(--border);
-    padding: 0 20px;
-    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 20px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
     background: rgba(17, 24, 39, 0.78);
     backdrop-filter: blur(8px);
   }
-  .badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .badges { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .badge {
     font-size: 11.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -156,17 +220,28 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
     color: var(--muted);
   }
   .badge.speed { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.09); }
+  .badge.warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); }
+  .status-banner {
+    display: none;
+    margin: 10px auto 0;
+    max-width: 820px; width: calc(100% - 40px);
+    padding: 8px 12px; border-radius: 9px;
+    font-size: 12.5px;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.11);
+    color: #fde68a;
+  }
   .messages {
     flex: 1;
     overflow-y: auto;
-    padding: 22px 20px 14px;
+    padding: 20px 20px 14px;
     display: flex;
     flex-direction: column;
     gap: 14px;
   }
   .empty-state {
     margin: auto;
-    max-width: 600px;
+    max-width: 620px;
     text-align: center;
     color: var(--muted);
   }
@@ -186,8 +261,46 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
   .msg.user { background: var(--user-bg); }
   .msg.assistant { background: var(--asst-bg); }
   .msg-header {
-    display: flex; justify-content: space-between; align-items: center;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
     font-size: 11.5px; color: var(--muted); margin-bottom: 6px; font-weight: 600;
+  }
+  .msg-actions {
+    display: flex; align-items: center; gap: 6px;
+  }
+  .msg-action-btn {
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 5px;
+    background: rgba(15, 23, 42, 0.55);
+    color: var(--muted);
+    border: 1px solid var(--border);
+  }
+  .msg-action-btn:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+  .msg-action-btn.delete-msg-btn:hover:not(:disabled) {
+    color: #fca5a5;
+    border-color: #ef4444;
+  }
+  .inline-edit-wrap {
+    display: flex; flex-direction: column; gap: 8px; margin-top: 4px;
+  }
+  .inline-edit-textarea {
+    width: 100%;
+    min-height: 86px;
+    font-size: 13.5px;
+    line-height: 1.5;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--code-bg);
+    color: var(--text);
+    border: 1px solid var(--accent);
+  }
+  .inline-edit-hint {
+    font-size: 11px; color: var(--muted);
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;
   }
   .msg-body { word-wrap: break-word; }
   .msg-body p { margin: 0 0 8px; }
@@ -232,16 +345,58 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
   }
   .composer-wrap {
     border-top: 1px solid var(--border);
-    padding: 12px 20px 16px;
+    padding: 12px 20px 15px;
     background: var(--panel);
   }
   .composer {
     max-width: 820px; margin: 0 auto;
-    display: flex; gap: 10px; align-items: flex-end;
+    display: flex; gap: 8px; align-items: flex-end;
   }
   .composer textarea {
     flex: 1; min-height: 44px; max-height: 160px;
     padding: 10px 12px; border-radius: 10px; font-size: 14px;
+  }
+  .modal-backdrop {
+    display: none;
+    position: fixed; inset: 0;
+    background: rgba(5, 8, 15, 0.78);
+    backdrop-filter: blur(4px);
+    z-index: 50;
+    align-items: center; justify-content: center;
+    padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    width: 100%; max-width: 720px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 18px;
+    display: flex; flex-direction: column; gap: 10px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+  }
+  .modal-head {
+    display: flex; justify-content: space-between; align-items: center;
+    font-weight: 700; font-size: 15px;
+  }
+  .modal-sub { font-size: 12px; color: var(--muted); }
+  #jsonModalTextarea {
+    min-height: 300px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12.4px;
+    line-height: 1.48;
+    background: var(--code-bg);
+  }
+  .modal-err {
+    display: none;
+    font-size: 12px; color: #fca5a5;
+    background: rgba(127, 29, 29, 0.3);
+    border: 1px solid #7f1d1d;
+    border-radius: 8px;
+    padding: 7px 10px;
+  }
+  .modal-foot {
+    display: flex; justify-content: flex-end; gap: 8px; align-items: center;
   }
 </style>
 </head>
@@ -263,8 +418,69 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="btn-row">
-      <button id="newChatBtn" style="flex:1">New Chat</button>
-      <button id="retryBtn" style="flex:1">Retry</button>
+      <button id="newChatBtn" class="compact" style="flex:1">New Chat</button>
+      <button id="retryBtn" class="compact" style="flex:1">Retry</button>
+    </div>
+
+    <div class="section-card" id="sessionJsonCard">
+      <div class="card-title">
+        <span>Conversation JSON</span>
+        <span id="jsonStatusLabel" style="font-size:11px;color:#6ee7b7"></span>
+      </div>
+      <div class="btn-grid-2">
+        <button type="button" id="copyJsonBtn" class="compact">📋 Copy JSON</button>
+        <button type="button" id="editJsonBtn" class="compact">📝 Paste / Edit JSON</button>
+        <button type="button" id="saveJsonBtn" class="compact">💾 Save .json</button>
+        <button type="button" id="loadJsonBtn" class="compact">📂 Load .json</button>
+      </div>
+      <input type="file" id="loadJsonInput" accept=".json,application/json" style="display:none" />
+    </div>
+
+    <div class="section-card train-card" id="liveTrainCard">
+      <div class="card-title">
+        <span>Horizon-Free Live Train</span>
+        <span class="pill" id="trainStepBadge">+0 steps</span>
+      </div>
+
+      <div class="control-grid-2">
+        <div class="control-group">
+          <div class="control-label"><span>Steps (`1..16`)</span></div>
+          <input type="number" id="trainStepsInput" min="1" max="16" step="1" value="1" />
+        </div>
+        <div class="control-group">
+          <div class="control-label"><span>LR Scale</span><span class="val" id="trainLrScaleVal">1.00×</span></div>
+          <input type="number" id="trainLrScaleInput" min="0.05" max="5.0" step="0.05" value="1.0" />
+        </div>
+      </div>
+
+      <input type="range" id="trainLrSlider" min="0.10" max="2.00" step="0.05" value="1.00" />
+
+      <div class="control-grid-2">
+        <div class="control-group">
+          <div class="control-label"><span>Target</span></div>
+          <select id="trainTargetSelect">
+            <option value="assistant" selected>Assistant turns</option>
+            <option value="all">All turns</option>
+          </select>
+        </div>
+        <div class="control-group">
+          <div class="control-label"><span>Weights</span></div>
+          <select id="trainWeightSyncSelect">
+            <option value="live" selected>Live (immediate)</option>
+            <option value="ema">EMA Belay</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="sidebarTrainBtn" class="train-btn compact" style="flex:1.25">⚡ Train!</button>
+        <button type="button" id="undoTrainBtn" class="compact" style="flex:1" disabled>↩ Undo</button>
+        <button type="button" id="saveCkptBtn" class="compact" style="flex:1.1">💾 Save .pt</button>
+      </div>
+
+      <div class="train-telemetry" id="trainTelemetryEl">
+        Edit any reply inline &amp; click <strong>⚡ Train!</strong> for 1-step manual recursion.
+      </div>
     </div>
 
     <div class="control-group">
@@ -288,21 +504,25 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
     </div>
   </aside>
 
-  <main class="main">
+  <main class="main" id="mainPane">
     <header class="topbar">
       <div class="badges">
         <span class="badge" id="topArchBadge">Polyglot-LLM</span>
         <span class="badge" id="ctxBadge">ctx: 0 / 1024</span>
       </div>
       <div class="badges">
+        <button type="button" id="topCopyJsonBtn" class="compact" title="Copy conversation JSON">📋 Copy JSON</button>
+        <button type="button" id="topEditJsonBtn" class="compact" title="Paste or edit conversation JSON">📝 Paste / Edit JSON</button>
         <span class="badge speed" id="speedBadge">ready</span>
       </div>
     </header>
 
+    <div class="status-banner" id="statusBanner"></div>
+
     <section class="messages" id="messagesEl">
       <div class="empty-state" id="emptyState">
         <h2>Polyglot Causal LLM</h2>
-        <div>KV-cached streaming inference with inline AST-verified Python calculator tool calls.</div>
+        <div>KV-cached streaming inference, inline AST-verified Python calculator, &amp; 1-click Horizon-Free Live Training.</div>
         <div class="chips">
           <button class="chip" data-prompt="Who are you and how were you trained?">Who are you?</button>
           <button class="chip" data-prompt="A bakery sells 18 boxes of 14 pastries at $3 each, minus a $45 delivery fee. How much money do they make?">Math + Calculator</button>
@@ -315,28 +535,85 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
     <footer class="composer-wrap">
       <div class="composer">
         <textarea id="promptInput" rows="1" placeholder="Send a message... (Enter to send, Shift+Enter for newline)"></textarea>
-        <button id="stopBtn" class="danger" style="display:none">Stop</button>
-        <button id="sendBtn" class="primary">Send</button>
+        <button type="button" id="stopBtn" class="danger" style="display:none">Stop</button>
+        <button type="button" id="composerTrainBtn" class="train-btn" title="Train model online on current conversation">⚡ Train!</button>
+        <button type="button" id="sendBtn" class="primary">Send</button>
       </div>
     </footer>
   </main>
 </div>
 
+<div class="modal-backdrop" id="jsonModal">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="jsonModalTitle">
+    <div class="modal-head">
+      <span id="jsonModalTitle">📝 Paste / Edit Conversation JSON</span>
+      <button type="button" id="closeJsonModalBtn" class="compact">✕ Close</button>
+    </div>
+    <div class="modal-sub">
+      Accepts <code>{"format": "polyglot_chat_v1", "system": "...", "messages": [...]}</code>,
+      bare <code>{"messages": [...]}</code>, or a bare message array <code>[...]</code>.
+    </div>
+    <textarea id="jsonModalTextarea" spellcheck="false"></textarea>
+    <div class="modal-err" id="jsonModalError"></div>
+    <div class="modal-foot">
+      <button type="button" id="modalCopyBtn" class="compact">📋 Copy</button>
+      <button type="button" id="cancelJsonModalBtn" class="compact">Cancel</button>
+      <button type="button" id="applyJsonBtn" class="primary compact">Apply Conversation</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const state = {
   history: [],
+  statsByIdx: {},
+  editingIdx: null,
   maxSeqLen: 1024,
+  baseStep: 0,
+  trainStepCount: 0,
+  canUndo: false,
+  deviceLabel: "cpu (fp32)",
   streaming: false,
+  training: false,
   aborter: null,
 };
 
+const mainPane = document.getElementById("mainPane");
 const messagesEl = document.getElementById("messagesEl");
 const emptyState = document.getElementById("emptyState");
+const statusBanner = document.getElementById("statusBanner");
 const promptInput = document.getElementById("promptInput");
 const sendBtn = document.getElementById("sendBtn");
 const stopBtn = document.getElementById("stopBtn");
+const composerTrainBtn = document.getElementById("composerTrainBtn");
+const sidebarTrainBtn = document.getElementById("sidebarTrainBtn");
+const undoTrainBtn = document.getElementById("undoTrainBtn");
+const saveCkptBtn = document.getElementById("saveCkptBtn");
+const trainStepsInput = document.getElementById("trainStepsInput");
+const trainLrScaleInput = document.getElementById("trainLrScaleInput");
+const trainLrSlider = document.getElementById("trainLrSlider");
+const trainLrScaleVal = document.getElementById("trainLrScaleVal");
+const trainTargetSelect = document.getElementById("trainTargetSelect");
+const trainWeightSyncSelect = document.getElementById("trainWeightSyncSelect");
+const trainStepBadge = document.getElementById("trainStepBadge");
+const trainTelemetryEl = document.getElementById("trainTelemetryEl");
 const newChatBtn = document.getElementById("newChatBtn");
 const retryBtn = document.getElementById("retryBtn");
+const copyJsonBtn = document.getElementById("copyJsonBtn");
+const topCopyJsonBtn = document.getElementById("topCopyJsonBtn");
+const editJsonBtn = document.getElementById("editJsonBtn");
+const topEditJsonBtn = document.getElementById("topEditJsonBtn");
+const saveJsonBtn = document.getElementById("saveJsonBtn");
+const loadJsonBtn = document.getElementById("loadJsonBtn");
+const loadJsonInput = document.getElementById("loadJsonInput");
+const jsonStatusLabel = document.getElementById("jsonStatusLabel");
+const jsonModal = document.getElementById("jsonModal");
+const jsonModalTextarea = document.getElementById("jsonModalTextarea");
+const jsonModalError = document.getElementById("jsonModalError");
+const applyJsonBtn = document.getElementById("applyJsonBtn");
+const modalCopyBtn = document.getElementById("modalCopyBtn");
+const closeJsonModalBtn = document.getElementById("closeJsonModalBtn");
+const cancelJsonModalBtn = document.getElementById("cancelJsonModalBtn");
 const tempInput = document.getElementById("tempInput");
 const tempVal = document.getElementById("tempVal");
 const topKInput = document.getElementById("topKInput");
@@ -351,6 +628,54 @@ function escHtml(s) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function showBanner(msg = "") {
+  if (!msg) {
+    statusBanner.style.display = "none";
+    statusBanner.textContent = "";
+    return;
+  }
+  statusBanner.textContent = msg;
+  statusBanner.style.display = "block";
+}
+
+function flashJsonStatus(txt) {
+  jsonStatusLabel.textContent = txt;
+  setTimeout(() => {
+    if (jsonStatusLabel.textContent === txt) jsonStatusLabel.textContent = "";
+  }, 2000);
+}
+
+function setBusyControls() {
+  const busy = state.streaming || state.training;
+  sendBtn.disabled = busy;
+  composerTrainBtn.disabled = busy;
+  sidebarTrainBtn.disabled = busy;
+  undoTrainBtn.disabled = busy || !state.canUndo;
+  saveCkptBtn.disabled = busy;
+  retryBtn.disabled = busy;
+  messagesEl.querySelectorAll(".msg-action-btn").forEach((b) => { b.disabled = busy; });
+}
+
+function updateMetaStepDisplay() {
+  const effStep = state.baseStep + state.trainStepCount;
+  const plusTag = state.trainStepCount > 0 ? ` (+${state.trainStepCount} live)` : "";
+  document.getElementById("metaDevice").textContent = `step ${effStep}${plusTag} · ${state.deviceLabel}`;
+  trainStepBadge.textContent = `+${state.trainStepCount} step${state.trainStepCount === 1 ? "" : "s"}`;
+}
+
+function estimateContextTokens() {
+  let chars = systemInput.value.trim().length;
+  for (const m of state.history) {
+    if (Array.isArray(m.content)) {
+      for (const p of m.content) chars += String(p.text || "").length + 8;
+    } else {
+      chars += String(m.content || "").length + 6;
+    }
+  }
+  const approx = chars === 0 ? 0 : Math.max(1, Math.round(chars / 3.8));
+  ctxBadge.textContent = `ctx: ~${approx} / ${state.maxSeqLen}`;
 }
 
 function renderMarkdownText(raw) {
@@ -392,9 +717,603 @@ function renderSegments(segments) {
   return out || '<span style="color:#64748b">...</span>';
 }
 
+const TOOL_TAG_RE = /<\|python_start\|>([\s\S]*?)<\|python_end\|>(?:<\|output_start\|>([\s\S]*?)<\|output_end\|>)?/g;
+
+function parseTextWithToolTags(rawText) {
+  const str = String(rawText ?? "");
+  if (!str.includes("<|python_start|>")) return str;
+  const parts = [];
+  let lastIdx = 0;
+  TOOL_TAG_RE.lastIndex = 0;
+  let match;
+  while ((match = TOOL_TAG_RE.exec(str)) !== null) {
+    if (match.index > lastIdx) {
+      parts.push({ type: "text", text: str.slice(lastIdx, match.index) });
+    }
+    parts.push({ type: "python", text: match[1] ?? "" });
+    if (match[2] !== undefined) {
+      parts.push({ type: "python_output", text: match[2] });
+    }
+    lastIdx = TOOL_TAG_RE.lastIndex;
+  }
+  if (lastIdx < str.length) {
+    parts.push({ type: "text", text: str.slice(lastIdx) });
+  }
+  return parts.length ? parts : str;
+}
+
+function contentToEditableText(content) {
+  if (!Array.isArray(content)) return String(content ?? "");
+  let out = "";
+  for (const part of content) {
+    const pType = part && part.type ? part.type : "text";
+    const pText = String(part && part.text !== undefined ? part.text : "");
+    if (pType === "python") {
+      out += `<|python_start|>${pText}<|python_end|>`;
+    } else if (pType === "python_output") {
+      out += `<|output_start|>${pText}<|output_end|>`;
+    } else {
+      out += pText;
+    }
+  }
+  return out;
+}
+
+function editableTextToContent(role, rawText) {
+  const str = String(rawText ?? "");
+  if (role === "assistant") {
+    return parseTextWithToolTags(str);
+  }
+  return str;
+}
+
+function contentToSegments(content) {
+  const normalized = typeof content === "string" ? parseTextWithToolTags(content) : content;
+  if (!Array.isArray(normalized)) {
+    return normalized ? [{ kind: "text", text: String(normalized) }] : [];
+  }
+  const segs = [];
+  for (const p of normalized) {
+    if (!p || typeof p !== "object") continue;
+    if (p.type === "python") {
+      segs.push({ kind: "calc", expr: String(p.text ?? ""), output: null });
+    } else if (p.type === "python_output") {
+      let attached = false;
+      for (let i = segs.length - 1; i >= 0; i--) {
+        if (segs[i].kind === "calc" && segs[i].output === null) {
+          segs[i].output = String(p.text ?? "");
+          attached = true;
+          break;
+        }
+      }
+      if (!attached) segs.push({ kind: "calc", expr: "output", output: String(p.text ?? "") });
+    } else if (p.text) {
+      if (segs.length && segs[segs.length - 1].kind === "text") {
+        segs[segs.length - 1].text += String(p.text);
+      } else {
+        segs.push({ kind: "text", text: String(p.text) });
+      }
+    }
+  }
+  return segs;
+}
+
+function validateAlternation(messages, { requireAssistant = false, requireTrailingUser = false } = {}) {
+  if (!messages.length) {
+    return "Conversation is empty.";
+  }
+  if (messages[0].role !== "user") {
+    return `Turn #1 has role '${messages[0].role}', expected 'user'. Edit or delete leading non-user turn.`;
+  }
+  for (let i = 1; i < messages.length; i++) {
+    if (messages[i].role === messages[i - 1].role) {
+      return `Turns #${i} and #${i + 1} are both '${messages[i].role}'. Delete or edit one to restore user/assistant alternation.`;
+    }
+  }
+  if (requireTrailingUser && messages[messages.length - 1].role !== "user") {
+    return "Conversation must end on a 'user' message to generate an assistant completion.";
+  }
+  if (requireAssistant && !messages.some((m) => m.role === "assistant")) {
+    return "Conversation needs at least one assistant reply to train on.";
+  }
+  return null;
+}
+
+function commitActiveInlineEditIfOpen() {
+  if (state.editingIdx === null) return;
+  const idx = state.editingIdx;
+  const area = messagesEl.querySelector(`.inline-edit-textarea[data-idx="${idx}"]`);
+  if (area && state.history[idx]) {
+    state.history[idx].content = editableTextToContent(state.history[idx].role, area.value);
+  }
+  state.editingIdx = null;
+}
+
+function renderHistory() {
+  messagesEl.innerHTML = "";
+  if (!state.history.length) {
+    if (emptyState) {
+      emptyState.style.display = "block";
+      messagesEl.appendChild(emptyState);
+    }
+    showBanner("");
+    setBusyControls();
+    return;
+  }
+  if (emptyState) emptyState.style.display = "none";
+
+  const busy = state.streaming || state.training;
+  state.history.forEach((msg, idx) => {
+    const box = document.createElement("div");
+    box.className = `msg ${msg.role}`;
+    box.setAttribute("data-idx", String(idx));
+    const title = msg.role === "user" ? "You" : "Polyglot";
+    const statTxt = state.statsByIdx[idx] || "";
+    const disAttr = busy ? "disabled" : "";
+
+    box.innerHTML =
+      `<div class="msg-header">` +
+        `<span>${title} <span style="opacity:0.55;font-weight:400">#${idx + 1}</span></span>` +
+        `<div class="msg-actions">` +
+          `<span class="msg-stat">${escHtml(statTxt)}</span>` +
+          `<button type="button" class="msg-action-btn edit-msg-btn" data-idx="${idx}" ${disAttr}>Edit</button>` +
+          `<button type="button" class="msg-action-btn delete-msg-btn" data-idx="${idx}" ${disAttr}>Delete</button>` +
+        `</div>` +
+      `</div>` +
+      `<div class="msg-body"></div>`;
+
+    const bodyEl = box.querySelector(".msg-body");
+    if (state.editingIdx === idx) {
+      const rawEditable = contentToEditableText(msg.content);
+      bodyEl.innerHTML =
+        `<div class="inline-edit-wrap">` +
+          `<textarea class="inline-edit-textarea" data-idx="${idx}"></textarea>` +
+          `<div class="inline-edit-hint">` +
+            `<span>Ctrl+Enter to Save · Esc to Cancel${msg.role === "assistant" ? " · supports &lt;|python_start|&gt;...&lt;|python_end|&gt;" : ""}</span>` +
+            `<div class="btn-row">` +
+              `<button type="button" class="compact inline-cancel-btn" data-idx="${idx}">Cancel</button>` +
+              `<button type="button" class="primary compact inline-save-btn" data-idx="${idx}">Save</button>` +
+            `</div>` +
+          `</div>` +
+        `</div>`;
+      const ta = bodyEl.querySelector("textarea");
+      ta.value = rawEditable;
+      ta.addEventListener("keydown", (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          saveInlineEdit(idx, ta.value);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          state.editingIdx = null;
+          renderHistory();
+        }
+      });
+      setTimeout(() => ta.focus(), 0);
+    } else if (msg.role === "user") {
+      bodyEl.innerHTML = renderMarkdownText(String(msg.content ?? ""));
+    } else {
+      bodyEl.innerHTML = renderSegments(contentToSegments(msg.content));
+    }
+    messagesEl.appendChild(box);
+  });
+
+  const altWarn = validateAlternation(state.history);
+  showBanner(altWarn || "");
+  setBusyControls();
+}
+
+function saveInlineEdit(idx, newValue) {
+  if (!state.history[idx]) return;
+  state.history[idx].content = editableTextToContent(state.history[idx].role, newValue);
+  state.editingIdx = null;
+  renderHistory();
+  estimateContextTokens();
+}
+
+messagesEl.addEventListener("click", (e) => {
+  const target = e.target;
+  if (!(target instanceof HTMLElement)) return;
+  if (state.streaming || state.training) return;
+
+  if (target.classList.contains("edit-msg-btn")) {
+    commitActiveInlineEditIfOpen();
+    state.editingIdx = Number(target.getAttribute("data-idx"));
+    renderHistory();
+  } else if (target.classList.contains("delete-msg-btn")) {
+    commitActiveInlineEditIfOpen();
+    const idx = Number(target.getAttribute("data-idx"));
+    if (idx >= 0 && idx < state.history.length) {
+      state.history.splice(idx, 1);
+      state.statsByIdx = {};
+      state.editingIdx = null;
+      renderHistory();
+      estimateContextTokens();
+    }
+  } else if (target.classList.contains("inline-save-btn")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    const ta = messagesEl.querySelector(`.inline-edit-textarea[data-idx="${idx}"]`);
+    saveInlineEdit(idx, ta ? ta.value : "");
+  } else if (target.classList.contains("inline-cancel-btn")) {
+    state.editingIdx = null;
+    renderHistory();
+  }
+});
+
+// ---------------- Session JSON Export / Import / Copy / Paste / Save / Load ----------------
+
+function exportConversationObject() {
+  commitActiveInlineEditIfOpen();
+  return {
+    format: "polyglot_chat_v1",
+    system: systemInput.value.trim(),
+    messages: state.history.map((m) => ({
+      role: m.role,
+      content: Array.isArray(m.content)
+        ? m.content.map((p) => ({ type: String(p.type || "text"), text: String(p.text ?? "") }))
+        : String(m.content ?? ""),
+    })),
+  };
+}
+
+function parseConversationPayload(rawText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(rawText));
+  } catch (err) {
+    throw new Error(`Invalid JSON syntax: ${err.message}`);
+  }
+
+  let rawMessages;
+  let explicitSystem;
+  if (Array.isArray(parsed)) {
+    rawMessages = parsed;
+    explicitSystem = undefined;
+  } else if (parsed && typeof parsed === "object" && Array.isArray(parsed.messages)) {
+    rawMessages = parsed.messages;
+    if (typeof parsed.system === "string") {
+      explicitSystem = parsed.system;
+    }
+  } else {
+    throw new Error("Expected {\"format\": \"polyglot_chat_v1\", \"messages\": [...]}, {\"messages\": [...]}, or a bare [...] message array.");
+  }
+
+  const normalized = [];
+  let extractedSystem = explicitSystem;
+
+  rawMessages.forEach((item, idx) => {
+    if (!item || typeof item !== "object") {
+      throw new Error(`Message at index ${idx} must be a JSON object.`);
+    }
+    const role = String(item.role || "").trim().toLowerCase();
+    if (role === "system" && idx === 0 && normalized.length === 0) {
+      const sysContent = typeof item.content === "string" ? item.content : JSON.stringify(item.content ?? "");
+      extractedSystem = extractedSystem ? `${extractedSystem}\n\n${sysContent}` : sysContent;
+      return;
+    }
+    if (role !== "user" && role !== "assistant") {
+      throw new Error(`Message at index ${idx} has unsupported role '${item.role}' (expected 'user' or 'assistant').`);
+    }
+    let content = item.content;
+    if (role === "user") {
+      if (Array.isArray(content)) {
+        content = content.map((p) => (typeof p === "string" ? p : String((p && p.text) ?? ""))).join("");
+      } else if (typeof content !== "string") {
+        throw new Error(`User message at index ${idx} must have string 'content'.`);
+      }
+    } else {
+      if (typeof content === "string") {
+        content = parseTextWithToolTags(content);
+      } else if (Array.isArray(content)) {
+        content = content.map((p, pIdx) => {
+          if (!p || typeof p !== "object") {
+            throw new Error(`Assistant tool part ${pIdx} at message ${idx} must be an object.`);
+          }
+          const pType = String(p.type || "text");
+          if (!["text", "python", "python_output"].includes(pType)) {
+            throw new Error(`Unsupported assistant part type '${pType}' at message ${idx}.`);
+          }
+          return { type: pType, text: String(p.text ?? "") };
+        });
+      } else {
+        throw new Error(`Assistant message at index ${idx} must have string or structured array 'content'.`);
+      }
+    }
+    normalized.push({ role, content });
+  });
+
+  return { system: extractedSystem, messages: normalized };
+}
+
+function applyLoadedConversation(convObj, statusLabel = "Loaded!") {
+  if (state.streaming && state.aborter) state.aborter.abort();
+  if (convObj.system !== undefined) {
+    systemInput.value = convObj.system;
+  }
+  state.history = convObj.messages;
+  state.statsByIdx = {};
+  state.editingIdx = null;
+  renderHistory();
+  estimateContextTokens();
+  flashJsonStatus(statusLabel);
+}
+
+async function copyConversationJson() {
+  const formatted = JSON.stringify(exportConversationObject(), null, 2);
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(formatted);
+      flashJsonStatus("Copied!");
+      const origTxt = copyJsonBtn.textContent;
+      copyJsonBtn.textContent = "✓ Copied!";
+      topCopyJsonBtn.textContent = "✓ Copied!";
+      setTimeout(() => {
+        copyJsonBtn.textContent = origTxt;
+        topCopyJsonBtn.textContent = "📋 Copy JSON";
+      }, 1500);
+      return;
+    }
+  } catch (_) {
+    // Fallback to pre-selected modal below
+  }
+  openJsonModal(true);
+}
+
+function openJsonModal(selectAll = false) {
+  if (state.streaming || state.training) return;
+  jsonModalTextarea.value = JSON.stringify(exportConversationObject(), null, 2);
+  jsonModalError.style.display = "none";
+  jsonModalError.textContent = "";
+  jsonModal.classList.add("open");
+  setTimeout(() => {
+    jsonModalTextarea.focus();
+    if (selectAll) jsonModalTextarea.select();
+  }, 0);
+}
+
+function closeJsonModal() {
+  jsonModal.classList.remove("open");
+}
+
+function saveConversationJsonFile() {
+  const formatted = JSON.stringify(exportConversationObject(), null, 2) + "\n";
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const filename = `polyglot_chat_${stamp}.json`;
+  const blob = new Blob([formatted], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  flashJsonStatus("Saved!");
+}
+
+async function handleJsonFileLoad(file) {
+  if (!file) return;
+  try {
+    const raw = await file.text();
+    const conv = parseConversationPayload(raw);
+    applyLoadedConversation(conv, `Loaded ${file.name}`);
+  } catch (err) {
+    showBanner(`Failed to load JSON file: ${err.message}`);
+  }
+}
+
+copyJsonBtn.addEventListener("click", copyConversationJson);
+topCopyJsonBtn.addEventListener("click", copyConversationJson);
+editJsonBtn.addEventListener("click", () => openJsonModal(false));
+topEditJsonBtn.addEventListener("click", () => openJsonModal(false));
+closeJsonModalBtn.addEventListener("click", closeJsonModal);
+cancelJsonModalBtn.addEventListener("click", closeJsonModal);
+jsonModal.addEventListener("click", (e) => {
+  if (e.target === jsonModal) closeJsonModal();
+});
+modalCopyBtn.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(jsonModalTextarea.value);
+    modalCopyBtn.textContent = "✓ Copied!";
+    setTimeout(() => { modalCopyBtn.textContent = "📋 Copy"; }, 1400);
+  } catch (_) {
+    jsonModalTextarea.select();
+  }
+});
+applyJsonBtn.addEventListener("click", () => {
+  try {
+    const conv = parseConversationPayload(jsonModalTextarea.value);
+    applyLoadedConversation(conv, "Applied!");
+    closeJsonModal();
+  } catch (err) {
+    jsonModalError.textContent = err.message;
+    jsonModalError.style.display = "block";
+  }
+});
+saveJsonBtn.addEventListener("click", saveConversationJsonFile);
+loadJsonBtn.addEventListener("click", () => {
+  loadJsonInput.value = "";
+  loadJsonInput.click();
+});
+loadJsonInput.addEventListener("change", () => {
+  if (loadJsonInput.files && loadJsonInput.files[0]) {
+    handleJsonFileLoad(loadJsonInput.files[0]);
+  }
+});
+
+mainPane.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  mainPane.classList.add("drag-over");
+});
+mainPane.addEventListener("dragleave", (e) => {
+  if (e.target === mainPane) mainPane.classList.remove("drag-over");
+});
+mainPane.addEventListener("drop", (e) => {
+  e.preventDefault();
+  mainPane.classList.remove("drag-over");
+  const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (file) handleJsonFileLoad(file);
+});
+
+// ---------------- Horizon-Free Live Online Training (`⚡ Train!`, Undo, Save .pt) ----------------
+
+function syncLrControls(val) {
+  const num = Math.max(0.05, Math.min(5.0, Number(val) || 1.0));
+  trainLrScaleInput.value = num.toFixed(2);
+  trainLrSlider.value = String(Math.max(0.10, Math.min(2.00, num)));
+  trainLrScaleVal.textContent = `${num.toFixed(2)}×`;
+}
+trainLrSlider.addEventListener("input", () => syncLrControls(trainLrSlider.value));
+trainLrScaleInput.addEventListener("change", () => syncLrControls(trainLrScaleInput.value));
+
+async function runOnlineTrain() {
+  if (state.streaming || state.training) return;
+  commitActiveInlineEditIfOpen();
+  renderHistory();
+
+  const trainAll = trainTargetSelect.value === "all";
+  const altErr = validateAlternation(state.history, { requireAssistant: !trainAll });
+  if (altErr) {
+    showBanner(altErr);
+    trainTelemetryEl.innerHTML = `<span class="err-txt">${escHtml(altErr)}</span>`;
+    return;
+  }
+
+  const steps = Math.max(1, Math.min(16, Math.round(Number(trainStepsInput.value) || 1)));
+  trainStepsInput.value = String(steps);
+  const lrScale = Math.max(0.05, Math.min(5.0, Number(trainLrScaleInput.value) || 1.0));
+  syncLrControls(lrScale);
+  const weightSync = trainWeightSyncSelect.value === "ema" ? "ema" : "live";
+
+  state.training = true;
+  setBusyControls();
+  speedBadge.textContent = "⚡ training...";
+  trainTelemetryEl.textContent = `Running ${steps} Horizon-Free step${steps > 1 ? "s" : ""} (${lrScale.toFixed(2)}× LR, ${weightSync})...`;
+
+  try {
+    const resp = await fetch("/chat/train", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messages: state.history,
+        system: systemInput.value.trim(),
+        steps,
+        lr_scale: lrScale,
+        train_all_tokens: trainAll,
+        weight_sync: weightSync,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+
+    state.trainStepCount = Number(data.train_step_count ?? state.trainStepCount);
+    state.canUndo = Boolean(data.can_undo);
+    if (data.checkpoint_step !== undefined) state.baseStep = Number(data.checkpoint_step);
+    updateMetaStepDisplay();
+
+    const l0 = Number(data.loss_before).toFixed(3);
+    const l1 = Number(data.loss_after).toFixed(3);
+    const dl = Number(data.loss_after) - Number(data.loss_before);
+    const dlStr = (dl >= 0 ? "+" : "") + dl.toFixed(3);
+    const b0 = Number(data.bpb_before).toFixed(3);
+    const b1 = Number(data.bpb_after).toFixed(3);
+    const cls = dl <= 0 ? "loss-good" : "loss-warn";
+    const lrM = Number(data.lr_muon_eff || 0).toExponential(2);
+    const gn = Number(data.grad_norm || 0).toFixed(3);
+    const ms = Number(data.elapsed_ms || 0).toFixed(0);
+
+    trainTelemetryEl.innerHTML =
+      `<div>step <strong>#${data.train_step_count}</strong> · sup <strong>${data.supervised_tokens}</strong>/${data.total_tokens} tok · ${ms} ms</div>` +
+      `<div class="${cls}">Loss: ${l0} → ${l1} (${dlStr})</div>` +
+      `<div>BPB: ${b0} → ${b1} · gnorm ${gn} · lr_m ${lrM}</div>`;
+    speedBadge.textContent = `trained (${dlStr} nats)`;
+    ctxBadge.textContent = `ctx: ${data.total_tokens} / ${state.maxSeqLen}`;
+    showBanner("");
+  } catch (err) {
+    trainTelemetryEl.innerHTML = `<span class="err-txt">Train error: ${escHtml(err.message)}</span>`;
+    speedBadge.textContent = "ready";
+  } finally {
+    state.training = false;
+    setBusyControls();
+  }
+}
+
+async function runUndoTrain() {
+  if (state.streaming || state.training || !state.canUndo) return;
+  commitActiveInlineEditIfOpen();
+  state.training = true;
+  setBusyControls();
+  try {
+    const trainAll = trainTargetSelect.value === "all";
+    const canEval = !validateAlternation(state.history, { requireAssistant: !trainAll });
+    const resp = await fetch("/chat/undo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        canEval
+          ? { messages: state.history, system: systemInput.value.trim(), train_all_tokens: trainAll }
+          : {}
+      ),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+
+    state.trainStepCount = Number(data.train_step_count ?? 0);
+    state.canUndo = Boolean(data.can_undo);
+    updateMetaStepDisplay();
+    const lossNote = data.restored_loss !== undefined
+      ? ` · restored Loss ${Number(data.restored_loss).toFixed(3)}`
+      : "";
+    trainTelemetryEl.innerHTML =
+      `<div>↩ Undid last train in <strong>${Number(data.elapsed_ms || 0).toFixed(1)} ms</strong>${lossNote}</div>`;
+    speedBadge.textContent = "undone";
+  } catch (err) {
+    trainTelemetryEl.innerHTML = `<span class="err-txt">Undo error: ${escHtml(err.message)}</span>`;
+  } finally {
+    state.training = false;
+    setBusyControls();
+  }
+}
+
+async function runSaveCheckpoint() {
+  if (state.streaming || state.training) return;
+  state.training = true;
+  setBusyControls();
+  trainTelemetryEl.textContent = "Saving atomic .pt checkpoint...";
+  try {
+    const resp = await fetch("/chat/save_checkpoint", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    trainTelemetryEl.innerHTML =
+      `<div class="loss-good">💾 Saved checkpoint (step ${data.step}):</div>` +
+      `<div>${escHtml(data.path)}</div>`;
+    speedBadge.textContent = "saved .pt";
+  } catch (err) {
+    trainTelemetryEl.innerHTML = `<span class="err-txt">Save error: ${escHtml(err.message)}</span>`;
+  } finally {
+    state.training = false;
+    setBusyControls();
+  }
+}
+
+composerTrainBtn.addEventListener("click", runOnlineTrain);
+sidebarTrainBtn.addEventListener("click", runOnlineTrain);
+undoTrainBtn.addEventListener("click", runUndoTrain);
+saveCkptBtn.addEventListener("click", runSaveCheckpoint);
+
+// ---------------- Streaming Chat Completion ----------------
+
 tempInput.addEventListener("input", () => {
   tempVal.textContent = Number(tempInput.value).toFixed(2);
 });
+systemInput.addEventListener("input", estimateContextTokens);
 
 async function loadHealth() {
   try {
@@ -402,10 +1321,14 @@ async function loadHealth() {
     const data = await res.json();
     const m = data.model || {};
     state.maxSeqLen = m.max_seq_len || 1024;
+    state.baseStep = Number(m.step ?? 0);
+    state.trainStepCount = Number(m.train_step_count ?? 0);
+    state.canUndo = Boolean(m.can_undo);
+    state.deviceLabel = `${m.device || "cpu"} (${m.precision || "fp32"})`;
     document.getElementById("metaCkpt").textContent = m.checkpoint || "loaded";
     document.getElementById("metaArch").textContent = m.arch_summary || "CausalTransformer";
-    document.getElementById("metaDevice").textContent = `step ${m.step ?? 0} · ${m.device || "cpu"} (${m.precision || "fp32"})`;
     document.getElementById("topArchBadge").textContent = m.arch_summary || "Polyglot-LLM";
+    updateMetaStepDisplay();
     ctxBadge.textContent = `ctx: 0 / ${state.maxSeqLen}`;
     if (m.default_temperature !== undefined) {
       tempInput.value = m.default_temperature;
@@ -414,12 +1337,13 @@ async function loadHealth() {
     if (m.default_top_k !== undefined) topKInput.value = m.default_top_k;
     if (m.default_max_new_tokens !== undefined) maxTokensInput.value = m.default_max_new_tokens;
     if (m.default_system) systemInput.value = m.default_system;
+    setBusyControls();
   } catch (err) {
     speedBadge.textContent = "offline";
   }
 }
 
-function appendMessageBox(role, headerRight = "") {
+function appendStreamingBox(role, headerRight = "") {
   if (emptyState) emptyState.style.display = "none";
   const box = document.createElement("div");
   box.className = `msg ${role}`;
@@ -432,22 +1356,32 @@ function appendMessageBox(role, headerRight = "") {
 }
 
 async function sendPrompt(textOverride = null) {
-  if (state.streaming) return;
-  const userText = (textOverride !== null ? textOverride : promptInput.value).trim();
+  if (state.streaming || state.training) return;
+  commitActiveInlineEditIfOpen();
+
+  const userText = (textOverride !== null ? String(textOverride) : promptInput.value).trim();
   if (!userText) return;
+
+  const candidateHistory = [...state.history, { role: "user", content: userText }];
+  const altErr = validateAlternation(candidateHistory, { requireTrailingUser: true });
+  if (altErr) {
+    renderHistory();
+    showBanner(altErr);
+    return;
+  }
+
   if (textOverride === null) promptInput.value = "";
-
   state.history.push({ role: "user", content: userText });
-  const userBox = appendMessageBox("user");
-  userBox.querySelector(".msg-body").innerHTML = renderMarkdownText(userText);
+  const asstTurnIdx = state.history.length;
+  renderHistory();
 
-  const asstBox = appendMessageBox("assistant", "streaming...");
+  const asstBox = appendStreamingBox("assistant", "streaming...");
   const bodyEl = asstBox.querySelector(".msg-body");
   const statEl = asstBox.querySelector(".msg-stat");
 
   const segments = [];
   state.streaming = true;
-  sendBtn.disabled = true;
+  setBusyControls();
   stopBtn.style.display = "inline-block";
   state.aborter = new AbortController();
 
@@ -461,6 +1395,7 @@ async function sendPrompt(textOverride = null) {
 
   let finalParts = null;
   let plainTextAccum = "";
+  let lastStatLabel = "";
 
   try {
     const resp = await fetch("/chat/completions", {
@@ -516,31 +1451,43 @@ async function sendPrompt(textOverride = null) {
         if (evt.tok_per_sec !== undefined) {
           const tps = Number(evt.tok_per_sec).toFixed(1);
           speedBadge.textContent = `${tps} tok/s`;
-          statEl.textContent = `${evt.tokens || 0} tok · ${tps} tok/s`;
+          lastStatLabel = `${evt.tokens || 0} tok · ${tps} tok/s`;
+          statEl.textContent = lastStatLabel;
         }
         bodyEl.innerHTML = renderSegments(segments);
         messagesEl.scrollTop = messagesEl.scrollHeight;
       }
     }
 
-    const hasTool = Array.isArray(finalParts) && finalParts.some(p => p.type !== "text");
+    const hasTool = Array.isArray(finalParts) && finalParts.some((p) => p.type !== "text");
     state.history.push({
       role: "assistant",
       content: hasTool ? finalParts : plainTextAccum,
     });
+    if (lastStatLabel) state.statsByIdx[asstTurnIdx] = lastStatLabel;
+    state.streaming = false;
+    state.aborter = null;
+    stopBtn.style.display = "none";
+    renderHistory();
+    messagesEl.scrollTop = messagesEl.scrollHeight;
   } catch (err) {
+    state.streaming = false;
+    state.aborter = null;
+    stopBtn.style.display = "none";
     if (err.name === "AbortError") {
-      statEl.textContent = "stopped";
       state.history.push({ role: "assistant", content: plainTextAccum || "(stopped)" });
+      state.statsByIdx[asstTurnIdx] = "stopped";
+      renderHistory();
     } else {
-      bodyEl.innerHTML = `<span style="color:#f87171">Error: ${escHtml(err.message)}</span>`;
       state.history.pop();
+      renderHistory();
+      showBanner(`Completion error: ${err.message}`);
     }
   } finally {
     state.streaming = false;
     state.aborter = null;
-    sendBtn.disabled = false;
     stopBtn.style.display = "none";
+    setBusyControls();
   }
 }
 
@@ -555,26 +1502,21 @@ promptInput.addEventListener("keydown", (e) => {
 newChatBtn.addEventListener("click", () => {
   if (state.streaming && state.aborter) state.aborter.abort();
   state.history = [];
-  messagesEl.innerHTML = "";
-  if (emptyState) {
-    emptyState.style.display = "block";
-    messagesEl.appendChild(emptyState);
-  }
+  state.statsByIdx = {};
+  state.editingIdx = null;
+  renderHistory();
   ctxBadge.textContent = `ctx: 0 / ${state.maxSeqLen}`;
 });
 retryBtn.addEventListener("click", () => {
-  if (state.streaming || state.history.length < 2) return;
+  if (state.streaming || state.training || state.history.length < 2) return;
+  commitActiveInlineEditIfOpen();
   const last = state.history[state.history.length - 1];
   const prev = state.history[state.history.length - 2];
   if (last.role === "assistant" && prev.role === "user") {
     state.history.pop();
     state.history.pop();
-    const cards = messagesEl.querySelectorAll(".msg");
-    if (cards.length >= 2) {
-      cards[cards.length - 1].remove();
-      cards[cards.length - 2].remove();
-    }
-    sendPrompt(prev.content);
+    renderHistory();
+    sendPrompt(typeof prev.content === "string" ? prev.content : contentToEditableText(prev.content));
   }
 });
 document.querySelectorAll(".chip").forEach((btn) => {
@@ -589,7 +1531,7 @@ loadHealth();
 
 
 class ChatHTTPServer(ThreadingHTTPServer):
-    """Typed `ThreadingHTTPServer` carrying the `LLMChatEngine`, lock, and model metadata."""
+    """Typed `ThreadingHTTPServer` carrying `LLMChatEngine`, lazy `ChatOnlineTrainer`, and lock."""
 
     daemon_threads = True
     allow_reuse_address = True
@@ -601,10 +1543,18 @@ class ChatHTTPServer(ThreadingHTTPServer):
         *,
         engine: LLMChatEngine,
         model_info: dict[str, Any],
+        checkpoint_path: str | Path | None = None,
     ) -> None:
         super().__init__(server_address, handler_cls)
         self.engine: LLMChatEngine = engine
         self.model_info: dict[str, Any] = dict(model_info)
+        self.checkpoint_path: Path | None = (
+            Path(checkpoint_path) if checkpoint_path is not None else None
+        )
+        self.online_trainer: ChatOnlineTrainer = ChatOnlineTrainer(
+            engine,
+            checkpoint_path=self.checkpoint_path,
+        )
         self.inference_lock: threading.Lock = threading.Lock()
 
 
@@ -629,6 +1579,49 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _read_json_dict(
+        self,
+        *,
+        allow_empty: bool = False,
+    ) -> dict[str, Any] | None:
+        try:
+            content_len = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            content_len = -1
+
+        if content_len < 0 or content_len > 4 * 1024 * 1024:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Invalid request Content-Length."},
+            )
+            return None
+
+        if content_len == 0:
+            if allow_empty:
+                return {}
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Invalid or missing request body."},
+            )
+            return None
+
+        try:
+            raw_body = self.rfile.read(content_len)
+            if allow_empty and not raw_body.strip():
+                return {}
+            parsed = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON: {exc}"})
+            return None
+
+        if not isinstance(parsed, dict):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Request body must be a JSON object."},
+            )
+            return None
+        return parsed
+
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         if path == "/":
@@ -641,42 +1634,36 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/health":
+            trainer = self.chat_server.online_trainer
+            base_step = (
+                trainer.checkpoint_step
+                if trainer.is_initialized
+                else int(self.chat_server.model_info.get("step", 0))
+            )
+            model_meta = {
+                **self.chat_server.model_info,
+                "online_train_enabled": True,
+                "train_step_count": int(trainer.train_step_count),
+                "effective_step": int(base_step) + int(trainer.train_step_count),
+                "can_undo": bool(trainer.can_undo),
+            }
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "status": "ok",
-                    "model": self.chat_server.model_info,
+                    "model": model_meta,
                 },
             )
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
 
-    def do_POST(self) -> None:  # noqa: N802
-        path = self.path.split("?", 1)[0]
-        if path != "/chat/completions":
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
+    def _handle_completions(self) -> None:
+        req = self._read_json_dict(allow_empty=False)
+        if req is None:
             return
 
-        try:
-            content_len = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            content_len = 0
-        if content_len <= 0 or content_len > 4 * 1024 * 1024:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"error": "Invalid or missing request body."},
-            )
-            return
-
-        try:
-            raw_body = self.rfile.read(content_len)
-            req = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"Invalid JSON: {exc}"})
-            return
-
-        if not isinstance(req, dict) or not isinstance(req.get("messages"), list):
+        if not isinstance(req.get("messages"), list):
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
                 {"error": "Payload must be a JSON object containing a 'messages' list."},
@@ -747,6 +1734,124 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
 
+    def _handle_train(self) -> None:
+        req = self._read_json_dict(allow_empty=False)
+        if req is None:
+            return
+
+        if not isinstance(req.get("messages"), list):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Payload must contain a 'messages' list."},
+            )
+            return
+
+        raw_messages: list[dict[str, Any]] = [
+            dict(m) for m in req["messages"] if isinstance(m, dict)
+        ]
+        if len(raw_messages) != len(req["messages"]):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Every item in 'messages' must be a JSON object."},
+            )
+            return
+
+        system_prompt = str(req.get("system") or "").strip()
+        raw_steps = req.get("steps", 1)
+        raw_lr_scale = req.get("lr_scale", 1.0)
+        raw_train_all = req.get("train_all_tokens", False)
+        raw_weight_sync = req.get("weight_sync", "live")
+
+        try:
+            if isinstance(raw_steps, bool):
+                raise ValueError("steps must be an integer in [1, 16].")
+            if isinstance(raw_steps, float) and not raw_steps.is_integer():
+                raise ValueError(f"steps must be an integer in [1, 16], got {raw_steps!r}.")
+            steps = int(raw_steps)
+            if isinstance(raw_lr_scale, bool):
+                raise ValueError("lr_scale must be a number in [0.05, 5.0].")
+            lr_scale = float(raw_lr_scale)
+            if not isinstance(raw_train_all, bool):
+                raise ValueError("train_all_tokens must be a boolean.")
+            weight_sync = str(raw_weight_sync)
+
+            with self.chat_server.inference_lock:
+                res = self.chat_server.online_trainer.train_conversation(
+                    raw_messages,
+                    system=system_prompt,
+                    steps=steps,
+                    lr_scale=lr_scale,
+                    train_all_tokens=raw_train_all,
+                    weight_sync=weight_sync,
+                )
+        except (TypeError, ValueError, KeyError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        self._send_json(HTTPStatus.OK, res)
+
+    def _handle_undo(self) -> None:
+        req = self._read_json_dict(allow_empty=True)
+        if req is None:
+            return
+
+        raw_msgs = req.get("messages")
+        messages = (
+            [dict(m) for m in raw_msgs if isinstance(m, dict)]
+            if isinstance(raw_msgs, list)
+            else None
+        )
+        system_prompt = str(req.get("system") or "").strip() if req else ""
+        train_all = bool(req.get("train_all_tokens", False)) if req else False
+
+        try:
+            with self.chat_server.inference_lock:
+                res = self.chat_server.online_trainer.undo(
+                    messages=messages,
+                    system=system_prompt,
+                    train_all_tokens=train_all,
+                )
+        except (TypeError, ValueError, KeyError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        self._send_json(HTTPStatus.OK, res)
+
+    def _handle_save_checkpoint(self) -> None:
+        req = self._read_json_dict(allow_empty=True)
+        if req is None:
+            return
+
+        raw_filename = req.get("filename")
+        filename = str(raw_filename) if raw_filename is not None else None
+        try:
+            with self.chat_server.inference_lock:
+                res = self.chat_server.online_trainer.save_checkpoint(
+                    filename=filename,
+                )
+        except (TypeError, ValueError, KeyError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        self._send_json(HTTPStatus.OK, res)
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path == "/chat/completions":
+            self._handle_completions()
+            return
+        if path == "/chat/train":
+            self._handle_train()
+            return
+        if path == "/chat/undo":
+            self._handle_undo()
+            return
+        if path == "/chat/save_checkpoint":
+            self._handle_save_checkpoint()
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
+
 
 def create_chat_http_server(
     engine: LLMChatEngine,
@@ -754,6 +1859,7 @@ def create_chat_http_server(
     host: str = "127.0.0.1",
     port: int = 8000,
     model_info: dict[str, Any] | None = None,
+    checkpoint_path: str | Path | None = None,
 ) -> ChatHTTPServer:
     """Instantiate a bound `ChatHTTPServer` (pass `port=0` in unit tests for an ephemeral port)."""
     info = {
@@ -774,6 +1880,7 @@ def create_chat_http_server(
         _ChatRequestHandler,
         engine=engine,
         model_info=info,
+        checkpoint_path=checkpoint_path,
     )
 
 
@@ -783,6 +1890,7 @@ def serve_chat_web(
     host: str = "127.0.0.1",
     port: int = 8000,
     model_info: dict[str, Any] | None = None,
+    checkpoint_path: str | Path | None = None,
 ) -> None:
     """Run the blocking `ThreadingHTTPServer` loop until `KeyboardInterrupt`."""
     server = create_chat_http_server(
@@ -790,6 +1898,7 @@ def serve_chat_web(
         host=host,
         port=port,
         model_info=model_info,
+        checkpoint_path=checkpoint_path,
     )
     try:
         server.serve_forever()

@@ -18,6 +18,10 @@ if TYPE_CHECKING:
         run_generative_eval,
         use_calculator,
     )
+    from polyglot.llm.chat_train import (
+        ChatOnlineTrainer,
+        compute_carnot_multipliers,
+    )
     from polyglot.llm.chat_web import (
         CHAT_WEB_HTML,
         ChatHTTPServer,
@@ -123,6 +127,8 @@ _LAZY_SUBMODULES: dict[str, str] = {
     "run_categorical_eval": "polyglot.llm.chat",
     "run_generative_eval": "polyglot.llm.chat",
     "use_calculator": "polyglot.llm.chat",
+    "ChatOnlineTrainer": "polyglot.llm.chat_train",
+    "compute_carnot_multipliers": "polyglot.llm.chat_train",
     "CHAT_WEB_HTML": "polyglot.llm.chat_web",
     "ChatHTTPServer": "polyglot.llm.chat_web",
     "create_chat_http_server": "polyglot.llm.chat_web",
