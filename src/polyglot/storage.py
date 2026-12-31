@@ -30,6 +30,7 @@ __all__ = [
     "DEFAULT_PROJECT_CONFIG_PATH",
     "DEFAULT_WORD_LIST_URL",
     "StorageConfig",
+    "configure_compiler_cache_env",
     "default_climbmix_cache_dir",
     "default_climbmix_data_dir",
     "default_eval_bundle_dir",
@@ -180,6 +181,36 @@ def default_local_cache_dir(project_config: str | Path | None = None) -> str:
     if isinstance(raw_local, str) and raw_local.strip():
         return str(Path(raw_local.strip()).expanduser())
     return DEFAULT_LOCAL_CACHE_DIR
+
+
+def configure_compiler_cache_env(
+    project_config: str | Path | None = None,
+) -> dict[str, str]:
+    """Route `TORCHINDUCTOR_CACHE_DIR` and `TRITON_CACHE_DIR` to `<library_dir>/compiler_cache/`.
+
+    Must be called before `torch._inductor` / `triton` initialize so multi-gigabyte
+    `max-autotune` kernel caches never accumulate on RAM-backed `/tmp` (`tmpfs`).
+    Respects any pre-existing `TORCHINDUCTOR_CACHE_DIR` / `TRITON_CACHE_DIR` in `os.environ`.
+    """
+    lib_dir = resolve_library_dir(project_config=project_config)
+    if lib_dir is None or not lib_dir.exists():
+        return {}
+    cache_root = lib_dir / "compiler_cache"
+    inductor_dir = cache_root / "torchinductor"
+    triton_dir = cache_root / "triton"
+    configured: dict[str, str] = {}
+    try:
+        if not os.environ.get("TORCHINDUCTOR_CACHE_DIR"):
+            inductor_dir.mkdir(parents=True, exist_ok=True)
+            os.environ["TORCHINDUCTOR_CACHE_DIR"] = str(inductor_dir)
+            configured["TORCHINDUCTOR_CACHE_DIR"] = str(inductor_dir)
+        if not os.environ.get("TRITON_CACHE_DIR"):
+            triton_dir.mkdir(parents=True, exist_ok=True)
+            os.environ["TRITON_CACHE_DIR"] = str(triton_dir)
+            configured["TRITON_CACHE_DIR"] = str(triton_dir)
+    except OSError:
+        return configured
+    return configured
 
 
 @dataclass

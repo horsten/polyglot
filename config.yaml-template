@@ -21,7 +21,8 @@ storage:
   #   - ClimbMix-400B parquet shards    -> `<library_dir>/llm_data/base_data_climbmix/`
   #   - SFT & ChatCORE parquet splits   -> `<library_dir>/llm_data/sft_tasks/`
   #   - HuggingFace Hub / datasets cache-> `<library_dir>/hf_cache/`
-  # so bulky cold data NEVER fills the small root NVMe SSD (`~/.cache/huggingface`).
+  #   - TorchInductor & Triton caches   -> `<library_dir>/compiler_cache/{torchinductor,triton}/`
+  # so bulky cold data & multi-GB `max-autotune` kernel caches NEVER fill NVMe or `/tmp` (`tmpfs` RAM).
   # Set to `null` on laptops or machines without a secondary Library volume.
   library_dir: /run/media/th/Library/scratch/polyglot
 

@@ -7,9 +7,14 @@ import random
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
-# Configure Triton & CUDA allocator defaults before compiling kernels:
+# Configure Triton, Inductor cache routing & CUDA allocator defaults before importing torch:
+# - Route TORCHINDUCTOR_CACHE_DIR & TRITON_CACHE_DIR to `<library_dir>/compiler_cache/` when
+#   `storage.library_dir` is set in `config.yaml` so multi-GB `max-autotune` caches never fill `/tmp` (`tmpfs`)
 # - TRITON_DEFAULT_FP_FUSION=1 silences Triton 3.9+ deprecation warnings while keeping FP fusion
 # - expandable_segments:True prevents CUDA allocator fragmentation across dynamic batch shapes
+from polyglot.storage import configure_compiler_cache_env
+
+configure_compiler_cache_env()
 os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")

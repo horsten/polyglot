@@ -1860,7 +1860,12 @@ class LLMTrainer:
                     out.loss.mean().backward()
                     del out
                 else:
-                    out = self.model(w_in, labels=w_lbl, return_logits=False)
+                    out = self.model(
+                        w_in,
+                        labels=w_lbl,
+                        return_logits=False,
+                        loss_chunk_tokens=self.cfg.training.loss_chunk_tokens,
+                    )
                     assert out.loss is not None
                     out.loss.backward()
                     del out
@@ -2555,6 +2560,7 @@ class LLMTrainer:
                 ]
             )
             torch._foreach_copy_(self._ema_live_params, shadow_cast)
+            del shadow_cast
             self.optimizer.sync_master_to_model()
             self._shadow_live_backup = backup_cpu
         try:
@@ -2565,6 +2571,7 @@ class LLMTrainer:
                 for dst, src_cpu in zip(self._ema_live_params, backup_cpu, strict=True):
                     dst.copy_(src_cpu, non_blocking=True)
                 self.optimizer.sync_master_to_model()
+            backup_cpu.clear()
 
     @torch.no_grad()
     def _export_live_model_state_dict(self) -> dict[str, torch.Tensor] | None:
@@ -3494,7 +3501,12 @@ class LLMTrainer:
                                 if focus_stats.w_max > self._focus_win_w_max:
                                     self._focus_win_w_max = focus_stats.w_max
                             else:
-                                out = self.model(x_mb, labels=y_mb, return_logits=False)
+                                out = self.model(
+                                    x_mb,
+                                    labels=y_mb,
+                                    return_logits=False,
+                                    loss_chunk_tokens=tcfg.loss_chunk_tokens,
+                                )
                                 assert out.loss is not None
                                 mb_loss = out.loss
                             scaled_loss = (
@@ -3763,6 +3775,7 @@ class LLMTrainer:
                     window_loss_gpu.zero_()
                     window_steps = 0
                     window_tokens = 0
+                    gc.collect(0)
                     window_t0 = time.perf_counter()
 
                 best_path = self.output_dir / "best.pt"
@@ -3807,8 +3820,16 @@ class LLMTrainer:
 
                 if is_any_eval:
                     eval_t0 = time.perf_counter()
+                    gc.collect()
+                    vram_free_pre_gib: float | None = None
                     if self.device.type == "cuda":
                         torch.cuda.empty_cache()
+                        try:
+                            vram_free_pre_gib = round(
+                                torch.cuda.mem_get_info(self.device)[0] / (1024**3), 2
+                            )
+                        except Exception:
+                            pass
                     self._sync_homeostatic_norms()
                     mon_batches = (
                         self.carnot_mon_batches
@@ -3830,6 +3851,7 @@ class LLMTrainer:
                             precision=self.precision,  # type: ignore[arg-type]
                         )
                         live_mon_loss, _, _ = self._extract_loss_bpb(live_mon_res)
+                        del live_mon_res
 
                     with self._shadow_weights_context():
                         shad_m_frob, shad_a_frob = self._compute_current_frob_norms()
@@ -4024,19 +4046,35 @@ class LLMTrainer:
                         eval_rec["eval_sec"] = round(
                             time.perf_counter() - eval_t0, 3
                         )
-                        self._print_eval_summary(done_step, eval_rec)
-                        last_eval_metrics = {
-                            k: v for k, v in eval_rec.items() if k != "type"
-                        }
-                        self._in_critical_io = True
+
+                    # Exit `_shadow_weights_context` & reclaim cyclic eval objects BEFORE `empty_cache()`
+                    gc.collect()
+                    vram_free_post_gib: float | None = None
+                    if self.device.type == "cuda":
+                        torch.cuda.empty_cache()
+                        torch.cuda.reset_peak_memory_stats(self.device)
                         try:
-                            self._log_metrics(eval_rec)
-                        finally:
-                            self._in_critical_io = False
-                        self.model.train()
-                        if self.device.type == "cuda":
-                            torch.cuda.reset_peak_memory_stats(self.device)
-                        window_t0 = time.perf_counter()
+                            vram_free_post_gib = round(
+                                torch.cuda.mem_get_info(self.device)[0] / (1024**3), 2
+                            )
+                        except Exception:
+                            pass
+                    if vram_free_pre_gib is not None:
+                        eval_rec["vram_free_pre_gib"] = vram_free_pre_gib
+                    if vram_free_post_gib is not None:
+                        eval_rec["vram_free_post_gib"] = vram_free_post_gib
+
+                    self._print_eval_summary(done_step, eval_rec)
+                    last_eval_metrics = {
+                        k: v for k, v in eval_rec.items() if k != "type"
+                    }
+                    self._in_critical_io = True
+                    try:
+                        self._log_metrics(eval_rec)
+                    finally:
+                        self._in_critical_io = False
+                    self.model.train()
+                    window_t0 = time.perf_counter()
 
                 # Execute deterministic post-Carnot Wake-Consolidate condensation BEFORE saving
                 # checkpoints so Carnot always reads the true pre-snap thermal gap while any checkpoint
@@ -4193,7 +4231,10 @@ class LLMTrainer:
                                     )
                         finally:
                             self._in_critical_io = False
-                        gc.collect()
+                        del live_sd_payload, full_dl_state, trainer_state_payload, ckpt_metrics_payload
+                    gc.collect()
+                    if self.device.type == "cuda":
+                        torch.cuda.empty_cache()
 
                 step = done_step
                 if is_last:
@@ -4256,6 +4297,10 @@ class LLMTrainer:
         if "canary_mastery_pct" in rec:
             parts.append(
                 f"Canary=[bold magenta]{rec['canary_mastery_pct']:.1f}%[/bold magenta]"
+            )
+        if "vram_free_pre_gib" in rec and "vram_free_post_gib" in rec:
+            parts.append(
+                f"free_vram={rec['vram_free_pre_gib']:.1f}G->{rec['vram_free_post_gib']:.1f}G"
             )
         self.console.print(" | ".join(parts))
 

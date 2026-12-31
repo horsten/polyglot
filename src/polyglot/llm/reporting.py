@@ -3953,23 +3953,64 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       gap: 6px; margin-bottom: 7px;
     }
     .chart-gesture-hint { font-size: 11px; color: var(--muted); }
+    .chart-canvas-wrap { position: relative; }
     .chart-svg {
       width: 100%; height: auto; display: block;
       cursor: crosshair; user-select: none; -webkit-user-select: none; touch-action: none;
     }
     .chart-svg.is-panning { cursor: grabbing; }
+    .xhair-hud {
+      position: absolute; z-index: 4; pointer-events: none;
+      background: rgba(15, 23, 42, 0.80);
+      border: 1px solid rgba(148, 163, 184, 0.26);
+      border-radius: 7px; padding: 4px 8px;
+      font-size: 10.6px; line-height: 1.36; color: var(--text);
+      backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
+      max-width: min(64%, 290px); white-space: nowrap; overflow: hidden;
+      transition: left 0.11s ease-out, top 0.11s ease-out;
+    }
+    html.light .xhair-hud {
+      background: rgba(255, 255, 255, 0.88);
+      border-color: rgba(15, 23, 42, 0.16);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.10);
+    }
+    .xhair-hud-hdr {
+      font-weight: 700; color: var(--accent); font-size: 10.2px;
+      margin-bottom: 1.5px; letter-spacing: 0.01em;
+    }
+    .xhair-hud-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .xhair-hud-row.is-focus { font-weight: 700; }
+    .xhair-hud-lbl {
+      display: inline-flex; align-items: center; gap: 4px;
+      min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted);
+    }
+    .xhair-hud-row.is-focus .xhair-hud-lbl { color: var(--text); }
+    .xhair-hud-val {
+      font-variant-numeric: tabular-nums; font-weight: 650; color: var(--text); flex-shrink: 0;
+    }
     .zoom-reset-btn.is-zoomed {
       border-color: var(--accent); color: var(--accent);
       background: var(--info-bg); font-weight: 600;
     }
     .hover-bar {
       background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
-      padding: 8px 13px; margin-bottom: 12px; min-height: 36px;
-      display: flex; flex-wrap: wrap; align-items: flex-start; align-content: flex-start;
-      gap: 6px 12px; font-size: 12px;
+      padding: 6px 12px; margin-bottom: 12px; min-height: 34px;
+      display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start;
+      gap: 4px 12px; font-size: 11.8px;
     }
     #hover-bar {
-      overflow-y: auto;
+      position: sticky; top: 6px; z-index: 25;
+      max-height: 64px; overflow-y: auto;
+      background: rgba(17, 24, 39, 0.90);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+    }
+    html.light #hover-bar {
+      background: rgba(255, 255, 255, 0.92);
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
     }
     .section-box {
       background: var(--surface); border: 1px solid var(--border);
@@ -6003,60 +6044,38 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       return null;
     }
 
-    const HOVER_BAR_MIN_PX = 36;
-    const HOVER_BAR_MAX_PX = 148;
+    const HOVER_BAR_MIN_PX = 34;
+    const HOVER_BAR_MAX_PX = 62;
     const DEFAULT_HOVER_HINT_HTML =
       '<span class="sub">Drag on any chart to 2D-box or X-range zoom &middot; Wheel to zoom around cursor &middot; Shift+Drag to pan &middot; Double-click to reset.</span>';
     let lastHoverHtml = DEFAULT_HOVER_HINT_HTML;
     let lockedHoverBarPx = 0;
-
-    function buildWorstCaseHoverHtml() {
-      const runs = visibleRuns();
-      if (!runs.length) return DEFAULT_HOVER_HINT_HTML;
-      const anchor = getAnchorRun();
-      const xSample = state.xAxis === "tokens"
-        ? "999.999B tok"
-        : (state.xAxis === "flops" ? "999.999 EF" : "360,000");
-      const parts = runs.map((r, idx) => {
-        const isStar = Boolean(anchor && r.name === anchor.name);
-        const maxStep = Math.max(r.latestStep || 0, r.maxSteps || 0, 100000);
-        const dStr = isStar ? "" : ' <span class="delta-good">(+0.0000)</span>';
-        const metrics = `bpb=0.0000${dStr} · NLL=0.0000 · COREv2=0.0000 · Can=100%`;
-        const pTag = runPrLabel(r) ? `[${runPrLabel(r)}] ` : "";
-        return `<span><span class="sub">#${idx + 1}</span> <span class="run-dot" style="background:${runColor(r)};margin:0 4px;"></span><strong>${isStar ? "★ " : ""}${esc(pTag + r.name)}</strong> <span class="sub">(@${maxStep})</span>: ${metrics}</span>`;
-      });
-      return `<span style="color:var(--accent);font-weight:700;">@ ${xSample}:</span> ` + parts.join(" &middot; ");
-    }
 
     function syncHoverBarHeight() {
       const bar = document.getElementById("hover-bar");
       const sec = document.getElementById("sec-overview");
       if (!bar || (sec && sec.style.display === "none")) return;
 
-      const prevScroll = bar.scrollTop || 0;
-      bar.style.height = "auto";
-      bar.style.minHeight = HOVER_BAR_MIN_PX + "px";
-
-      bar.innerHTML = DEFAULT_HOVER_HINT_HTML;
-      const hHint = Number(bar.offsetHeight) || 0;
-
-      bar.innerHTML = buildWorstCaseHoverHtml();
-      const hWorst = Number(bar.offsetHeight) || 0;
-
-      const targetPx = Math.min(
-        HOVER_BAR_MAX_PX,
-        Math.max(HOVER_BAR_MIN_PX, hHint, hWorst)
-      );
+      const runs = visibleRuns();
+      const targetPx = runs.length >= 3 ? 54 : HOVER_BAR_MIN_PX;
       lockedHoverBarPx = targetPx;
       bar.style.height = targetPx + "px";
       bar.style.minHeight = targetPx + "px";
       bar.innerHTML = lastHoverHtml || DEFAULT_HOVER_HINT_HTML;
-      if (prevScroll) bar.scrollTop = prevScroll;
     }
 
-    function syncChartsCrosshair(dataX, spanX) {
+    function syncChartsCrosshair(dataX, spanX, activeId, cursorSvgX, cursorSvgY) {
       const tolX = Math.max(1e-6, spanX * 0.045);
-      Object.values(chartControllers).forEach(ctrl => ctrl.showCrosshair(dataX, tolX));
+      Object.entries(chartControllers).forEach(([cid, ctrl]) => {
+        const isSrc = cid === activeId;
+        ctrl.showCrosshair(
+          dataX,
+          tolX,
+          spanX,
+          isSrc ? cursorSvgX : null,
+          isSrc ? cursorSvgY : null
+        );
+      });
       updateHoverBar(dataX, tolX, spanX);
     }
 
@@ -6314,27 +6333,85 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         pathsHtml += `<g clip-path="url(#${clipId})">${halo}<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${sw.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round" ${dash}/>${dots}</g>`;
       });
 
-      const legendHtml = seriesList.slice(0, 14).map(s => `
+      const legendHtml = seriesList.slice(0, 14).map((s, idx) => `
         <span style="display:inline-flex;align-items:center;gap:4px;margin-right:10px;font-size:11px;color:${s.isStar ? "var(--text);font-weight:650" : "var(--muted)"};">
           <span style="display:inline-block;width:12px;height:${s.isStar ? "2.5px" : "1.8px"};background:${s.color};${s.dashed ? "border-top:2px dashed " + s.color + ";background:transparent;" : ""}"></span>
-          ${s.isStar ? "★ " : ""}${esc(s.name)}
+          <span>${s.isStar ? "★ " : ""}${esc(s.name)}</span><span class="mono" data-leg-val="${idx}" style="color:var(--text);font-weight:650;"></span>
         </span>`).join("") + (seriesList.length > 14 ? `<span class="sub mono">+${seriesList.length - 14} more</span>` : "");
 
-      el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="chart-svg">
-        <defs><clipPath id="${clipId}"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}"/></clipPath></defs>
-        <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent"/>
-        ${gridHtml}
-        ${pathsHtml}
-        <line class="xhair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--accent)" stroke-width="1.15" stroke-dasharray="3,3" style="display:none;pointer-events:none;"/>
-        <g class="xhair-dots" clip-path="url(#${clipId})" style="pointer-events:none;"></g>
-        <rect class="zoom-box" x="0" y="0" width="0" height="0" fill="rgba(56, 189, 248, 0.16)" stroke="var(--accent)" stroke-width="1.25" stroke-dasharray="4,2" style="display:none;pointer-events:none;"/>
-      </svg>
+      el.innerHTML = `<div class="chart-canvas-wrap">
+        <svg viewBox="0 0 ${W} ${H}" class="chart-svg">
+          <defs><clipPath id="${clipId}"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}"/></clipPath></defs>
+          <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent"/>
+          ${gridHtml}
+          ${pathsHtml}
+          <line class="xhair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="var(--accent)" stroke-width="1.15" stroke-dasharray="3,3" style="display:none;pointer-events:none;"/>
+          <line class="yhair" x1="${padL}" y1="0" x2="${padL}" y2="0" stroke="var(--accent)" stroke-width="1.0" stroke-dasharray="2,3" stroke-opacity="0.55" style="display:none;pointer-events:none;"/>
+          <g class="xhair-dots" clip-path="url(#${clipId})" style="pointer-events:none;"></g>
+          <g class="xhair-axis-badges" style="pointer-events:none;"></g>
+          <rect class="zoom-box" x="0" y="0" width="0" height="0" fill="rgba(56, 189, 248, 0.16)" stroke="var(--accent)" stroke-width="1.25" stroke-dasharray="4,2" style="display:none;pointer-events:none;"/>
+        </svg>
+        <div class="xhair-hud" style="display:none;"></div>
+      </div>
       <div style="margin-top:5px;line-height:1.35;">${legendHtml}</div>`;
 
       const svg = el.querySelector("svg");
       const xhair = svg.querySelector(".xhair");
+      const yhair = svg.querySelector(".yhair");
       const xhairDots = svg.querySelector(".xhair-dots");
+      const xhairAxisBadges = svg.querySelector(".xhair-axis-badges");
+      const xhairHud = el.querySelector(".xhair-hud");
+      const legValEls = Array.from(el.querySelectorAll("[data-leg-val]"));
       const zoomBox = svg.querySelector(".zoom-box");
+
+      const fmtVal = v => opts.valFmt ? opts.valFmt(v, spanY) : (opts.yFmt ? opts.yFmt(v, spanY) : v.toFixed(3));
+      const fmtAxisY = v => opts.yFmt ? opts.yFmt(v, spanY) : v.toFixed(3);
+      const shortHudLabel = s => {
+        const raw = String(s.rawName || s.name || "");
+        const pTag = s.prLabel ? `[${s.prLabel}] ` : "";
+        const suffix = s.metricTag ? ` ${s.metricTag}` : "";
+        const maxCore = s.prLabel ? 17 : 23;
+        const core = raw.length > maxCore ? ("…" + raw.slice(-(maxCore - 1))) : raw;
+        return `${s.isStar ? "★ " : ""}${pTag}${core}${suffix}`;
+      };
+
+      // Pre-sample visible polyline points + sparse segment midpoints for <0.05ms obstacle-avoiding HUD placement
+      const rawObsPts = [];
+      orderedSeries.forEach(s => {
+        let prev = null;
+        s.points.forEach(p => {
+          if (p.x < minX - 1e-9 || p.x > maxX + 1e-9) return;
+          const qx = sx(p.x), qy = Math.max(padT - 8, Math.min(padT + plotH + 8, sy(p.y)));
+          if (prev && Math.hypot(qx - prev.x, qy - prev.y) > 26) {
+            rawObsPts.push({ x: 0.5 * (prev.x + qx), y: 0.5 * (prev.y + qy) });
+          }
+          rawObsPts.push({ x: qx, y: qy });
+          prev = { x: qx, y: qy };
+        });
+      });
+      const obsStride = Math.max(1, Math.ceil(rawObsPts.length / 180));
+      const obstaclePts = rawObsPts.filter((_, idx) => idx % obsStride === 0);
+      const refLabelBoxes = [];
+      if (opts.refLines) {
+        opts.refLines.forEach(rl => {
+          if (rl.y < minY || rl.y > maxY || !rl.label) return;
+          const ry = sy(rl.y);
+          const lw = Math.min(plotW * 0.55, Math.max(70, rl.label.length * 6.0));
+          refLabelBoxes.push({ x0: W - padR - lw - 6, y0: ry - 13, x1: W - padR, y1: ry + 3 });
+        });
+      }
+      const seriesIdxMap = new Map();
+      seriesList.forEach((s, idx) => seriesIdxMap.set(s, idx));
+      let lastHudSlot = 0;
+
+      const boxSignedDist = (bx, by, bw, bh, qx, qy) => {
+        const dx = Math.max(bx - qx, 0, qx - (bx + bw));
+        const dy = Math.max(by - qy, 0, qy - (by + bh));
+        if (dx === 0 && dy === 0) {
+          return -Math.min(qx - bx, bx + bw - qx, qy - by, by + bh - qy) - 10;
+        }
+        return Math.hypot(dx, dy);
+      };
 
       const clientToSvg = (ev, fixedRect) => {
         const rect = fixedRect || svg.getBoundingClientRect();
@@ -6349,32 +6426,182 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const pyToDataY = py => minY + (1 - (clampY(py) - padT) / plotH) * spanY;
 
       chartControllers[containerId] = {
-        showCrosshair(targetX, tolX) {
+        showCrosshair(targetX, tolX, hoverSpanX, cursorSvgX, cursorSvgY) {
           if (targetX < minX || targetX > maxX) {
-            xhair.style.display = "none";
-            xhairDots.innerHTML = "";
+            this.hideCrosshair();
             return;
           }
-          const px = sx(targetX).toFixed(1);
+          const xPxNum = sx(targetX);
+          const px = xPxNum.toFixed(1);
           xhair.setAttribute("x1", px);
           xhair.setAttribute("x2", px);
           xhair.style.display = "block";
-          const dots = [];
+
+          const hits = [];
+          const hitByIdx = new Map();
           orderedSeries.forEach(s => {
             let best = null, bestD = Infinity;
             s.points.forEach(p => {
               const d = Math.abs(p.x - targetX);
               if (d < bestD && d <= tolX * 2.2) { bestD = d; best = p; }
             });
-            if (best && best.y >= minY && best.y <= maxY) {
-              dots.push(`<circle cx="${sx(best.x).toFixed(1)}" cy="${sy(best.y).toFixed(1)}" r="${s.isStar ? 3.8 : 3.1}" fill="${s.color}" stroke="var(--surface)" stroke-width="1.2"/>`);
+            if (best) {
+              const sIdx = seriesIdxMap.get(s);
+              const hit = {
+                s,
+                sIdx,
+                pt: best,
+                px: sx(best.x),
+                py: sy(best.y),
+                inY: best.y >= minY && best.y <= maxY
+              };
+              hits.push(hit);
+              if (sIdx != null) hitByIdx.set(sIdx, hit);
             }
           });
-          xhairDots.innerHTML = dots.join("");
+
+          legValEls.forEach((spanEl, idx) => {
+            const h = hitByIdx.get(idx);
+            spanEl.textContent = h ? `: ${fmtVal(h.pt.y)}` : "";
+          });
+
+          const visHits = hits.filter(h => h.inY);
+          let focusHit = null;
+          if (visHits.length) {
+            if (cursorSvgY != null && Number.isFinite(cursorSvgY)) {
+              focusHit = visHits.reduce((bestH, h) =>
+                Math.abs(h.py - cursorSvgY) < Math.abs(bestH.py - cursorSvgY) ? h : bestH
+              , visHits[0]);
+            } else {
+              focusHit = visHits.find(h => h.s.isStar) || visHits[visHits.length - 1];
+            }
+          } else if (hits.length) {
+            focusHit = hits.find(h => h.s.isStar) || hits[hits.length - 1];
+          }
+
+          xhairDots.innerHTML = visHits.map(h => {
+            const isF = focusHit && h.s === focusHit.s;
+            const r = isF ? (h.s.isStar ? 4.3 : 3.8) : (h.s.isStar ? 3.6 : 2.9);
+            return `<circle cx="${h.px.toFixed(1)}" cy="${h.py.toFixed(1)}" r="${r}" fill="${h.s.color}" stroke="var(--surface)" stroke-width="${isF ? 1.45 : 1.15}"/>`;
+          }).join("");
+
+          const effSpan = (hoverSpanX != null && (
+            (state.xAxis === "flops" && hoverSpanX < 150) ||
+            (state.xAxis === "tokens" && hoverSpanX < 150) ||
+            (state.xAxis === "step" && hoverSpanX < 5000)
+          )) ? hoverSpanX : null;
+          const xLbl = fmtX(targetX, effSpan);
+
+          // 1. Zero-obstruction Axis-Margin Pills (strictly inside bottom X-rail and left Y-rail margins)
+          let badgesSvg = "";
+          const xw = Math.max(36, xLbl.length * 6.2 + 10);
+          const xc = Math.max(padL + 0.5 * xw, Math.min(W - 3 - 0.5 * xw, xPxNum));
+          const xy = H - padB + 2.5;
+          badgesSvg += `<rect x="${(xc - 0.5 * xw).toFixed(1)}" y="${xy.toFixed(1)}" width="${xw.toFixed(1)}" height="16.2" rx="4" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.1"/>`;
+          badgesSvg += `<text x="${xc.toFixed(1)}" y="${(xy + 11.5).toFixed(1)}" fill="var(--accent)" font-size="10.1" font-weight="700" text-anchor="middle" class="mono">${esc(xLbl)}</text>`;
+
+          if (focusHit && focusHit.inY) {
+            yhair.setAttribute("x1", String(padL));
+            yhair.setAttribute("y1", focusHit.py.toFixed(1));
+            yhair.setAttribute("x2", focusHit.px.toFixed(1));
+            yhair.setAttribute("y2", focusHit.py.toFixed(1));
+            yhair.setAttribute("stroke", focusHit.s.color);
+            yhair.style.display = "block";
+
+            const rawYLbl = fmtVal(focusHit.pt.y);
+            const yAxisLbl = rawYLbl.length <= 8 ? rawYLbl : fmtAxisY(focusHit.pt.y);
+            const yw = Math.min(padL - 3, Math.max(34, yAxisLbl.length * 6.0 + 8));
+            const yc = Math.max(padT + 8.5, Math.min(padT + plotH - 8.5, focusHit.py));
+            badgesSvg += `<rect x="${(padL - 2.5 - yw).toFixed(1)}" y="${(yc - 8.1).toFixed(1)}" width="${yw.toFixed(1)}" height="16.2" rx="4" fill="var(--surface-2)" stroke="${focusHit.s.color}" stroke-width="1.2"/>`;
+            badgesSvg += `<text x="${(padL - 6.2).toFixed(1)}" y="${(yc + 3.5).toFixed(1)}" fill="var(--text)" font-size="10.0" font-weight="700" text-anchor="end" class="mono">${esc(yAxisLbl)}</text>`;
+          } else {
+            yhair.style.display = "none";
+          }
+          xhairAxisBadges.innerHTML = badgesSvg;
+
+          // 2. 6-Slot Obstacle-Avoiding Corner Mini-HUD inside plot canvas
+          if (!xhairHud || !hits.length) {
+            if (xhairHud) xhairHud.style.display = "none";
+            return;
+          }
+          const sortedHits = hits.slice().sort((a, b) => {
+            if (opts.sortAsc === true) return a.pt.y - b.pt.y;
+            if (opts.sortAsc === false) return b.pt.y - a.pt.y;
+            return (a.sIdx ?? 0) - (b.sIdx ?? 0);
+          });
+          const topHits = sortedHits.slice(0, 5);
+          const stepHint = (state.xAxis !== "step" && focusHit && focusHit.pt.step != null)
+            ? ` <span class="sub" style="font-weight:500;">(@${focusHit.pt.step.toLocaleString()})</span>`
+            : "";
+          const rowsHtml = topHits.map(h => {
+            const isF = Boolean(focusHit && h.s === focusHit.s);
+            return `<div class="xhair-hud-row${isF ? " is-focus" : ""}">
+              <span class="xhair-hud-lbl"><span class="run-dot" style="width:6.5px;height:6.5px;background:${h.s.color};flex-shrink:0;"></span><span>${esc(shortHudLabel(h.s))}</span></span>
+              <span class="xhair-hud-val mono">${esc(fmtVal(h.pt.y))}</span>
+            </div>`;
+          }).join("") + (sortedHits.length > 5 ? `<div class="sub mono" style="font-size:9.8px;">+${sortedHits.length - 5} more in bar</div>` : "");
+          xhairHud.innerHTML = `<div class="xhair-hud-hdr mono">@ ${esc(xLbl)}${stepHint}</div>${rowsHtml}`;
+          xhairHud.style.display = "block";
+
+          const svgRect = svg.getBoundingClientRect();
+          const bw = Math.min(plotW * 0.66, ((xhairHud.offsetWidth || 175) / Math.max(1, svgRect.width)) * W);
+          const bh = Math.min(plotH * 0.72, ((xhairHud.offsetHeight || 44) / Math.max(1, svgRect.height)) * H);
+          const mx = 6, my = 5;
+          const candidates = [
+            { bx: W - padR - mx - bw, by: padT + my },
+            { bx: padL + mx, by: padT + my },
+            { bx: padL + mx, by: padT + plotH - my - bh },
+            { bx: W - padR - mx - bw, by: padT + plotH - my - bh },
+            { bx: padL + 0.5 * (plotW - bw), by: padT + my },
+            { bx: padL + 0.5 * (plotW - bw), by: padT + plotH - my - bh }
+          ];
+
+          let bestSlot = lastHudSlot;
+          let bestScore = -Infinity;
+          candidates.forEach((cand, slotIdx) => {
+            const { bx, by } = cand;
+            let minCurveD = 72;
+            for (let i = 0; i < obstaclePts.length; i++) {
+              const d = boxSignedDist(bx, by, bw, bh, obstaclePts[i].x, obstaclePts[i].y);
+              if (d < minCurveD) minCurveD = d;
+            }
+            let score = minCurveD;
+            visHits.forEach(h => {
+              const dDot = boxSignedDist(bx, by, bw, bh, h.px, h.py);
+              if (dDot < 0) score -= 70;
+              else if (dDot < 24) score -= (24 - dDot) * 2.4;
+            });
+            if (xPxNum >= bx - 4 && xPxNum <= bx + bw + 4) {
+              score -= 9;
+            }
+            if (cursorSvgX != null && cursorSvgY != null) {
+              const dCur = boxSignedDist(bx, by, bw, bh, cursorSvgX, cursorSvgY);
+              if (dCur < 0) score -= 110;
+              else if (dCur < 34) score -= (34 - dCur) * 3.0;
+            }
+            refLabelBoxes.forEach(rb => {
+              const overlapX = Math.min(bx + bw, rb.x1) - Math.max(bx, rb.x0);
+              const overlapY = Math.min(by + bh, rb.y1) - Math.max(by, rb.y0);
+              if (overlapX > 0 && overlapY > 0) score -= 34;
+            });
+            if (slotIdx === lastHudSlot) score += 5.5;
+            if (score > bestScore) {
+              bestScore = score;
+              bestSlot = slotIdx;
+            }
+          });
+          lastHudSlot = bestSlot;
+          const chosen = candidates[bestSlot];
+          xhairHud.style.left = ((chosen.bx / W) * 100).toFixed(2) + "%";
+          xhairHud.style.top = ((chosen.by / H) * 100).toFixed(2) + "%";
         },
         hideCrosshair() {
           xhair.style.display = "none";
+          yhair.style.display = "none";
           xhairDots.innerHTML = "";
+          xhairAxisBadges.innerHTML = "";
+          if (xhairHud) xhairHud.style.display = "none";
+          legValEls.forEach(spanEl => { spanEl.textContent = ""; });
         }
       };
 
@@ -6387,7 +6614,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           hideChartsCrosshair();
           return;
         }
-        syncChartsCrosshair(pxToDataX(pt.x), spanX);
+        syncChartsCrosshair(pxToDataX(pt.x), spanX, containerId, pt.x, pt.y);
       });
       svg.addEventListener("mouseleave", () => { if (!dragSess) hideChartsCrosshair(); });
       svg.addEventListener("dblclick", ev => { ev.preventDefault(); resetChartZoom(); });
@@ -6552,7 +6779,13 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         savePersistedState();
         syncControlsFromState();
         renderCharts();
-        syncChartsCrosshair(cursorX, state.zoomState.zoomX ? (state.zoomState.zoomX[1] - state.zoomState.zoomX[0]) : fullSpanX);
+        syncChartsCrosshair(
+          cursorX,
+          state.zoomState.zoomX ? (state.zoomState.zoomX[1] - state.zoomState.zoomX[0]) : fullSpanX,
+          containerId,
+          pt.x,
+          pt.y
+        );
       }, { passive: false });
     }
 
@@ -6626,13 +6859,15 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           }
           return { x, y, step: e.step };
         }).filter(Boolean);
-        return { name: r.name, color: runColor(r), isStar, dashed: isDelta && isStar, points: pts };
+        return { name: r.name, rawName: r.name, prLabel: runPrLabel(r), color: runColor(r), isStar, dashed: isDelta && isStar, points: pts };
       });
 
       drawInteractiveSvgChart("chart-bpb", primarySeries, {
         yCap: yCapPrimary,
         minSpanY: isDelta ? 0.004 : 0.008,
+        sortAsc: true,
         yFmt: (v, sp) => isDelta ? `${v >= 0 ? "+" : ""}${v.toFixed(sp < 0.04 ? 4 : 3)}` : v.toFixed(sp < 0.08 ? 4 : 3),
+        valFmt: v => isDelta ? `${v >= 0 ? "+" : ""}${v.toFixed(4)}` : v.toFixed(4),
         refLines: isDelta ? [{ y: 0.0, label: `★ ${anchor.name}`, color: "var(--run-star)" }] : [],
         getZoomY: () => state.zoomState.zoomYBpb,
         setZoomY: v => { state.zoomState.zoomYBpb = v; }
@@ -6650,10 +6885,11 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       runs.forEach(r => {
         const col = runColor(r);
         const isStar = Boolean(anchor && r.name === anchor.name);
+        const pLbl = runPrLabel(r);
         const evItems = getRunChartEvalItems(r);
         if (state.capMode === "both" || state.capMode === "canary") {
           const cPts = evItems.filter(it => it.ev.canaryPct != null).map(it => ({ x: it.x, y: it.ev.canaryPct, step: it.ev.step }));
-          if (cPts.length) capSeries.push({ name: state.capMode === "both" ? `${r.name} Canary` : r.name, color: col, isStar, dashed: false, points: cPts });
+          if (cPts.length) capSeries.push({ name: state.capMode === "both" ? `${r.name} Canary` : r.name, rawName: r.name, prLabel: pLbl, metricTag: state.capMode === "both" ? "Can" : "", color: col, isStar, dashed: false, points: cPts });
         }
         if (state.capMode === "both" || state.capMode === "core") {
           // Strictly filter by active mode — NEVER mix unbackfilled COREnc points onto the COREv2 axis
@@ -6663,6 +6899,9 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           if (corePts.length) {
             capSeries.push({
               name: state.capMode === "both" ? `${r.name} ${coreLbl}` : r.name,
+              rawName: r.name,
+              prLabel: pLbl,
+              metricTag: state.capMode === "both" ? coreLbl : "",
               color: col,
               isStar,
               dashed: state.capMode === "both",
@@ -6699,7 +6938,9 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       drawInteractiveSvgChart("chart-cap", capSeries, {
         minSpanY: 1.5,
+        sortAsc: false,
         yFmt: (v, sp) => `${v.toFixed(sp < 5 ? 2 : 1)}%`,
+        valFmt: v => `${v.toFixed(2)}%`,
         refLines: gpt2ChartLines,
         includeRefsInDomain: (state.capMode === "core" || !hasCanaryPts) && showRefs,
         getZoomY: () => state.zoomState.zoomYCap,
@@ -6743,12 +6984,19 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           const stride = Math.ceil(pts.length / 400);
           pts = pts.filter((_, idx) => idx % stride === 0 || idx === pts.length - 1);
         }
-        return { name: r.name, color: runColor(r), isStar, points: pts };
+        return { name: r.name, rawName: r.name, prLabel: runPrLabel(r), color: runColor(r), isStar, points: pts };
       });
 
       drawInteractiveSvgChart("chart-telem", telemSeries, {
         minSpanY: 1e-5,
         yFmt: v => state.telemKey === "lrMuon" ? v.toExponential(2) : (state.telemKey === "tokPerSec" ? `${Math.round(v / 1000)}k` : v.toFixed(3)),
+        valFmt: v => state.telemKey === "lrMuon"
+          ? v.toExponential(3)
+          : (state.telemKey === "tokPerSec"
+            ? `${Math.round(v).toLocaleString()} tok/s`
+            : (state.telemKey === "thermalGap"
+              ? `${v >= 0 ? "+" : ""}${v.toFixed(4)}`
+              : (state.telemKey === "muonFrob" ? v.toFixed(2) : v.toFixed(4)))),
         getZoomY: () => state.zoomState.zoomYTelem,
         setZoomY: v => { state.zoomState.zoomYTelem = v; }
       });
@@ -6770,12 +7018,14 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           }
           return { x, y, step: e.step };
         }).filter(Boolean);
-        return { name: r.name, color: runColor(r), isStar, dashed: isDelta && isStar, points: pts };
+        return { name: r.name, rawName: r.name, prLabel: runPrLabel(r), color: runColor(r), isStar, dashed: isDelta && isStar, points: pts };
       });
       drawInteractiveSvgChart("chart-nll", nllSeries, {
         yCap: yCapNll,
         minSpanY: isDelta ? 0.01 : 0.02,
+        sortAsc: true,
         yFmt: (v, sp) => isDelta ? `${v >= 0 ? "+" : ""}${v.toFixed(3)}` : v.toFixed(sp < 0.15 ? 3 : 2),
+        valFmt: v => isDelta ? `${v >= 0 ? "+" : ""}${v.toFixed(4)}` : v.toFixed(4),
         refLines: isDelta ? [{ y: 0.0, label: `★ ${anchor.name}`, color: "var(--run-star)" }] : [],
         getZoomY: () => state.zoomState.zoomYNll,
         setZoomY: v => { state.zoomState.zoomYNll = v; }

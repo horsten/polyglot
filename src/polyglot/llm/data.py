@@ -21,6 +21,7 @@ import random
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 
@@ -299,6 +300,11 @@ def _read_parquet_row_group(shard_path: Path, rg_idx: int) -> tuple[list[str], i
     rg_table = pf.read_row_group(rg_idx, columns=["text"])
     raw_texts = rg_table.column("text").to_pylist()
     texts = [t for t in raw_texts if isinstance(t, str)]
+    del rg_table, raw_texts, pf
+    try:
+        pa.default_memory_pool().release_unused()
+    except Exception:
+        pass
     return texts, num_rgs
 
 
