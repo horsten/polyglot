@@ -4269,9 +4269,10 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="btn-group" id="xwin-btns">
           <span class="sub" style="font-weight:600;">X-Window:</span>
           <button type="button" data-xwin="full" class="active">Full</button>
-          <button type="button" data-xwin="6k" title="Zoom into early steps (≤ 6k)">Early ≤ 6k</button>
-          <button type="button" data-xwin="26k" title="Zoom into ≤ 26k horizon">≤ 26k</button>
-          <button type="button" data-xwin="cont20k" title="Zoom into continual pretraining regime (≥ 20k steps)">Continual ≥ 20k</button>
+          <button type="button" data-xwin="overlap" title="Zoom to the shared X-overlap window of visible runs (ideal for comparing an early superbatch run against a multi-billion-token flagship)">Overlap</button>
+          <button type="button" data-xwin="6k" id="xwin-early-btn" title="Zoom into early horizon">Early ≤ 6k</button>
+          <button type="button" data-xwin="26k" id="xwin-mid-btn" title="Zoom into medium horizon">≤ 26k</button>
+          <button type="button" data-xwin="cont20k" id="xwin-cont-btn" title="Zoom into continual pretraining regime">Continual ≥ 20k</button>
           <button type="button" data-xwin="live" title="Fit X-axis to currently active runs">Live Tip</button>
         </div>
         <div class="btn-group" id="ycap-btns">
@@ -4281,6 +4282,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           <button type="button" data-ycap="endgame">Endgame (≤ 0.95 bpb)</button>
         </div>
         <div class="btn-group" style="margin-left:auto;">
+          <button type="button" id="stitch-lineage-btn" class="mini-btn active" title="Automatically prepend unshown parent continuation segments (e.g. 0→60k parent onto 60k→180k continuation) so curves span from token 0">⛓ Stitch Chain</button>
           <button type="button" id="wheel-zoom-btn" class="mini-btn active" title="Toggle smooth mouse-wheel zoom around cursor">🖱 Wheel Zoom</button>
           <button type="button" id="reset-zoom-btn" class="mini-btn zoom-reset-btn" title="Reset X and Y chart zoom (or double-click any chart)">↺ Reset Zoom</button>
         </div>
@@ -4627,6 +4629,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         curveMode: "bpb",
         xWinPreset: "full",
         yCap: "full",
+        stitchLineage: true,
         wheelZoom: true,
         zoomState: {
           zoomX: null,
@@ -4693,8 +4696,9 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (typeof s.sortAsc === "boolean") state.sortAsc = s.sortAsc;
         if (["step", "tokens", "flops"].includes(s.xAxis)) state.xAxis = s.xAxis;
         if (["bpb", "nll", "delta"].includes(s.curveMode)) state.curveMode = s.curveMode;
-        if (["full", "6k", "26k", "cont20k", "live", "custom"].includes(s.xWinPreset)) state.xWinPreset = s.xWinPreset;
+        if (["full", "overlap", "6k", "26k", "cont20k", "live", "custom"].includes(s.xWinPreset)) state.xWinPreset = s.xWinPreset;
         if (["full", "mid", "endgame"].includes(s.yCap)) state.yCap = s.yCap;
+        if (typeof s.stitchLineage === "boolean") state.stitchLineage = s.stitchLineage;
         if (typeof s.wheelZoom === "boolean") state.wheelZoom = s.wheelZoom;
         if (s.zoomState && typeof s.zoomState === "object") {
           const savedXAxis = typeof s.zoomState.zoomXAxis === "string" ? s.zoomState.zoomXAxis : null;
@@ -4810,6 +4814,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           curveMode: state.curveMode,
           xWinPreset: state.xWinPreset,
           yCap: state.yCap,
+          stitchLineage: Boolean(state.stitchLineage),
           wheelZoom: state.wheelZoom,
           zoomState: state.zoomState,
           coreMetricMode: state.coreMetricMode,
@@ -5780,22 +5785,119 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       renderCharts();
     }
 
+    function getRunChartEvalItems(r) {
+      if (!r) return [];
+      const own = Object.values(r.evals || {})
+        .sort((a, b) => a.step - b.step)
+        .map(ev => ({ ev, segRun: r, x: pointX(ev, r) }));
+      if (!state.stitchLineage || !Array.isArray(r.lineageChain) || r.lineageChain.length <= 1) {
+        return own;
+      }
+      const merged = [...own];
+      let minSeenStep = own.length ? own[0].ev.step : Infinity;
+      for (let i = r.lineageChain.length - 2; i >= 0; i--) {
+        const ancName = r.lineageChain[i];
+        if (state.visibleRuns.has(ancName)) break;
+        const ancRun = RUN_BY_NAME[ancName];
+        if (!ancRun) continue;
+        const seg = Object.values(ancRun.evals || {})
+          .filter(ev => ev.step < minSeenStep)
+          .sort((a, b) => a.step - b.step)
+          .map(ev => ({ ev, segRun: ancRun, x: pointX(ev, ancRun) }));
+        if (seg.length) {
+          minSeenStep = Math.min(minSeenStep, seg[0].ev.step);
+          merged.unshift(...seg);
+        }
+      }
+      return merged.sort((a, b) => a.x - b.x || a.ev.step - b.ev.step);
+    }
+
+    function getRunChartTrainItems(r) {
+      if (!r) return [];
+      const own = (r.trainPoints || [])
+        .slice()
+        .sort((a, b) => a.step - b.step)
+        .map(pt => ({ pt, segRun: r, x: pointX(pt, r) }));
+      if (!state.stitchLineage || !Array.isArray(r.lineageChain) || r.lineageChain.length <= 1) {
+        return own;
+      }
+      const merged = [...own];
+      let minSeenStep = own.length ? own[0].pt.step : Infinity;
+      for (let i = r.lineageChain.length - 2; i >= 0; i--) {
+        const ancName = r.lineageChain[i];
+        if (state.visibleRuns.has(ancName)) break;
+        const ancRun = RUN_BY_NAME[ancName];
+        if (!ancRun) continue;
+        const seg = (ancRun.trainPoints || [])
+          .filter(pt => pt.step < minSeenStep)
+          .sort((a, b) => a.step - b.step)
+          .map(pt => ({ pt, segRun: ancRun, x: pointX(pt, ancRun) }));
+        if (seg.length) {
+          minSeenStep = Math.min(minSeenStep, seg[0].pt.step);
+          merged.unshift(...seg);
+        }
+      }
+      return merged.sort((a, b) => a.x - b.x || a.pt.step - b.pt.step);
+    }
+
     function computeXWindowDomain(preset) {
       const runs = visibleRuns();
-      const allEvalPts = runs.flatMap(r => Object.values(r.evals).map(e => ({ step: e.step, x: pointX(e, r), active: r.isActive })));
+      const perRunPts = runs.map(r => ({
+        r,
+        pts: getRunChartEvalItems(r).map(it => ({ step: it.ev.step, x: it.x, active: r.isActive }))
+      })).filter(entry => entry.pts.length > 0);
+      const allEvalPts = perRunPts.flatMap(entry => entry.pts);
       if (!allEvalPts.length) return null;
 
+      if (preset === "overlap") {
+        if (perRunPts.length >= 2) {
+          const runMins = perRunPts.map(entry => Math.min(...entry.pts.map(p => p.x)));
+          const runMaxs = perRunPts.map(entry => Math.max(...entry.pts.map(p => p.x)));
+          const sharedMin = Math.max(...runMins);
+          const sharedMax = Math.min(...runMaxs);
+          if (sharedMax > sharedMin) {
+            const startX = state.xAxis === "step" ? Math.min(sharedMin, 500) : Math.min(sharedMin, sharedMax * 0.02);
+            const pad = Math.max(state.xAxis === "step" ? 5 : 0.5, (sharedMax - startX) * 0.06);
+            return [Math.max(0, startX), sharedMax + pad];
+          }
+          const shortestMax = Math.min(...runMaxs);
+          const pad = Math.max(state.xAxis === "step" ? 5 : 0.5, shortestMax * 0.06);
+          return [0, shortestMax + pad];
+        }
+      }
+
       let subset = [];
-      if (preset === "6k") subset = allEvalPts.filter(p => p.step <= 6200);
-      else if (preset === "26k") subset = allEvalPts.filter(p => p.step <= 26500);
-      else if (preset === "cont20k") subset = allEvalPts.filter(p => p.step >= 20000);
-      else if (preset === "live") {
-        const livePts = allEvalPts.filter(p => p.active);
-        subset = livePts.length ? livePts : allEvalPts;
+      if (state.xAxis === "tokens") {
+        if (preset === "6k") subset = allEvalPts.filter(p => p.x <= 205);
+        else if (preset === "26k") subset = allEvalPts.filter(p => p.x <= 1050);
+        else if (preset === "cont20k") subset = allEvalPts.filter(p => p.x >= 650);
+      } else if (state.xAxis === "flops") {
+        if (preset === "6k") subset = allEvalPts.filter(p => p.x <= 300);
+        else if (preset === "26k") subset = allEvalPts.filter(p => p.x <= 1500);
+        else if (preset === "cont20k") subset = allEvalPts.filter(p => p.x >= 1000);
+      } else {
+        if (preset === "6k") subset = allEvalPts.filter(p => p.step <= 6200);
+        else if (preset === "26k") subset = allEvalPts.filter(p => p.step <= 26500);
+        else if (preset === "cont20k") subset = allEvalPts.filter(p => p.step >= 20000);
+      }
+      if (preset === "live") {
+        // Fit to live tip without dragging down to 0 if only un-stitched or active segments requested
+        const activeOwnPts = runs
+          .filter(r => r.isActive)
+          .flatMap(r => Object.values(r.evals || {}).map(e => ({ step: e.step, x: pointX(e, r) })));
+        subset = activeOwnPts.length ? activeOwnPts : allEvalPts;
       }
 
       if (!subset.length) {
-        if (state.xAxis === "step") {
+        if (state.xAxis === "tokens") {
+          if (preset === "6k") return [0, 205];
+          if (preset === "26k") return [0, 1050];
+          if (preset === "cont20k") return [650, Math.max(2000, ...allEvalPts.map(p => p.x))];
+        } else if (state.xAxis === "flops") {
+          if (preset === "6k") return [0, 300];
+          if (preset === "26k") return [0, 1500];
+          if (preset === "cont20k") return [1000, Math.max(3000, ...allEvalPts.map(p => p.x))];
+        } else {
           if (preset === "6k") return [0, 6200];
           if (preset === "26k") return [0, 26500];
           if (preset === "cont20k") return [20000, Math.max(60000, ...allEvalPts.map(p => p.x))];
@@ -5804,7 +5906,10 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       }
       let minX = Math.min(...subset.map(p => p.x));
       let maxX = Math.max(...subset.map(p => p.x));
-      if (preset !== "cont20k" && state.xAxis === "step") minX = Math.min(minX, 500);
+      if (preset !== "cont20k" && preset !== "live") {
+        if (state.xAxis === "step") minX = Math.min(minX, 500);
+        else minX = 0;
+      }
       if (maxX <= minX) maxX = minX + (state.xAxis === "step" ? 1000 : 1);
       const pad = (maxX - minX) * 0.03;
       return [minX, maxX + pad];
@@ -5960,14 +6065,14 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const anchor = getAnchorRun();
       const entries = [];
       runs.forEach(r => {
-        const evs = Object.values(r.evals || {});
-        if (!evs.length) return;
+        const evItems = getRunChartEvalItems(r);
+        if (!evItems.length) return;
         let best = null, bestD = Infinity;
-        evs.forEach(e => {
-          const d = Math.abs(pointX(e, r) - dataX);
-          if (d < bestD) { bestD = d; best = e; }
+        evItems.forEach(it => {
+          const d = Math.abs(it.x - dataX);
+          if (d < bestD) { bestD = d; best = it; }
         });
-        if (best && bestD <= tolX * 2.5) entries.push({ r, ev: best });
+        if (best && bestD <= tolX * 2.5) entries.push({ r, ev: best.ev, segRun: best.segRun });
       });
       if (!entries.length) return;
       entries.sort((a, b) => (a.ev.valBpb ?? 999) - (b.ev.valBpb ?? 999));
@@ -5978,7 +6083,7 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (aEntry && aEntry.ev.valBpb != null) ancBpb = aEntry.ev.valBpb;
       }
 
-      const parts = entries.map(({ r, ev }, idx) => {
+      const parts = entries.map(({ r, ev, segRun }, idx) => {
         const isStar = anchor && r.name === anchor.name;
         const bits = [];
         if (ev.valBpb != null) {
@@ -5999,7 +6104,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         }
         if (ev.canaryPct != null) bits.push(`Can=${ev.canaryPct.toFixed(0)}%`);
         const pTag = runPrLabel(r) ? `[${runPrLabel(r)}] ` : "";
-        return `<span><span class="sub">#${idx + 1}</span> <span class="run-dot" style="background:${runColor(r)};margin:0 4px;"></span><strong>${isStar ? "★ " : ""}${esc(pTag + r.name)}</strong> <span class="sub">(@${ev.step})</span>: ${bits.join(" · ")}</span>`;
+        const segNote = (segRun && segRun.name !== r.name) ? ` ⛓` : "";
+        return `<span><span class="sub">#${idx + 1}</span> <span class="run-dot" style="background:${runColor(r)};margin:0 4px;"></span><strong>${isStar ? "★ " : ""}${esc(pTag + r.name)}</strong> <span class="sub">(@${ev.step}${segNote})</span>: ${bits.join(" · ")}</span>`;
       });
       const hoverSpan = (spanX != null && (
         (state.xAxis === "flops" && spanX < 150) ||
@@ -6504,9 +6610,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       const primarySeries = runs.map(r => {
         const isStar = Boolean(anchor && r.name === anchor.name);
-        const evs = Object.values(r.evals).filter(e => e[metricField] != null).sort((a, b) => a.step - b.step);
-        const pts = evs.map(e => {
-          const x = pointX(e, r);
+        const evItems = getRunChartEvalItems(r).filter(it => it.ev[metricField] != null);
+        const pts = evItems.map(({ ev: e, x }) => {
           let y = e[metricField];
           if (isDelta) {
             const ay = interpSeriesAtX(anchorSortedBpb, x);
@@ -6539,16 +6644,16 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       runs.forEach(r => {
         const col = runColor(r);
         const isStar = Boolean(anchor && r.name === anchor.name);
-        const evs = Object.values(r.evals).sort((a, b) => a.step - b.step);
+        const evItems = getRunChartEvalItems(r);
         if (state.capMode === "both" || state.capMode === "canary") {
-          const cPts = evs.filter(e => e.canaryPct != null).map(e => ({ x: pointX(e, r), y: e.canaryPct, step: e.step }));
+          const cPts = evItems.filter(it => it.ev.canaryPct != null).map(it => ({ x: it.x, y: it.ev.canaryPct, step: it.ev.step }));
           if (cPts.length) capSeries.push({ name: state.capMode === "both" ? `${r.name} Canary` : r.name, color: col, isStar, dashed: false, points: cPts });
         }
         if (state.capMode === "both" || state.capMode === "core") {
           // Strictly filter by active mode — NEVER mix unbackfilled COREnc points onto the COREv2 axis
-          const corePts = evs
-            .filter(e => getEvalActiveCoreMetric(e) != null)
-            .map(e => ({ x: pointX(e, r), y: getEvalActiveCoreMetric(e) * 100.0, step: e.step }));
+          const corePts = evItems
+            .filter(it => getEvalActiveCoreMetric(it.ev) != null)
+            .map(it => ({ x: it.x, y: getEvalActiveCoreMetric(it.ev) * 100.0, step: it.ev.step }));
           if (corePts.length) {
             capSeries.push({
               name: state.capMode === "both" ? `${r.name} ${coreLbl}` : r.name,
@@ -6575,9 +6680,9 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
         capNoteEl.textContent = "";
       }
 
-      const hasCorePts = runs.some(r => Object.values(r.evals).some(e => getEvalActiveCoreMetric(e) != null));
+      const hasCorePts = runs.some(r => getRunChartEvalItems(r).some(it => getEvalActiveCoreMetric(it.ev) != null));
       const hasCanaryPts = (state.capMode === "both" || state.capMode === "canary") &&
-        runs.some(r => Object.values(r.evals).some(e => e.canaryPct != null));
+        runs.some(r => getRunChartEvalItems(r).some(it => it.ev.canaryPct != null));
       const showRefs = state.showGpt2ChartRefs && (state.capMode === "both" || state.capMode === "core") && hasCorePts;
       const gpt2ChartLines = showRefs ? [
         { y: tiers.small * 100.0, label: `GPT-2 124M ${coreLbl} (${(tiers.small * 100).toFixed(2)}%)`, color: "#38bdf8" },
@@ -6618,11 +6723,14 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       const telemSeries = runs.map(r => {
         const isStar = Boolean(anchor && r.name === anchor.name);
-        const preferTrain = state.telemKey !== "thermalGap" && r.trainPoints && r.trainPoints.length;
-        let src = preferTrain ? r.trainPoints : Object.values(r.evals);
-        let pts = src.filter(p => p[state.telemKey] != null).map(p => ({ x: pointX(p, r), y: p[state.telemKey], step: p.step }));
+        const trItems = getRunChartTrainItems(r);
+        const evItems = getRunChartEvalItems(r);
+        const preferTrain = state.telemKey !== "thermalGap" && trItems.length > 0;
+        let pts = preferTrain
+          ? trItems.filter(it => it.pt[state.telemKey] != null).map(it => ({ x: it.x, y: it.pt[state.telemKey], step: it.pt.step }))
+          : evItems.filter(it => it.ev[state.telemKey] != null).map(it => ({ x: it.x, y: it.ev[state.telemKey], step: it.ev.step }));
         if (!pts.length) {
-          pts = Object.values(r.evals).filter(p => p[state.telemKey] != null).map(p => ({ x: pointX(p, r), y: p[state.telemKey], step: p.step }));
+          pts = evItems.filter(it => it.ev[state.telemKey] != null).map(it => ({ x: it.x, y: it.ev[state.telemKey], step: it.ev.step }));
         }
         // Downsample dense train telemetry cleanly if > 450 points for instant SVG responsiveness
         if (pts.length > 450) {
@@ -6646,9 +6754,8 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       const yCapNll = !isDelta ? (state.yCap === "endgame" ? 2.85 : (state.yCap === "mid" ? 3.55 : null)) : null;
       const nllSeries = runs.map(r => {
         const isStar = Boolean(anchor && r.name === anchor.name);
-        const evs = Object.values(r.evals).filter(e => e.valLoss != null).sort((a, b) => a.step - b.step);
-        const pts = evs.map(e => {
-          const x = pointX(e, r);
+        const evItems = getRunChartEvalItems(r).filter(it => it.ev.valLoss != null);
+        const pts = evItems.map(({ ev: e, x }) => {
           let y = e.valLoss;
           if (isDelta) {
             const ay = interpSeriesAtX(anchorSortedNll, x);
@@ -7961,9 +8068,29 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
       document.querySelectorAll("#xwin-btns button[data-xwin]").forEach(b =>
         b.classList.toggle("active", b.dataset.xwin === state.xWinPreset)
       );
+      const earlyBtn = document.getElementById("xwin-early-btn");
+      const midBtn = document.getElementById("xwin-mid-btn");
+      const contBtn = document.getElementById("xwin-cont-btn");
+      if (earlyBtn && midBtn && contBtn) {
+        if (state.xAxis === "tokens") {
+          earlyBtn.textContent = "Early ≤ 200M";
+          midBtn.textContent = "≤ 1.0B";
+          contBtn.textContent = "≥ 650M";
+        } else if (state.xAxis === "flops") {
+          earlyBtn.textContent = "Early ≤ 0.3 EF";
+          midBtn.textContent = "≤ 1.5 EF";
+          contBtn.textContent = "≥ 1.0 EF";
+        } else {
+          earlyBtn.textContent = "Early ≤ 6k";
+          midBtn.textContent = "≤ 26k";
+          contBtn.textContent = "Continual ≥ 20k";
+        }
+      }
       document.querySelectorAll("#ycap-btns button[data-ycap]").forEach(b =>
         b.classList.toggle("active", b.dataset.ycap === state.yCap)
       );
+      const stitchBtn = document.getElementById("stitch-lineage-btn");
+      if (stitchBtn) stitchBtn.classList.toggle("active", Boolean(state.stitchLineage));
       document.getElementById("wheel-zoom-btn").classList.toggle("active", Boolean(state.wheelZoom));
       document.querySelectorAll("[data-coremode]").forEach(b =>
         b.classList.toggle("active", b.dataset.coremode === state.coreMetricMode)
@@ -8149,6 +8276,18 @@ _LLM_HTML_TEMPLATE = r"""<!DOCTYPE html>
           renderCharts();
         });
       });
+      const stitchBtnEl = document.getElementById("stitch-lineage-btn");
+      if (stitchBtnEl) {
+        stitchBtnEl.addEventListener("click", () => {
+          state.stitchLineage = !state.stitchLineage;
+          if (state.xWinPreset !== "full" && state.xWinPreset !== "custom") {
+            refreshPresetZoomX();
+          }
+          savePersistedState();
+          syncControlsFromState();
+          renderCharts();
+        });
+      }
       document.getElementById("wheel-zoom-btn").addEventListener("click", () => {
         state.wheelZoom = !state.wheelZoom;
         savePersistedState();
