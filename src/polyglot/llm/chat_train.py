@@ -10,12 +10,16 @@ preserving compiled decode wrappers, and atomic `_interactive` `.pt` checkpoint 
 from __future__ import annotations
 
 from collections.abc import Sequence
+import copy
 from dataclasses import replace as dc_replace
+import datetime as dt
+import json
 import math
 from pathlib import Path
 import re
 import time
 from typing import Any, Literal
+import uuid
 
 import torch
 import torch.nn as nn
@@ -27,6 +31,8 @@ from polyglot.hardware import get_autocast_context
 from polyglot.llm.chat import LLMChatEngine, _model_uses_explicit_dtype
 from polyglot.llm.checkpoint import load_llm_checkpoint, save_llm_checkpoint
 from polyglot.llm.config import LLMDataConfig, LLMModelConfig, LLMTrainingConfig, PolyglotLLMConfig
+from polyglot.model.causal import CausalTransformer
+from polyglot.model.linear import ExplicitLinear
 from polyglot.optim import HybridMuonAdamW
 
 __all__ = [
@@ -104,6 +110,104 @@ def _sanitize_filename_stem(raw_name: str | None, *, default_stem: str) -> str:
     return sanitized
 
 
+def _clone_messages_for_log(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deep-copy conversation message dicts (`role`, `content`) into clean JSON-serializable objects."""
+    cloned: list[dict[str, Any]] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", ""))
+        raw_content = msg.get("content", "")
+        if isinstance(raw_content, list):
+            parts: list[Any] = []
+            for p in raw_content:
+                if isinstance(p, dict):
+                    parts.append({str(k): v for k, v in p.items()})
+                else:
+                    parts.append(p)
+            content: Any = parts
+        elif isinstance(raw_content, dict):
+            content = {str(k): v for k, v in raw_content.items()}
+        else:
+            content = raw_content
+        cloned.append({"role": role, "content": content})
+    return cloned
+
+
+@torch.no_grad()
+def _snapshot_frozen_baseline_model(
+    raw_model: nn.Module,
+    *,
+    device: torch.device,
+) -> nn.Module:
+    """Create an inference-only frozen clone of `raw_model` on `device` in identical dtypes."""
+    unwrapped: Any = getattr(raw_model, "_orig_mod", raw_model)
+    if isinstance(unwrapped, CausalTransformer) and type(unwrapped) is CausalTransformer:
+        baseline_model = CausalTransformer(unwrapped.cfg, _skip_init=True)
+        raw_params = dict(unwrapped.named_parameters())
+        for name, param in baseline_model.named_parameters():
+            src_p = raw_params.get(name)
+            if src_p is not None:
+                param.data = param.data.to(device=device, dtype=src_p.dtype)
+        if baseline_model.cfg.tie_embeddings:
+            baseline_model.lm_head.weight = baseline_model.token_embedding.weight
+
+        baseline_model.to(device=device)
+        raw_buffers = dict(unwrapped.named_buffers())
+        for b_name, _ in list(baseline_model.named_buffers()):
+            src_b = raw_buffers.get(b_name)
+            if src_b is not None:
+                mod_path, _, attr = b_name.rpartition(".")
+                submod = (
+                    baseline_model.get_submodule(mod_path)
+                    if mod_path
+                    else baseline_model
+                )
+                setattr(
+                    submod,
+                    attr,
+                    src_b.detach().to(device=device, dtype=src_b.dtype).clone(),
+                )
+
+        has_explicit_linear = any(
+            isinstance(m, ExplicitLinear) for m in unwrapped.modules()
+        )
+        if unwrapped.compute_dtype is not None or has_explicit_linear:
+            baseline_model.configure_compute_dtype(
+                unwrapped.compute_dtype,
+                wrap_fp32_linears=has_explicit_linear,
+            )
+            if unwrapped.rope is not None and baseline_model.rope is not None:
+                baseline_model.rope._cache_dtype = unwrapped.rope._cache_dtype
+                baseline_model.rope.max_seq_len = unwrapped.rope.max_seq_len
+                baseline_model.rope.inv_freq = (
+                    unwrapped.rope.inv_freq.detach().to(device=device).clone()
+                )
+                baseline_model.rope.cos_cached = (
+                    unwrapped.rope.cos_cached.detach().to(device=device).clone()
+                )
+                baseline_model.rope.sin_cached = (
+                    unwrapped.rope.sin_cached.detach().to(device=device).clone()
+                )
+
+        src_sd = {
+            k: v.detach().to(device=device, dtype=v.dtype).clone()
+            for k, v in clean_state_dict(unwrapped.state_dict()).items()
+        }
+        baseline_model.load_state_dict(src_sd, strict=True)
+    else:
+        saved_compiled = unwrapped.__dict__.pop("_compiled_static_step_fn", None)
+        try:
+            baseline_model = copy.deepcopy(unwrapped).to(device=device)
+        finally:
+            if saved_compiled is not None:
+                unwrapped.__dict__["_compiled_static_step_fn"] = saved_compiled
+
+    baseline_model.requires_grad_(False)
+    baseline_model.eval()
+    return baseline_model
+
+
 class ChatOnlineTrainer:
     """Lazy-initialized Horizon-Free online trainer bound in-place to `LLMChatEngine`."""
 
@@ -112,14 +216,32 @@ class ChatOnlineTrainer:
         engine: LLMChatEngine,
         *,
         checkpoint_path: str | Path | None = None,
+        train_log_path: str | Path | None = None,
+        session_id: str | None = None,
     ) -> None:
         self.engine: LLMChatEngine = engine
         self.checkpoint_path: Path | None = (
             Path(checkpoint_path) if checkpoint_path is not None else None
         )
+        self.baseline_engine: LLMChatEngine | None = None
+
+        cleaned_sess = str(session_id).strip() if session_id is not None else ""
+        self.server_session_id: str = cleaned_sess or uuid.uuid4().hex[:12]
 
         self._initialized: bool = False
         self.cfg: PolyglotLLMConfig | None = None
+        if train_log_path is not None:
+            self.train_log_path: Path | None = Path(train_log_path)
+        elif self.checkpoint_path is not None:
+            self.train_log_path = (
+                self._resolve_interactive_output_dir() / "online_train_log.jsonl"
+            )
+        else:
+            self.train_log_path = None
+
+        self._train_log_entries: list[dict[str, Any]] = []
+        if self.train_log_path is not None and self.train_log_path.is_file():
+            self._train_log_entries = self._read_log_entries_from_disk()
         self.optimizer: HybridMuonAdamW | None = None
         self._eff_optim_cfg: OptimConfig | None = None
 
@@ -175,6 +297,112 @@ class ChatOnlineTrainer:
     def effective_step(self) -> int:
         return int(self.checkpoint_step) + int(self.train_step_count)
 
+    @property
+    def has_baseline_snapshot(self) -> bool:
+        return self.baseline_engine is not None
+
+    @property
+    def train_log_path_str(self) -> str | None:
+        return str(self.train_log_path) if self.train_log_path is not None else None
+
+    @property
+    def train_log_entries_count(self) -> int:
+        return len(self._train_log_entries)
+
+    @property
+    def entries(self) -> list[dict[str, Any]]:
+        """Return a shallow copy of buffered online training log entries."""
+        return list(self._train_log_entries)
+
+    def get_baseline_engine(self) -> LLMChatEngine:
+        """Return the frozen `W_0` baseline engine if snapshotted, else `self.engine` (at step 0)."""
+        return self.baseline_engine if self.baseline_engine is not None else self.engine
+
+    def ensure_baseline_snapshot(self) -> LLMChatEngine:
+        """Lazily snapshot the initial untrained `engine.model` into `self.baseline_engine`."""
+        if self.baseline_engine is None:
+            with torch.inference_mode(False), torch.no_grad():
+                frozen_model = _snapshot_frozen_baseline_model(
+                    self.engine.model,
+                    device=self.engine.device,
+                )
+                self.baseline_engine = LLMChatEngine(
+                    frozen_model,
+                    self.engine.tokenizer,
+                    device=self.engine.device,
+                    precision=self.engine.precision,
+                    compile_decode=self.engine.compile_decode,
+                )
+        return self.baseline_engine
+
+    def _format_session_id(self, conversation_id: str | None = None) -> str:
+        conv_clean = str(conversation_id).strip() if conversation_id is not None else ""
+        if conv_clean:
+            return f"{self.server_session_id}:{conv_clean}"
+        return self.server_session_id
+
+    def _source_checkpoint_str(self) -> str | None:
+        return str(self.checkpoint_path) if self.checkpoint_path is not None else None
+
+    def _read_log_entries_from_disk(self) -> list[dict[str, Any]]:
+        if self.train_log_path is None or not self.train_log_path.is_file():
+            return []
+        parsed_entries: list[dict[str, Any]] = []
+        with self.train_log_path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    item = json.loads(stripped)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(item, dict):
+                    parsed_entries.append(item)
+        return parsed_entries
+
+    def _append_train_log_event(self, entry: dict[str, Any]) -> None:
+        self._train_log_entries.append(entry)
+        if self.train_log_path is not None:
+            self.train_log_path.parent.mkdir(parents=True, exist_ok=True)
+            serialized = json.dumps(entry, ensure_ascii=False) + "\n"
+            with self.train_log_path.open("a", encoding="utf-8") as fh:
+                fh.write(serialized)
+                fh.flush()
+
+    def get_train_log(self, *, limit: int | None = None) -> dict[str, Any]:
+        """Return structured online training ledger entries (from disk when persisted, else in-memory)."""
+        if self.train_log_path is not None and self.train_log_path.is_file():
+            all_entries = self._read_log_entries_from_disk()
+            self._train_log_entries = list(all_entries)
+        else:
+            all_entries = list(self._train_log_entries)
+
+        total_count = len(all_entries)
+        if limit is not None and limit > 0 and total_count > limit:
+            selected = all_entries[-limit:]
+        else:
+            selected = all_entries
+
+        return {
+            "status": "ok",
+            "train_log_path": self.train_log_path_str,
+            "count": total_count,
+            "train_events": sum(1 for e in all_entries if e.get("event") == "train"),
+            "entries": selected,
+        }
+
+    def export_train_log_jsonl_bytes(self) -> bytes:
+        """Return raw `application/x-ndjson` bytes for `GET /chat/train_log.jsonl`."""
+        if self.train_log_path is not None and self.train_log_path.is_file():
+            return self.train_log_path.read_bytes()
+        if not self._train_log_entries:
+            return b""
+        lines = "\n".join(
+            json.dumps(e, ensure_ascii=False) for e in self._train_log_entries
+        )
+        return (lines + "\n").encode("utf-8")
+
     def _build_fallback_config(self) -> PolyglotLLMConfig:
         model = self.engine.model
         raw_mcfg = getattr(model, "cfg", None)
@@ -225,6 +453,9 @@ class ChatOnlineTrainer:
 
         if not trainable_params:
             raise ValueError("Model has no trainable parameters.")
+
+        # Snapshot frozen untrained baseline engine (`W_0`) lazily before any optimizer setup/step.
+        self.ensure_baseline_snapshot()
 
         opt_sd: dict[str, Any] | None = None
         raw_ema_list: list[torch.Tensor] | None = None
@@ -614,6 +845,7 @@ class ChatOnlineTrainer:
         lr_scale: float = 1.0,
         train_all_tokens: bool = False,
         weight_sync: str = "live",
+        conversation_id: str | None = None,
     ) -> dict[str, Any]:
         """Run `steps` Horizon-Free online update(s) in-place on `engine.model`."""
         t0 = time.perf_counter()
@@ -631,6 +863,9 @@ class ChatOnlineTrainer:
             raise ValueError(
                 f"weight_sync must be 'live' or 'ema', got {weight_sync!r}."
             )
+
+        clean_system = str(system or "").strip()
+        logged_messages = _clone_messages_for_log(messages)
 
         with torch.inference_mode(False), torch.enable_grad():
             input_ids, labels, supervised_tokens, total_tokens = (
@@ -732,19 +967,60 @@ class ChatOnlineTrainer:
             loss_after, bpb_after = self._evaluate_loss_and_bpb(input_ids, labels)
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        loss_before_r = round(loss_before, 6)
+        bpb_before_r = round(bpb_before, 6)
+        loss_after_r = round(loss_after, 6)
+        bpb_after_r = round(bpb_after, 6)
+        delta_loss_r = round(loss_after - loss_before, 6)
+        delta_bpb_r = round(bpb_after - bpb_before, 6)
+        grad_norm_r = round(last_grad_norm, 6)
+        lr_scale_r = round(lr_scale_f, 4)
+        elapsed_ms_r = round(elapsed_ms, 2)
+
+        log_entry: dict[str, Any] = {
+            "event": "train",
+            "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "session_id": self._format_session_id(conversation_id),
+            "source_checkpoint": self._source_checkpoint_str(),
+            "train_step_count": int(self.train_step_count),
+            "checkpoint_step": int(self.checkpoint_step),
+            "effective_step": int(self.effective_step),
+            "steps": int(steps),
+            "lr_scale": lr_scale_r,
+            "lr_muon_eff": lr_muon_eff,
+            "lr_adamw_eff": lr_adamw_eff,
+            "train_all_tokens": bool(train_all_tokens),
+            "weight_sync": sync_mode,
+            "supervised_tokens": int(supervised_tokens),
+            "total_tokens": int(total_tokens),
+            "loss_before": loss_before_r,
+            "bpb_before": bpb_before_r,
+            "loss_after": loss_after_r,
+            "bpb_after": bpb_after_r,
+            "delta_loss": delta_loss_r,
+            "delta_bpb": delta_bpb_r,
+            "grad_norm": grad_norm_r,
+            "elapsed_ms": elapsed_ms_r,
+            "system": clean_system,
+            "messages": logged_messages,
+        }
+        self._append_train_log_event(log_entry)
+
         return {
             "status": "ok",
-            "loss_before": round(loss_before, 6),
-            "bpb_before": round(bpb_before, 6),
-            "loss_after": round(loss_after, 6),
-            "bpb_after": round(bpb_after, 6),
-            "loss_delta": round(loss_after - loss_before, 6),
-            "bpb_delta": round(bpb_after - bpb_before, 6),
-            "grad_norm": round(last_grad_norm, 6),
+            "loss_before": loss_before_r,
+            "bpb_before": bpb_before_r,
+            "loss_after": loss_after_r,
+            "bpb_after": bpb_after_r,
+            "loss_delta": delta_loss_r,
+            "bpb_delta": delta_bpb_r,
+            "delta_loss": delta_loss_r,
+            "delta_bpb": delta_bpb_r,
+            "grad_norm": grad_norm_r,
             "supervised_tokens": int(supervised_tokens),
             "total_tokens": int(total_tokens),
             "steps": int(steps),
-            "lr_scale": round(lr_scale_f, 4),
+            "lr_scale": lr_scale_r,
             "train_all_tokens": bool(train_all_tokens),
             "weight_sync": sync_mode,
             "lr_muon_eff": lr_muon_eff,
@@ -755,7 +1031,10 @@ class ChatOnlineTrainer:
             "checkpoint_step": int(self.checkpoint_step),
             "effective_step": int(self.effective_step),
             "can_undo": self.can_undo,
-            "elapsed_ms": round(elapsed_ms, 2),
+            "has_baseline_snapshot": self.has_baseline_snapshot,
+            "train_log_path": self.train_log_path_str,
+            "train_log_entries": self.train_log_entries_count,
+            "elapsed_ms": elapsed_ms_r,
         }
 
     def undo(
@@ -764,6 +1043,7 @@ class ChatOnlineTrainer:
         messages: Sequence[dict[str, Any]] | None = None,
         system: str | None = None,
         train_all_tokens: bool = False,
+        conversation_id: str | None = None,
     ) -> dict[str, Any]:
         """Restore exact pre-train served, live, and EMA weights (`torch.equal`) in `< 50 ms`."""
         t0 = time.perf_counter()
@@ -804,6 +1084,21 @@ class ChatOnlineTrainer:
                 restored_loss, restored_bpb = self._evaluate_loss_and_bpb(inp, lbl)
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        elapsed_ms_r = round(elapsed_ms, 2)
+        undo_log_entry: dict[str, Any] = {
+            "event": "undo",
+            "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "session_id": self._format_session_id(conversation_id),
+            "reverted_to_train_step_count": int(self.train_step_count),
+            "effective_step": int(self.effective_step),
+            "source_checkpoint": self._source_checkpoint_str(),
+            "elapsed_ms": elapsed_ms_r,
+        }
+        if restored_loss is not None and restored_bpb is not None:
+            undo_log_entry["restored_loss"] = round(restored_loss, 6)
+            undo_log_entry["restored_bpb"] = round(restored_bpb, 6)
+        self._append_train_log_event(undo_log_entry)
+
         out: dict[str, Any] = {
             "status": "ok",
             "undone": True,
@@ -812,7 +1107,10 @@ class ChatOnlineTrainer:
             "train_step_count": int(self.train_step_count),
             "checkpoint_step": int(self.checkpoint_step),
             "effective_step": int(self.effective_step),
-            "elapsed_ms": round(elapsed_ms, 2),
+            "reverted_to_train_step_count": int(self.train_step_count),
+            "train_log_path": self.train_log_path_str,
+            "train_log_entries": self.train_log_entries_count,
+            "elapsed_ms": elapsed_ms_r,
         }
         if restored_loss is not None and restored_bpb is not None:
             out["restored_loss"] = round(restored_loss, 6)
@@ -863,6 +1161,7 @@ class ChatOnlineTrainer:
         self,
         *,
         filename: str | None = None,
+        conversation_id: str | None = None,
     ) -> dict[str, Any]:
         """Atomically save a resumable `.pt` checkpoint inside `<orig_run>_interactive/`."""
         t0 = time.perf_counter()
@@ -957,12 +1256,28 @@ class ChatOnlineTrainer:
                 cfg_for_save.save_yaml(cfg_yaml)
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        elapsed_ms_r = round(elapsed_ms, 2)
+        save_log_entry: dict[str, Any] = {
+            "event": "save_checkpoint",
+            "timestamp_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "session_id": self._format_session_id(conversation_id),
+            "saved_path": str(saved),
+            "step": int(eff_step),
+            "train_step_count": int(self.train_step_count),
+            "source_checkpoint": self._source_checkpoint_str(),
+            "elapsed_ms": elapsed_ms_r,
+        }
+        self._append_train_log_event(save_log_entry)
+
         return {
             "status": "ok",
             "path": str(saved),
+            "saved_path": str(saved),
             "directory": str(out_dir),
             "filename": saved.name,
             "step": int(eff_step),
             "train_step_count": int(self.train_step_count),
-            "elapsed_ms": round(elapsed_ms, 2),
+            "train_log_path": self.train_log_path_str,
+            "train_log_entries": self.train_log_entries_count,
+            "elapsed_ms": elapsed_ms_r,
         }

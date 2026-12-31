@@ -1312,6 +1312,13 @@ def chat_cmd(
         int,
         typer.Option("--port", help="Bind port for --web server."),
     ] = 8000,
+    train_log: Annotated[
+        Path | None,
+        typer.Option(
+            "--train-log",
+            help="Optional path to append-only online training JSONL ledger (defaults to <run>_interactive/online_train_log.jsonl).",
+        ),
+    ] = None,
 ) -> None:
     """Interactive terminal chat (or `--web` HTTP/SSE chat app) with live Python calculator tool."""
     ckpt_path = _require_checkpoint(checkpoint)
@@ -1340,10 +1347,24 @@ def chat_cmd(
 
     if web:
         url = f"http://{host}:{port}"
+        eff_log_hint = (
+            str(train_log)
+            if train_log is not None
+            else str(
+                ckpt_path.parent.parent
+                / (
+                    ckpt_path.parent.name
+                    if ckpt_path.parent.name.endswith("_interactive")
+                    else f"{ckpt_path.parent.name}_interactive"
+                )
+                / "online_train_log.jsonl"
+            )
+        )
         console.print(
             Panel(
                 f"[bold cyan]Model:[/bold cyan] {ckpt_label} ({arch_summary}, step={ckpt_step:,})\n"
                 f"[bold cyan]Device:[/bold cyan] {resolved_dev} ({precision}) | max_seq_len={engine.max_seq_len}\n"
+                f"[bold cyan]Train Log:[/bold cyan] {eff_log_hint}\n"
                 f"[bold green]Web UI:[/bold green] {url}  (Press Ctrl+C to stop)",
                 title="Polyglot-LLM Web Chat Server",
                 border_style="cyan",
@@ -1354,6 +1375,7 @@ def chat_cmd(
             host=host,
             port=port,
             checkpoint_path=ckpt_path,
+            train_log_path=train_log,
             model_info={
                 "checkpoint": ckpt_label,
                 "arch_summary": arch_summary,

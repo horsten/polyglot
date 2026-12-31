@@ -2,8 +2,10 @@
 
 Endpoints:
   - `GET /`                    : Standalone dark-mode single-page HTML/CSS/JS chat + live training UI.
-  - `GET /health`              : JSON model metadata, context length, online-train status, and server health.
-  - `POST /chat/completions`   : Server-Sent Events (`text/event-stream`) token + calculator stream.
+  - `GET /health`              : JSON model metadata, context length, online-train & ledger status.
+  - `GET /chat/train_log`      : JSON online training curriculum ledger (`train`, `undo`, `save_checkpoint`).
+  - `GET /chat/train_log.jsonl`: Raw `application/x-ndjson` download of `online_train_log.jsonl`.
+  - `POST /chat/completions`   : Server-Sent Events (`text/event-stream`) single or matched-seed dual A/B stream.
   - `POST /chat/train`         : Horizon-Free Interactive Online Training (`ChatOnlineTrainer`) over current chat.
   - `POST /chat/undo`          : 1-click `< 50 ms` restoration of pre-train weights (`torch.equal`).
   - `POST /chat/save_checkpoint`: Atomic `.pt` checkpoint export under `<orig_run>_interactive/`.
@@ -15,8 +17,10 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import random
 import threading
 from typing import Any
+import urllib.parse
 
 from polyglot.llm.chat import LLMChatEngine
 from polyglot.llm.chat_train import ChatOnlineTrainer
@@ -174,6 +178,51 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
   }
   button.danger { border-color: #7f1d1d; color: #fca5a5; }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.dual-toggle-btn {
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 11.8px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  button.dual-toggle-btn.active {
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.22), rgba(16, 185, 129, 0.20));
+    border-color: rgba(16, 185, 129, 0.58);
+    color: #ecfdf5;
+    box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.18);
+  }
+  a.btn-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-size: 11.8px;
+    font-weight: 600;
+    background: var(--panel-2);
+    color: var(--text);
+  }
+  a.btn-link:hover { border-color: var(--accent); }
+  .ledger-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-top: 2px;
+  }
+  .pill.log-pill {
+    font-size: 10.8px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(99, 102, 241, 0.14);
+    border: 1px solid rgba(99, 102, 241, 0.38);
+    color: #c7d2fe;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
   .train-telemetry {
     background: var(--panel-3);
     border: 1px solid var(--border);
@@ -260,6 +309,139 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
   }
   .msg.user { background: var(--user-bg); }
   .msg.assistant { background: var(--asst-bg); }
+  .msg.dual-msg {
+    max-width: 1180px;
+    background: rgba(17, 24, 39, 0.55);
+    border-color: rgba(99, 102, 241, 0.32);
+    padding: 11px 14px 13px;
+  }
+  .dual-top-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-bottom: 9px;
+    font-weight: 600;
+  }
+  .dual-meta-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .dual-pill {
+    font-size: 10.8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    padding: 1.5px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--panel-3);
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .dual-pill.diverged {
+    color: #fcd34d;
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.10);
+  }
+  .dual-pill.identical {
+    color: #93c5fd;
+    border-color: rgba(59, 130, 246, 0.38);
+    background: rgba(59, 130, 246, 0.10);
+  }
+  .dual-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: stretch;
+  }
+  @media (max-width: 980px) {
+    .dual-grid { grid-template-columns: 1fr; }
+  }
+  .dual-col {
+    border-radius: 10px;
+    padding: 11px 13px;
+    background: var(--asst-bg);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .dual-col.baseline-col {
+    border-color: rgba(56, 189, 248, 0.28);
+    background: linear-gradient(180deg, rgba(14, 116, 144, 0.07), var(--asst-bg));
+  }
+  .dual-col.trained-col {
+    border-color: rgba(99, 102, 241, 0.34);
+    background: linear-gradient(180deg, rgba(16, 185, 129, 0.07), var(--asst-bg));
+  }
+  .dual-col.is-active {
+    border-color: rgba(16, 185, 129, 0.65);
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.22);
+  }
+  .dual-col-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-bottom: 5px;
+    border-bottom: 1px solid rgba(36, 48, 71, 0.75);
+    font-size: 11.4px;
+  }
+  .dual-col-title {
+    font-weight: 700;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .dual-col.baseline-col .dual-col-title { color: #bae6fd; }
+  .dual-col.trained-col .dual-col-title { color: #a7f3d0; }
+  .active-history-pill {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1.5px 7px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.5);
+    color: #6ee7b7;
+  }
+  .select-lane-btn {
+    border-color: rgba(56, 189, 248, 0.42) !important;
+    color: #bae6fd !important;
+  }
+  .select-lane-btn:hover:not(:disabled) {
+    background: rgba(14, 116, 144, 0.22) !important;
+    border-color: #38bdf8 !important;
+  }
+  .log-entry-list {
+    max-height: 210px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel-3);
+    font-size: 11.6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .log-entry-item {
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
   .msg-header {
     display: flex; justify-content: space-between; align-items: center; gap: 8px;
     font-size: 11.5px; color: var(--muted); margin-bottom: 6px; font-weight: 600;
@@ -478,6 +660,18 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
         <button type="button" id="saveCkptBtn" class="compact" style="flex:1.1">💾 Save .pt</button>
       </div>
 
+      <button type="button" id="sidebarDualCompareBtn" class="dual-toggle-btn compact" style="width:100%">
+        🔀 Dual-Stream Compare (Orig vs Trained): OFF
+      </button>
+
+      <div class="ledger-row">
+        <span class="pill log-pill" id="trainLogBadge">Logged: 0 steps</span>
+        <div class="btn-row" style="gap:4px">
+          <button type="button" id="openTrainLogBtn" class="compact" title="Inspect online_train_log.jsonl">📜 Log (.jsonl)</button>
+          <a href="/chat/train_log.jsonl" download="online_train_log.jsonl" id="downloadTrainLogLink" class="btn-link" title="Download raw online_train_log.jsonl">⬇</a>
+        </div>
+      </div>
+
       <div class="train-telemetry" id="trainTelemetryEl">
         Edit any reply inline &amp; click <strong>⚡ Train!</strong> for 1-step manual recursion.
       </div>
@@ -509,6 +703,9 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
       <div class="badges">
         <span class="badge" id="topArchBadge">Polyglot-LLM</span>
         <span class="badge" id="ctxBadge">ctx: 0 / 1024</span>
+        <button type="button" id="topDualCompareBtn" class="dual-toggle-btn" title="Stream Original (Frozen Baseline) vs Trained (Live) side-by-side under matched PRNG seed">
+          🔀 Dual-Stream Compare (Orig vs Trained): OFF
+        </button>
       </div>
       <div class="badges">
         <button type="button" id="topCopyJsonBtn" class="compact" title="Copy conversation JSON">📋 Copy JSON</button>
@@ -563,15 +760,41 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
   </div>
 </div>
 
+<div class="modal-backdrop" id="trainLogModal">
+  <div class="modal-card" style="max-width: 840px;" role="dialog" aria-modal="true" aria-labelledby="trainLogModalTitle">
+    <div class="modal-head">
+      <span id="trainLogModalTitle">📜 Online Training Curriculum Ledger (<code>online_train_log.jsonl</code>)</span>
+      <button type="button" id="closeTrainLogModalBtn" class="compact">✕ Close</button>
+    </div>
+    <div class="modal-sub" id="trainLogPathInfo">Loading append-only training ledger...</div>
+    <div class="log-entry-list" id="trainLogSummaryList"></div>
+    <textarea id="trainLogModalTextarea" spellcheck="false" readonly style="min-height: 190px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.8px; background: var(--code-bg);"></textarea>
+    <div class="modal-foot">
+      <button type="button" id="refreshTrainLogBtn" class="compact">↻ Refresh</button>
+      <button type="button" id="copyTrainLogBtn" class="compact">📋 Copy .jsonl</button>
+      <a href="/chat/train_log.jsonl" download="online_train_log.jsonl" class="btn-link">⬇ Download online_train_log.jsonl</a>
+    </div>
+  </div>
+</div>
+
 <script>
+function makeConversationId() {
+  return "conv_" + Math.random().toString(36).slice(2, 10);
+}
+
 const state = {
+  conversationId: makeConversationId(),
   history: [],
   statsByIdx: {},
   editingIdx: null,
   maxSeqLen: 1024,
   baseStep: 0,
   trainStepCount: 0,
+  trainLogEntries: 0,
+  trainLogPath: null,
   canUndo: false,
+  compareBaseline: false,
+  userToggledCompare: false,
   deviceLabel: "cpu (fp32)",
   streaming: false,
   training: false,
@@ -589,6 +812,17 @@ const composerTrainBtn = document.getElementById("composerTrainBtn");
 const sidebarTrainBtn = document.getElementById("sidebarTrainBtn");
 const undoTrainBtn = document.getElementById("undoTrainBtn");
 const saveCkptBtn = document.getElementById("saveCkptBtn");
+const topDualCompareBtn = document.getElementById("topDualCompareBtn");
+const sidebarDualCompareBtn = document.getElementById("sidebarDualCompareBtn");
+const trainLogBadge = document.getElementById("trainLogBadge");
+const openTrainLogBtn = document.getElementById("openTrainLogBtn");
+const trainLogModal = document.getElementById("trainLogModal");
+const closeTrainLogModalBtn = document.getElementById("closeTrainLogModalBtn");
+const trainLogPathInfo = document.getElementById("trainLogPathInfo");
+const trainLogSummaryList = document.getElementById("trainLogSummaryList");
+const trainLogModalTextarea = document.getElementById("trainLogModalTextarea");
+const refreshTrainLogBtn = document.getElementById("refreshTrainLogBtn");
+const copyTrainLogBtn = document.getElementById("copyTrainLogBtn");
 const trainStepsInput = document.getElementById("trainStepsInput");
 const trainLrScaleInput = document.getElementById("trainLrScaleInput");
 const trainLrSlider = document.getElementById("trainLrSlider");
@@ -663,6 +897,61 @@ function updateMetaStepDisplay() {
   const plusTag = state.trainStepCount > 0 ? ` (+${state.trainStepCount} live)` : "";
   document.getElementById("metaDevice").textContent = `step ${effStep}${plusTag} · ${state.deviceLabel}`;
   trainStepBadge.textContent = `+${state.trainStepCount} step${state.trainStepCount === 1 ? "" : "s"}`;
+  const logN = Number(state.trainLogEntries || 0);
+  trainLogBadge.textContent = `Logged: ${logN} step${logN === 1 ? "" : "s"}`;
+}
+
+function setCompareBaseline(enabled, { fromUser = false } = {}) {
+  state.compareBaseline = Boolean(enabled);
+  if (fromUser) state.userToggledCompare = true;
+  const label = `🔀 Dual-Stream Compare (Orig vs Trained): ${state.compareBaseline ? "ON" : "OFF"}`;
+  topDualCompareBtn.textContent = label;
+  sidebarDualCompareBtn.textContent = label;
+  if (state.compareBaseline) {
+    topDualCompareBtn.classList.add("active");
+    sidebarDualCompareBtn.classList.add("active");
+  } else {
+    topDualCompareBtn.classList.remove("active");
+    sidebarDualCompareBtn.classList.remove("active");
+  }
+}
+
+topDualCompareBtn.addEventListener("click", () => {
+  setCompareBaseline(!state.compareBaseline, { fromUser: true });
+});
+sidebarDualCompareBtn.addEventListener("click", () => {
+  setCompareBaseline(!state.compareBaseline, { fromUser: true });
+});
+
+function cloneMessageContent(content) {
+  if (Array.isArray(content)) {
+    return content.map((p) => ({ type: String(p.type || "text"), text: String(p.text ?? "") }));
+  }
+  return String(content ?? "");
+}
+
+function cleanHistoryMessages(list = state.history) {
+  return list.map((m) => ({
+    role: m.role,
+    content: cloneMessageContent(m.content),
+  }));
+}
+
+function computeDivergenceInfo(baseContent, liveContent) {
+  const bStr = contentToEditableText(baseContent);
+  const lStr = contentToEditableText(liveContent);
+  if (bStr === lStr) {
+    return { identical: true, diffIdx: -1 };
+  }
+  const minLen = Math.min(bStr.length, lStr.length);
+  let diffIdx = minLen;
+  for (let i = 0; i < minLen; i++) {
+    if (bStr.charCodeAt(i) !== lStr.charCodeAt(i)) {
+      diffIdx = i;
+      break;
+    }
+  }
+  return { identical: false, diffIdx };
 }
 
 function estimateContextTokens() {
@@ -824,9 +1113,49 @@ function commitActiveInlineEditIfOpen() {
   const idx = state.editingIdx;
   const area = messagesEl.querySelector(`.inline-edit-textarea[data-idx="${idx}"]`);
   if (area && state.history[idx]) {
-    state.history[idx].content = editableTextToContent(state.history[idx].role, area.value);
+    const msg = state.history[idx];
+    const updated = editableTextToContent(msg.role, area.value);
+    msg.content = updated;
+    if (msg._dual && msg._dual[msg._dual.activeLane]) {
+      msg._dual[msg._dual.activeLane].content = cloneMessageContent(updated);
+      const divInfo = computeDivergenceInfo(msg._dual.baseline.content, msg._dual.trained.content);
+      msg._dual.identical = divInfo.identical;
+      msg._dual.firstDiffCharIdx = divInfo.diffIdx;
+    }
   }
   state.editingIdx = null;
+}
+
+function buildInlineEditorHtml(idx, role) {
+  return (
+    `<div class="inline-edit-wrap">` +
+      `<textarea class="inline-edit-textarea" data-idx="${idx}"></textarea>` +
+      `<div class="inline-edit-hint">` +
+        `<span>Ctrl+Enter to Save · Esc to Cancel${role === "assistant" ? " · supports &lt;|python_start|&gt;...&lt;|python_end|&gt;" : ""}</span>` +
+        `<div class="btn-row">` +
+          `<button type="button" class="compact inline-cancel-btn" data-idx="${idx}">Cancel</button>` +
+          `<button type="button" class="primary compact inline-save-btn" data-idx="${idx}">Save</button>` +
+        `</div>` +
+      `</div>` +
+    `</div>`
+  );
+}
+
+function bindInlineEditorEvents(containerEl, idx, rawEditable) {
+  const ta = containerEl.querySelector("textarea");
+  if (!ta) return;
+  ta.value = rawEditable;
+  ta.addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+      ev.preventDefault();
+      saveInlineEdit(idx, ta.value);
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      state.editingIdx = null;
+      renderHistory();
+    }
+  });
+  setTimeout(() => ta.focus(), 0);
 }
 
 function renderHistory() {
@@ -844,12 +1173,91 @@ function renderHistory() {
 
   const busy = state.streaming || state.training;
   state.history.forEach((msg, idx) => {
+    const disAttr = busy ? "disabled" : "";
+
+    if (msg.role === "assistant" && msg._dual) {
+      const dual = msg._dual;
+      const baseActive = dual.activeLane === "baseline";
+      const liveActive = !baseActive;
+      const stepsN = Number(dual.trainStepsAtGen ?? state.trainStepCount ?? 0);
+      const stepsLabel = `+${stepsN} step${stepsN === 1 ? "" : "s"}`;
+      const divInfo = computeDivergenceInfo(dual.baseline.content, dual.trained.content);
+      const diffBadgeHtml = divInfo.identical
+        ? `<span class="dual-pill identical">≡ Identical output</span>`
+        : `<span class="dual-pill diverged">⚡ Diverged @ char #${divInfo.diffIdx + 1}</span>`;
+      const seedBadgeHtml = dual.seed !== undefined && dual.seed !== null
+        ? `<span class="dual-pill">🎲 seed #${escHtml(dual.seed)}</span>`
+        : "";
+
+      const box = document.createElement("div");
+      box.className = "msg assistant dual-msg";
+      box.setAttribute("data-idx", String(idx));
+      box.innerHTML =
+        `<div class="dual-top-header">` +
+          `<div class="dual-meta-pills">` +
+            `<span>Polyglot <span style="opacity:0.55;font-weight:400">#${idx + 1}</span> · Side-by-Side A/B</span>` +
+            seedBadgeHtml +
+            diffBadgeHtml +
+          `</div>` +
+          `<div class="msg-actions">` +
+            `<button type="button" class="msg-action-btn delete-msg-btn" data-idx="${idx}" ${disAttr}>Delete</button>` +
+          `</div>` +
+        `</div>` +
+        `<div class="dual-grid">` +
+          `<div class="dual-col baseline-col${baseActive ? " is-active" : ""}">` +
+            `<div class="dual-col-head">` +
+              `<span class="dual-col-title">Original Baseline (Untrained)</span>` +
+              `<div class="msg-actions">` +
+                `<span class="msg-stat">${escHtml(dual.baseline.stat || "")}</span>` +
+                (baseActive
+                  ? `<span class="active-history-pill">✓ Active in History</span>` +
+                    `<button type="button" class="msg-action-btn edit-msg-btn" data-idx="${idx}" ${disAttr}>Edit</button>`
+                  : `<button type="button" class="msg-action-btn select-lane-btn" data-idx="${idx}" data-lane="baseline" ${disAttr}>Use Baseline Instead</button>`) +
+              `</div>` +
+            `</div>` +
+            `<div class="msg-body baseline-body"></div>` +
+          `</div>` +
+          `<div class="dual-col trained-col${liveActive ? " is-active" : ""}">` +
+            `<div class="dual-col-head">` +
+              `<span class="dual-col-title">Trained Live (${escHtml(stepsLabel)})</span>` +
+              `<div class="msg-actions">` +
+                `<span class="msg-stat">${escHtml(dual.trained.stat || "")}</span>` +
+                (liveActive
+                  ? `<span class="active-history-pill">✓ Active in History</span>` +
+                    `<button type="button" class="msg-action-btn edit-msg-btn" data-idx="${idx}" ${disAttr}>Edit</button>`
+                  : `<button type="button" class="msg-action-btn select-lane-btn" data-idx="${idx}" data-lane="trained" ${disAttr}>Use Trained Instead</button>`) +
+              `</div>` +
+            `</div>` +
+            `<div class="msg-body trained-body"></div>` +
+          `</div>` +
+        `</div>`;
+
+      const baseBodyEl = box.querySelector(".baseline-body");
+      const liveBodyEl = box.querySelector(".trained-body");
+
+      if (state.editingIdx === idx && baseActive) {
+        baseBodyEl.innerHTML = buildInlineEditorHtml(idx, "assistant");
+        bindInlineEditorEvents(baseBodyEl, idx, contentToEditableText(msg.content));
+      } else {
+        baseBodyEl.innerHTML = renderSegments(contentToSegments(dual.baseline.content));
+      }
+
+      if (state.editingIdx === idx && liveActive) {
+        liveBodyEl.innerHTML = buildInlineEditorHtml(idx, "assistant");
+        bindInlineEditorEvents(liveBodyEl, idx, contentToEditableText(msg.content));
+      } else {
+        liveBodyEl.innerHTML = renderSegments(contentToSegments(dual.trained.content));
+      }
+
+      messagesEl.appendChild(box);
+      return;
+    }
+
     const box = document.createElement("div");
     box.className = `msg ${msg.role}`;
     box.setAttribute("data-idx", String(idx));
     const title = msg.role === "user" ? "You" : "Polyglot";
-    const statTxt = state.statsByIdx[idx] || "";
-    const disAttr = busy ? "disabled" : "";
+    const statTxt = msg._stat || state.statsByIdx[idx] || "";
 
     box.innerHTML =
       `<div class="msg-header">` +
@@ -864,31 +1272,8 @@ function renderHistory() {
 
     const bodyEl = box.querySelector(".msg-body");
     if (state.editingIdx === idx) {
-      const rawEditable = contentToEditableText(msg.content);
-      bodyEl.innerHTML =
-        `<div class="inline-edit-wrap">` +
-          `<textarea class="inline-edit-textarea" data-idx="${idx}"></textarea>` +
-          `<div class="inline-edit-hint">` +
-            `<span>Ctrl+Enter to Save · Esc to Cancel${msg.role === "assistant" ? " · supports &lt;|python_start|&gt;...&lt;|python_end|&gt;" : ""}</span>` +
-            `<div class="btn-row">` +
-              `<button type="button" class="compact inline-cancel-btn" data-idx="${idx}">Cancel</button>` +
-              `<button type="button" class="primary compact inline-save-btn" data-idx="${idx}">Save</button>` +
-            `</div>` +
-          `</div>` +
-        `</div>`;
-      const ta = bodyEl.querySelector("textarea");
-      ta.value = rawEditable;
-      ta.addEventListener("keydown", (ev) => {
-        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
-          ev.preventDefault();
-          saveInlineEdit(idx, ta.value);
-        } else if (ev.key === "Escape") {
-          ev.preventDefault();
-          state.editingIdx = null;
-          renderHistory();
-        }
-      });
-      setTimeout(() => ta.focus(), 0);
+      bodyEl.innerHTML = buildInlineEditorHtml(idx, msg.role);
+      bindInlineEditorEvents(bodyEl, idx, contentToEditableText(msg.content));
     } else if (msg.role === "user") {
       bodyEl.innerHTML = renderMarkdownText(String(msg.content ?? ""));
     } else {
@@ -903,8 +1288,16 @@ function renderHistory() {
 }
 
 function saveInlineEdit(idx, newValue) {
-  if (!state.history[idx]) return;
-  state.history[idx].content = editableTextToContent(state.history[idx].role, newValue);
+  const msg = state.history[idx];
+  if (!msg) return;
+  const updated = editableTextToContent(msg.role, newValue);
+  msg.content = updated;
+  if (msg._dual && msg._dual[msg._dual.activeLane]) {
+    msg._dual[msg._dual.activeLane].content = cloneMessageContent(updated);
+    const divInfo = computeDivergenceInfo(msg._dual.baseline.content, msg._dual.trained.content);
+    msg._dual.identical = divInfo.identical;
+    msg._dual.firstDiffCharIdx = divInfo.diffIdx;
+  }
   state.editingIdx = null;
   renderHistory();
   estimateContextTokens();
@@ -915,7 +1308,19 @@ messagesEl.addEventListener("click", (e) => {
   if (!(target instanceof HTMLElement)) return;
   if (state.streaming || state.training) return;
 
-  if (target.classList.contains("edit-msg-btn")) {
+  if (target.classList.contains("select-lane-btn")) {
+    commitActiveInlineEditIfOpen();
+    const idx = Number(target.getAttribute("data-idx"));
+    const lane = target.getAttribute("data-lane") === "baseline" ? "baseline" : "trained";
+    const msg = state.history[idx];
+    if (msg && msg._dual && msg._dual[lane]) {
+      msg._dual.activeLane = lane;
+      msg.content = cloneMessageContent(msg._dual[lane].content);
+      state.editingIdx = null;
+      renderHistory();
+      estimateContextTokens();
+    }
+  } else if (target.classList.contains("edit-msg-btn")) {
     commitActiveInlineEditIfOpen();
     state.editingIdx = Number(target.getAttribute("data-idx"));
     renderHistory();
@@ -1029,6 +1434,7 @@ function applyLoadedConversation(convObj, statusLabel = "Loaded!") {
   if (convObj.system !== undefined) {
     systemInput.value = convObj.system;
   }
+  state.conversationId = makeConversationId();
   state.history = convObj.messages;
   state.statsByIdx = {};
   state.editingIdx = null;
@@ -1196,12 +1602,13 @@ async function runOnlineTrain() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        messages: state.history,
+        messages: cleanHistoryMessages(),
         system: systemInput.value.trim(),
         steps,
         lr_scale: lrScale,
         train_all_tokens: trainAll,
         weight_sync: weightSync,
+        conversation_id: state.conversationId,
       }),
     });
     const data = await resp.json();
@@ -1210,8 +1617,13 @@ async function runOnlineTrain() {
     }
 
     state.trainStepCount = Number(data.train_step_count ?? state.trainStepCount);
+    if (data.train_log_entries !== undefined) state.trainLogEntries = Number(data.train_log_entries);
+    if (data.train_log_path !== undefined) state.trainLogPath = data.train_log_path;
     state.canUndo = Boolean(data.can_undo);
     if (data.checkpoint_step !== undefined) state.baseStep = Number(data.checkpoint_step);
+    if (!state.userToggledCompare && !state.compareBaseline) {
+      setCompareBaseline(true, { fromUser: false });
+    }
     updateMetaStepDisplay();
 
     const l0 = Number(data.loss_before).toFixed(3);
@@ -1254,14 +1666,21 @@ async function runUndoTrain() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(
         canEval
-          ? { messages: state.history, system: systemInput.value.trim(), train_all_tokens: trainAll }
-          : {}
+          ? {
+              messages: cleanHistoryMessages(),
+              system: systemInput.value.trim(),
+              train_all_tokens: trainAll,
+              conversation_id: state.conversationId,
+            }
+          : { conversation_id: state.conversationId }
       ),
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
 
     state.trainStepCount = Number(data.train_step_count ?? 0);
+    if (data.train_log_entries !== undefined) state.trainLogEntries = Number(data.train_log_entries);
+    if (data.train_log_path !== undefined) state.trainLogPath = data.train_log_path;
     state.canUndo = Boolean(data.can_undo);
     updateMetaStepDisplay();
     const lossNote = data.restored_loss !== undefined
@@ -1287,10 +1706,13 @@ async function runSaveCheckpoint() {
     const resp = await fetch("/chat/save_checkpoint", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ conversation_id: state.conversationId }),
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    if (data.train_log_entries !== undefined) state.trainLogEntries = Number(data.train_log_entries);
+    if (data.train_log_path !== undefined) state.trainLogPath = data.train_log_path;
+    updateMetaStepDisplay();
     trainTelemetryEl.innerHTML =
       `<div class="loss-good">💾 Saved checkpoint (step ${data.step}):</div>` +
       `<div>${escHtml(data.path)}</div>`;
@@ -1308,6 +1730,76 @@ sidebarTrainBtn.addEventListener("click", runOnlineTrain);
 undoTrainBtn.addEventListener("click", runUndoTrain);
 saveCkptBtn.addEventListener("click", runSaveCheckpoint);
 
+async function refreshTrainLogModal() {
+  try {
+    const resp = await fetch("/chat/train_log");
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    state.trainLogEntries = Number(data.count ?? entries.length);
+    state.trainLogPath = data.train_log_path || null;
+    updateMetaStepDisplay();
+
+    const pathLabel = data.train_log_path
+      ? `File: ${data.train_log_path}`
+      : "In-memory session ledger (no checkpoint file path set)";
+    trainLogPathInfo.textContent = `${pathLabel} · ${state.trainLogEntries} total event${state.trainLogEntries === 1 ? "" : "s"}`;
+
+    if (!entries.length) {
+      trainLogSummaryList.innerHTML = `<div style="color:var(--muted);padding:6px;">No online training events logged yet. Click ⚡ Train! to record curriculum steps.</div>`;
+      trainLogModalTextarea.value = "";
+      return;
+    }
+
+    trainLogSummaryList.innerHTML = entries.map((e, idx) => {
+      const ev = String(e.event || "unknown");
+      const ts = String(e.timestamp_utc || "").replace("T", " ").slice(0, 19);
+      if (ev === "train") {
+        const dl = Number(e.delta_loss ?? 0);
+        const dlStr = (dl >= 0 ? "+" : "") + dl.toFixed(3);
+        const msgCount = Array.isArray(e.messages) ? e.messages.length : 0;
+        return `<div class="log-entry-item">` +
+          `<span><strong>#${idx + 1} ⚡ train</strong> · cum_step=${e.train_step_count} (${e.steps}× @ ${Number(e.lr_scale || 1).toFixed(2)}×, ${escHtml(e.weight_sync || "live")}) · ${msgCount} msgs</span>` +
+          `<span style="color:${dl <= 0 ? "#6ee7b7" : "#fcd34d"}">Loss ${Number(e.loss_before).toFixed(3)} → ${Number(e.loss_after).toFixed(3)} (${dlStr}) · ${escHtml(ts)}</span>` +
+        `</div>`;
+      }
+      if (ev === "undo") {
+        return `<div class="log-entry-item">` +
+          `<span><strong>#${idx + 1} ↩ undo</strong> · reverted_to_step=${e.reverted_to_train_step_count}</span>` +
+          `<span>${escHtml(ts)}</span>` +
+        `</div>`;
+      }
+      return `<div class="log-entry-item">` +
+        `<span><strong>#${idx + 1} 💾 save_checkpoint</strong> · ${escHtml(e.saved_path || "")}</span>` +
+        `<span>step ${e.train_step_count} · ${escHtml(ts)}</span>` +
+      `</div>`;
+    }).join("");
+
+    trainLogModalTextarea.value = entries.map((e) => JSON.stringify(e)).join("\n") + "\n";
+  } catch (err) {
+    trainLogPathInfo.textContent = `Failed to load train log: ${err.message}`;
+  }
+}
+
+openTrainLogBtn.addEventListener("click", () => {
+  trainLogModal.classList.add("open");
+  refreshTrainLogModal();
+});
+closeTrainLogModalBtn.addEventListener("click", () => trainLogModal.classList.remove("open"));
+trainLogModal.addEventListener("click", (e) => {
+  if (e.target === trainLogModal) trainLogModal.classList.remove("open");
+});
+refreshTrainLogBtn.addEventListener("click", refreshTrainLogModal);
+copyTrainLogBtn.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(trainLogModalTextarea.value);
+    copyTrainLogBtn.textContent = "✓ Copied!";
+    setTimeout(() => { copyTrainLogBtn.textContent = "📋 Copy .jsonl"; }, 1400);
+  } catch (_) {
+    trainLogModalTextarea.select();
+  }
+});
+
 // ---------------- Streaming Chat Completion ----------------
 
 tempInput.addEventListener("input", () => {
@@ -1323,11 +1815,16 @@ async function loadHealth() {
     state.maxSeqLen = m.max_seq_len || 1024;
     state.baseStep = Number(m.step ?? 0);
     state.trainStepCount = Number(m.train_step_count ?? 0);
+    state.trainLogEntries = Number(m.train_log_entries ?? 0);
+    state.trainLogPath = m.train_log_path || null;
     state.canUndo = Boolean(m.can_undo);
     state.deviceLabel = `${m.device || "cpu"} (${m.precision || "fp32"})`;
     document.getElementById("metaCkpt").textContent = m.checkpoint || "loaded";
     document.getElementById("metaArch").textContent = m.arch_summary || "CausalTransformer";
     document.getElementById("topArchBadge").textContent = m.arch_summary || "Polyglot-LLM";
+    if (state.trainStepCount > 0 && !state.userToggledCompare) {
+      setCompareBaseline(true, { fromUser: false });
+    }
     updateMetaStepDisplay();
     ctxBadge.textContent = `ctx: 0 / ${state.maxSeqLen}`;
     if (m.default_temperature !== undefined) {
@@ -1355,6 +1852,91 @@ function appendStreamingBox(role, headerRight = "") {
   return box;
 }
 
+function appendDualStreamingBox(turnNum, trainStepsCount) {
+  if (emptyState) emptyState.style.display = "none";
+  const stepsLabel = `+${trainStepsCount} step${trainStepsCount === 1 ? "" : "s"}`;
+  const box = document.createElement("div");
+  box.className = "msg assistant dual-msg";
+  box.innerHTML =
+    `<div class="dual-top-header">` +
+      `<div class="dual-meta-pills">` +
+        `<span>Polyglot <span style="opacity:0.55;font-weight:400">#${turnNum}</span> · Side-by-Side A/B</span>` +
+        `<span class="dual-pill dual-seed-pill">🎲 matching seed...</span>` +
+        `<span class="dual-pill dual-diff-pill">streaming live...</span>` +
+      `</div>` +
+    `</div>` +
+    `<div class="dual-grid">` +
+      `<div class="dual-col baseline-col">` +
+        `<div class="dual-col-head">` +
+          `<span class="dual-col-title">Original Baseline (Untrained)</span>` +
+          `<span class="msg-stat baseline-stat">streaming...</span>` +
+        `</div>` +
+        `<div class="msg-body baseline-body"></div>` +
+      `</div>` +
+      `<div class="dual-col trained-col is-active">` +
+        `<div class="dual-col-head">` +
+          `<span class="dual-col-title">Trained Live (${escHtml(stepsLabel)})</span>` +
+          `<div class="msg-actions">` +
+            `<span class="msg-stat trained-stat">streaming...</span>` +
+            `<span class="active-history-pill">✓ Active in History</span>` +
+          `</div>` +
+        `</div>` +
+        `<div class="msg-body trained-body"></div>` +
+      `</div>` +
+    `</div>`;
+  messagesEl.appendChild(box);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+  return box;
+}
+
+function applyStreamEventToLane(laneState, evt) {
+  if (evt.kind === "text") {
+    laneState.plainTextAccum += evt.text;
+    if (laneState.segments.length && laneState.segments[laneState.segments.length - 1].kind === "text") {
+      laneState.segments[laneState.segments.length - 1].text += evt.text;
+    } else {
+      laneState.segments.push({ kind: "text", text: evt.text });
+    }
+  } else if (evt.kind === "python_expr") {
+    laneState.segments.push({ kind: "calc", expr: evt.text, output: null });
+  } else if (evt.kind === "python_output") {
+    for (let i = laneState.segments.length - 1; i >= 0; i--) {
+      if (laneState.segments[i].kind === "calc" && laneState.segments[i].output === null) {
+        laneState.segments[i].output = evt.text;
+        break;
+      }
+    }
+  } else if (evt.kind === "done") {
+    laneState.finalParts = evt.parts;
+    laneState.contextTokens = evt.context_tokens;
+  }
+
+  if (evt.tok_per_sec !== undefined) {
+    const tps = Number(evt.tok_per_sec).toFixed(1);
+    laneState.tps = Number(evt.tok_per_sec);
+    laneState.lastStatLabel = `${evt.tokens || 0} tok · ${tps} tok/s`;
+  }
+}
+
+function finalizeLaneContent(laneState, fallbackText = "") {
+  const hasTool = Array.isArray(laneState.finalParts) && laneState.finalParts.some((p) => p.type !== "text");
+  if (hasTool) return laneState.finalParts;
+  if (laneState.segments.some((s) => s.kind === "calc")) {
+    const out = [];
+    for (const seg of laneState.segments) {
+      if (seg.kind === "text" && seg.text) out.push({ type: "text", text: seg.text });
+      else if (seg.kind === "calc") {
+        out.push({ type: "python", text: seg.expr || "" });
+        if (seg.output !== null && seg.output !== undefined) {
+          out.push({ type: "python_output", text: String(seg.output) });
+        }
+      }
+    }
+    if (out.length) return out;
+  }
+  return laneState.plainTextAccum || fallbackText;
+}
+
 async function sendPrompt(textOverride = null) {
   if (state.streaming || state.training) return;
   commitActiveInlineEditIfOpen();
@@ -1362,7 +1944,7 @@ async function sendPrompt(textOverride = null) {
   const userText = (textOverride !== null ? String(textOverride) : promptInput.value).trim();
   if (!userText) return;
 
-  const candidateHistory = [...state.history, { role: "user", content: userText }];
+  const candidateHistory = [...cleanHistoryMessages(), { role: "user", content: userText }];
   const altErr = validateAlternation(candidateHistory, { requireTrailingUser: true });
   if (altErr) {
     renderHistory();
@@ -1375,27 +1957,120 @@ async function sendPrompt(textOverride = null) {
   const asstTurnIdx = state.history.length;
   renderHistory();
 
-  const asstBox = appendStreamingBox("assistant", "streaming...");
-  const bodyEl = asstBox.querySelector(".msg-body");
-  const statEl = asstBox.querySelector(".msg-stat");
+  const useDual = Boolean(state.compareBaseline);
+  const trainStepsSnapshot = state.trainStepCount;
 
-  const segments = [];
   state.streaming = true;
   setBusyControls();
   stopBtn.style.display = "inline-block";
   state.aborter = new AbortController();
 
   const payload = {
-    messages: state.history,
+    messages: cleanHistoryMessages(),
     system: systemInput.value.trim(),
     temperature: Number(tempInput.value),
     top_k: Number(topKInput.value),
     max_new_tokens: Number(maxTokensInput.value),
+    compare_baseline: useDual,
   };
 
-  let finalParts = null;
-  let plainTextAccum = "";
-  let lastStatLabel = "";
+  if (!useDual) {
+    const asstBox = appendStreamingBox("assistant", "streaming...");
+    const bodyEl = asstBox.querySelector(".msg-body");
+    const statEl = asstBox.querySelector(".msg-stat");
+    const lane = { segments: [], plainTextAccum: "", finalParts: null, lastStatLabel: "", tps: 0 };
+
+    try {
+      const resp = await fetch("/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: state.aborter.signal,
+      });
+      if (!resp.ok) {
+        const errTxt = await resp.text();
+        throw new Error(errTxt || `HTTP ${resp.status}`);
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let sep;
+        while ((sep = buf.indexOf("\n\n")) !== -1) {
+          const rawEvent = buf.slice(0, sep).trim();
+          buf = buf.slice(sep + 2);
+          if (!rawEvent.startsWith("data:")) continue;
+          const jsonStr = rawEvent.slice(5).trim();
+          if (!jsonStr) continue;
+          const evt = JSON.parse(jsonStr);
+
+          applyStreamEventToLane(lane, evt);
+          if (evt.kind === "done" && evt.context_tokens !== undefined) {
+            ctxBadge.textContent = `ctx: ${evt.context_tokens} / ${state.maxSeqLen}`;
+          }
+          if (lane.lastStatLabel) {
+            speedBadge.textContent = `${lane.tps.toFixed(1)} tok/s`;
+            statEl.textContent = lane.lastStatLabel;
+          }
+          bodyEl.innerHTML = renderSegments(lane.segments);
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+      }
+
+      const asstMsg = {
+        role: "assistant",
+        content: finalizeLaneContent(lane, ""),
+        _stat: lane.lastStatLabel,
+      };
+      state.history.push(asstMsg);
+      if (lane.lastStatLabel) state.statsByIdx[asstTurnIdx] = lane.lastStatLabel;
+      state.streaming = false;
+      state.aborter = null;
+      stopBtn.style.display = "none";
+      renderHistory();
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    } catch (err) {
+      state.streaming = false;
+      state.aborter = null;
+      stopBtn.style.display = "none";
+      if (err.name === "AbortError") {
+        state.history.push({
+          role: "assistant",
+          content: finalizeLaneContent(lane, "(stopped)"),
+          _stat: "stopped",
+        });
+        state.statsByIdx[asstTurnIdx] = "stopped";
+        renderHistory();
+      } else {
+        state.history.pop();
+        renderHistory();
+        showBanner(`Completion error: ${err.message}`);
+      }
+    } finally {
+      state.streaming = false;
+      state.aborter = null;
+      stopBtn.style.display = "none";
+      setBusyControls();
+    }
+    return;
+  }
+
+  // Dual-Stream Side-by-Side Real-Time Mode (`Original Baseline` vs `Trained Live`)
+  const dualBox = appendDualStreamingBox(asstTurnIdx + 1, trainStepsSnapshot);
+  const baseBodyEl = dualBox.querySelector(".baseline-body");
+  const liveBodyEl = dualBox.querySelector(".trained-body");
+  const baseStatEl = dualBox.querySelector(".baseline-stat");
+  const liveStatEl = dualBox.querySelector(".trained-stat");
+  const seedPillEl = dualBox.querySelector(".dual-seed-pill");
+  const diffPillEl = dualBox.querySelector(".dual-diff-pill");
+
+  const baseLane = { segments: [], plainTextAccum: "", finalParts: null, lastStatLabel: "", tps: 0, contextTokens: undefined };
+  const liveLane = { segments: [], plainTextAccum: "", finalParts: null, lastStatLabel: "", tps: 0, contextTokens: undefined };
+  let turnSeed = null;
 
   try {
     const resp = await fetch("/chat/completions", {
@@ -1425,46 +2100,69 @@ async function sendPrompt(textOverride = null) {
         if (!jsonStr) continue;
         const evt = JSON.parse(jsonStr);
 
-        if (evt.kind === "text") {
-          plainTextAccum += evt.text;
-          if (segments.length && segments[segments.length - 1].kind === "text") {
-            segments[segments.length - 1].text += evt.text;
-          } else {
-            segments.push({ kind: "text", text: evt.text });
-          }
-        } else if (evt.kind === "python_expr") {
-          segments.push({ kind: "calc", expr: evt.text, output: null });
-        } else if (evt.kind === "python_output") {
-          for (let i = segments.length - 1; i >= 0; i--) {
-            if (segments[i].kind === "calc" && segments[i].output === null) {
-              segments[i].output = evt.text;
-              break;
-            }
-          }
-        } else if (evt.kind === "done") {
-          finalParts = evt.parts;
-          if (evt.context_tokens !== undefined) {
-            ctxBadge.textContent = `ctx: ${evt.context_tokens} / ${state.maxSeqLen}`;
-          }
+        if (evt.seed !== undefined && evt.seed !== null && turnSeed === null) {
+          turnSeed = evt.seed;
+          seedPillEl.textContent = `🎲 seed #${turnSeed}`;
         }
 
-        if (evt.tok_per_sec !== undefined) {
-          const tps = Number(evt.tok_per_sec).toFixed(1);
-          speedBadge.textContent = `${tps} tok/s`;
-          lastStatLabel = `${evt.tokens || 0} tok · ${tps} tok/s`;
-          statEl.textContent = lastStatLabel;
+        if (evt.kind === "dual_done") {
+          if (evt.seed !== undefined) turnSeed = evt.seed;
+          continue;
         }
-        bodyEl.innerHTML = renderSegments(segments);
+
+        if (evt.lane === "baseline") {
+          applyStreamEventToLane(baseLane, evt);
+          if (baseLane.lastStatLabel) baseStatEl.textContent = baseLane.lastStatLabel;
+          baseBodyEl.innerHTML = renderSegments(baseLane.segments);
+        } else {
+          applyStreamEventToLane(liveLane, evt);
+          if (liveLane.lastStatLabel) {
+            liveStatEl.textContent = liveLane.lastStatLabel;
+            speedBadge.textContent = `A/B ${(baseLane.tps + liveLane.tps).toFixed(1)} tok/s`;
+          }
+          if (evt.kind === "done" && evt.context_tokens !== undefined) {
+            ctxBadge.textContent = `ctx: ${evt.context_tokens} / ${state.maxSeqLen}`;
+          }
+          liveBodyEl.innerHTML = renderSegments(liveLane.segments);
+        }
+
+        const liveDiv = computeDivergenceInfo(baseLane.plainTextAccum, liveLane.plainTextAccum);
+        if (liveDiv.identical) {
+          diffPillEl.textContent = "≡ Identical so far";
+          diffPillEl.className = "dual-pill identical dual-diff-pill";
+        } else {
+          diffPillEl.textContent = `⚡ Diverged @ char #${liveDiv.diffIdx + 1}`;
+          diffPillEl.className = "dual-pill diverged dual-diff-pill";
+        }
         messagesEl.scrollTop = messagesEl.scrollHeight;
       }
     }
 
-    const hasTool = Array.isArray(finalParts) && finalParts.some((p) => p.type !== "text");
+    const baseContent = finalizeLaneContent(baseLane, "");
+    const liveContent = finalizeLaneContent(liveLane, "");
+    const finalDiv = computeDivergenceInfo(baseContent, liveContent);
+
     state.history.push({
       role: "assistant",
-      content: hasTool ? finalParts : plainTextAccum,
+      content: cloneMessageContent(liveContent),
+      _stat: liveLane.lastStatLabel,
+      _dual: {
+        activeLane: "trained",
+        seed: turnSeed,
+        trainStepsAtGen: trainStepsSnapshot,
+        identical: finalDiv.identical,
+        firstDiffCharIdx: finalDiv.diffIdx,
+        baseline: {
+          content: baseContent,
+          stat: baseLane.lastStatLabel,
+        },
+        trained: {
+          content: liveContent,
+          stat: liveLane.lastStatLabel,
+        },
+      },
     });
-    if (lastStatLabel) state.statsByIdx[asstTurnIdx] = lastStatLabel;
+    if (liveLane.lastStatLabel) state.statsByIdx[asstTurnIdx] = liveLane.lastStatLabel;
     state.streaming = false;
     state.aborter = null;
     stopBtn.style.display = "none";
@@ -1475,7 +2173,23 @@ async function sendPrompt(textOverride = null) {
     state.aborter = null;
     stopBtn.style.display = "none";
     if (err.name === "AbortError") {
-      state.history.push({ role: "assistant", content: plainTextAccum || "(stopped)" });
+      const baseContent = finalizeLaneContent(baseLane, "(stopped)");
+      const liveContent = finalizeLaneContent(liveLane, "(stopped)");
+      const finalDiv = computeDivergenceInfo(baseContent, liveContent);
+      state.history.push({
+        role: "assistant",
+        content: cloneMessageContent(liveContent),
+        _stat: "stopped",
+        _dual: {
+          activeLane: "trained",
+          seed: turnSeed,
+          trainStepsAtGen: trainStepsSnapshot,
+          identical: finalDiv.identical,
+          firstDiffCharIdx: finalDiv.diffIdx,
+          baseline: { content: baseContent, stat: baseLane.lastStatLabel || "stopped" },
+          trained: { content: liveContent, stat: liveLane.lastStatLabel || "stopped" },
+        },
+      });
       state.statsByIdx[asstTurnIdx] = "stopped";
       renderHistory();
     } else {
@@ -1501,6 +2215,7 @@ promptInput.addEventListener("keydown", (e) => {
 });
 newChatBtn.addEventListener("click", () => {
   if (state.streaming && state.aborter) state.aborter.abort();
+  state.conversationId = makeConversationId();
   state.history = [];
   state.statsByIdx = {};
   state.editingIdx = null;
@@ -1544,6 +2259,7 @@ class ChatHTTPServer(ThreadingHTTPServer):
         engine: LLMChatEngine,
         model_info: dict[str, Any],
         checkpoint_path: str | Path | None = None,
+        train_log_path: str | Path | None = None,
     ) -> None:
         super().__init__(server_address, handler_cls)
         self.engine: LLMChatEngine = engine
@@ -1551,9 +2267,13 @@ class ChatHTTPServer(ThreadingHTTPServer):
         self.checkpoint_path: Path | None = (
             Path(checkpoint_path) if checkpoint_path is not None else None
         )
+        self.train_log_path: Path | None = (
+            Path(train_log_path) if train_log_path is not None else None
+        )
         self.online_trainer: ChatOnlineTrainer = ChatOnlineTrainer(
             engine,
             checkpoint_path=self.checkpoint_path,
+            train_log_path=self.train_log_path,
         )
         self.inference_lock: threading.Lock = threading.Lock()
 
@@ -1623,7 +2343,8 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         return parsed
 
     def do_GET(self) -> None:  # noqa: N802
-        path = self.path.split("?", 1)[0]
+        parsed_url = urllib.parse.urlsplit(self.path)
+        path = parsed_url.path
         if path == "/":
             body = CHAT_WEB_HTML.encode("utf-8")
             self.send_response(HTTPStatus.OK)
@@ -1646,6 +2367,9 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                 "train_step_count": int(trainer.train_step_count),
                 "effective_step": int(base_step) + int(trainer.train_step_count),
                 "can_undo": bool(trainer.can_undo),
+                "has_baseline_snapshot": bool(trainer.has_baseline_snapshot),
+                "train_log_path": trainer.train_log_path_str,
+                "train_log_entries": int(trainer.train_log_entries_count),
             }
             self._send_json(
                 HTTPStatus.OK,
@@ -1654,6 +2378,39 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                     "model": model_meta,
                 },
             )
+            return
+
+        if path == "/chat/train_log":
+            query = urllib.parse.parse_qs(parsed_url.query)
+            limit_val: int | None = None
+            if "limit" in query and query["limit"]:
+                try:
+                    limit_val = int(query["limit"][0])
+                except ValueError:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "Query parameter 'limit' must be an integer."},
+                    )
+                    return
+            with self.chat_server.inference_lock:
+                payload = self.chat_server.online_trainer.get_train_log(limit=limit_val)
+            self._send_json(HTTPStatus.OK, payload)
+            return
+
+        if path == "/chat/train_log.jsonl":
+            with self.chat_server.inference_lock:
+                raw_bytes = self.chat_server.online_trainer.export_train_log_jsonl_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header(
+                "Content-Disposition",
+                'attachment; filename="online_train_log.jsonl"',
+            )
+            self.send_header("Content-Length", str(len(raw_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if raw_bytes:
+                self.wfile.write(raw_bytes)
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
@@ -1703,6 +2460,10 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
             )
             seed_val = req.get("seed")
             seed = int(seed_val) if seed_val is not None else None
+            raw_compare = req.get("compare_baseline", False)
+            if not isinstance(raw_compare, bool):
+                raise ValueError("compare_baseline must be a boolean.")
+            compare_baseline = bool(raw_compare)
             # Validate conversation structure upfront before sending 200 SSE headers.
             _ = self.chat_server.engine.tokenizer.render_for_completion(
                 {"messages": messages}
@@ -1721,16 +2482,104 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
 
         try:
             with self.chat_server.inference_lock:
-                for chunk in self.chat_server.engine.stream_reply(
-                    messages,
-                    temperature=temperature,
-                    top_k=top_k,
-                    max_new_tokens=max_new_tokens,
-                    seed=seed,
-                ):
-                    frame = f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
-                    self.wfile.write(frame.encode("utf-8"))
-                    self.wfile.flush()
+                if not compare_baseline:
+                    for chunk in self.chat_server.engine.stream_reply(
+                        messages,
+                        temperature=temperature,
+                        top_k=top_k,
+                        max_new_tokens=max_new_tokens,
+                        seed=seed,
+                    ):
+                        frame = f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                        self.wfile.write(frame.encode("utf-8"))
+                        self.wfile.flush()
+                else:
+                    turn_seed = (
+                        int(seed)
+                        if seed is not None
+                        else random.SystemRandom().randint(1, 2**31 - 1)
+                    )
+                    trainer = self.chat_server.online_trainer
+                    baseline_engine = trainer.get_baseline_engine()
+                    live_engine = self.chat_server.engine
+                    train_steps_at_gen = int(trainer.train_step_count)
+                    has_snapshot = bool(trainer.has_baseline_snapshot)
+
+                    gen_base = baseline_engine.stream_reply(
+                        messages,
+                        temperature=temperature,
+                        top_k=top_k,
+                        max_new_tokens=max_new_tokens,
+                        seed=turn_seed,
+                    )
+                    gen_live = live_engine.stream_reply(
+                        messages,
+                        temperature=temperature,
+                        top_k=top_k,
+                        max_new_tokens=max_new_tokens,
+                        seed=turn_seed,
+                    )
+                    try:
+                        base_exhausted = False
+                        live_exhausted = False
+                        base_done_evt: dict[str, Any] | None = None
+                        live_done_evt: dict[str, Any] | None = None
+
+                        while not (base_exhausted and live_exhausted):
+                            if not base_exhausted:
+                                try:
+                                    chunk_b = next(gen_base)
+                                    evt_b = {
+                                        **chunk_b,
+                                        "lane": "baseline",
+                                        "seed": turn_seed,
+                                    }
+                                    if chunk_b.get("kind") == "done":
+                                        base_done_evt = evt_b
+                                    frame_b = f"data: {json.dumps(evt_b, ensure_ascii=False)}\n\n"
+                                    self.wfile.write(frame_b.encode("utf-8"))
+                                    self.wfile.flush()
+                                except StopIteration:
+                                    base_exhausted = True
+
+                            if not live_exhausted:
+                                try:
+                                    chunk_l = next(gen_live)
+                                    evt_l = {
+                                        **chunk_l,
+                                        "lane": "trained",
+                                        "seed": turn_seed,
+                                    }
+                                    if chunk_l.get("kind") == "done":
+                                        live_done_evt = evt_l
+                                    frame_l = f"data: {json.dumps(evt_l, ensure_ascii=False)}\n\n"
+                                    self.wfile.write(frame_l.encode("utf-8"))
+                                    self.wfile.flush()
+                                except StopIteration:
+                                    live_exhausted = True
+
+                        b_parts = (base_done_evt or {}).get("parts", [])
+                        l_parts = (live_done_evt or {}).get("parts", [])
+                        b_txt = (base_done_evt or {}).get("text", "")
+                        l_txt = (live_done_evt or {}).get("text", "")
+                        dual_summary = {
+                            "kind": "dual_done",
+                            "seed": turn_seed,
+                            "train_step_count": train_steps_at_gen,
+                            "has_baseline_snapshot": has_snapshot,
+                            "identical": (b_parts == l_parts) and (b_txt == l_txt),
+                            "baseline": base_done_evt,
+                            "trained": live_done_evt,
+                        }
+                        self.wfile.write(
+                            f"data: {json.dumps(dual_summary, ensure_ascii=False)}\n\n".encode(
+                                "utf-8"
+                            )
+                        )
+                        self.wfile.flush()
+                    finally:
+                        gen_base.close()
+                        gen_live.close()
         except (BrokenPipeError, ConnectionResetError):
             return
 
@@ -1761,6 +2610,8 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         raw_lr_scale = req.get("lr_scale", 1.0)
         raw_train_all = req.get("train_all_tokens", False)
         raw_weight_sync = req.get("weight_sync", "live")
+        raw_conv_id = req.get("conversation_id")
+        conv_id = str(raw_conv_id).strip() if raw_conv_id is not None else None
 
         try:
             if isinstance(raw_steps, bool):
@@ -1783,6 +2634,7 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                     lr_scale=lr_scale,
                     train_all_tokens=raw_train_all,
                     weight_sync=weight_sync,
+                    conversation_id=conv_id,
                 )
         except (TypeError, ValueError, KeyError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -1803,6 +2655,8 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         )
         system_prompt = str(req.get("system") or "").strip() if req else ""
         train_all = bool(req.get("train_all_tokens", False)) if req else False
+        raw_conv_id = req.get("conversation_id") if req else None
+        conv_id = str(raw_conv_id).strip() if raw_conv_id is not None else None
 
         try:
             with self.chat_server.inference_lock:
@@ -1810,6 +2664,7 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                     messages=messages,
                     system=system_prompt,
                     train_all_tokens=train_all,
+                    conversation_id=conv_id,
                 )
         except (TypeError, ValueError, KeyError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -1824,10 +2679,13 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
 
         raw_filename = req.get("filename")
         filename = str(raw_filename) if raw_filename is not None else None
+        raw_conv_id = req.get("conversation_id") if req else None
+        conv_id = str(raw_conv_id).strip() if raw_conv_id is not None else None
         try:
             with self.chat_server.inference_lock:
                 res = self.chat_server.online_trainer.save_checkpoint(
                     filename=filename,
+                    conversation_id=conv_id,
                 )
         except (TypeError, ValueError, KeyError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -1860,6 +2718,7 @@ def create_chat_http_server(
     port: int = 8000,
     model_info: dict[str, Any] | None = None,
     checkpoint_path: str | Path | None = None,
+    train_log_path: str | Path | None = None,
 ) -> ChatHTTPServer:
     """Instantiate a bound `ChatHTTPServer` (pass `port=0` in unit tests for an ephemeral port)."""
     info = {
@@ -1881,6 +2740,7 @@ def create_chat_http_server(
         engine=engine,
         model_info=info,
         checkpoint_path=checkpoint_path,
+        train_log_path=train_log_path,
     )
 
 
@@ -1891,6 +2751,7 @@ def serve_chat_web(
     port: int = 8000,
     model_info: dict[str, Any] | None = None,
     checkpoint_path: str | Path | None = None,
+    train_log_path: str | Path | None = None,
 ) -> None:
     """Run the blocking `ThreadingHTTPServer` loop until `KeyboardInterrupt`."""
     server = create_chat_http_server(
@@ -1899,6 +2760,7 @@ def serve_chat_web(
         port=port,
         model_info=model_info,
         checkpoint_path=checkpoint_path,
+        train_log_path=train_log_path,
     )
     try:
         server.serve_forever()

@@ -77,6 +77,7 @@ def _running_server(
     engine: LLMChatEngine,
     *,
     checkpoint_path: Path | None = None,
+    train_log_path: Path | None = None,
     model_info: dict[str, Any] | None = None,
 ) -> Iterator[tuple[str, ChatHTTPServer]]:
     server = create_chat_http_server(
@@ -85,6 +86,7 @@ def _running_server(
         port=0,
         model_info=model_info,
         checkpoint_path=checkpoint_path,
+        train_log_path=train_log_path,
     )
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -95,6 +97,18 @@ def _running_server(
         server.shutdown()
         server.server_close()
         thread.join(timeout=3.0)
+
+
+def _parse_sse_events(raw_sse: str) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for block in raw_sse.split("\n\n"):
+        stripped = block.strip()
+        if not stripped.startswith("data:"):
+            continue
+        json_payload = stripped[len("data:") :].strip()
+        if json_payload:
+            events.append(json.loads(json_payload))
+    return events
 
 
 def _http_post_json(
@@ -141,10 +155,20 @@ def test_chat_web_html_ui_hooks_and_js_conversation_json_parsers(
             "edit-msg-btn",
             "delete-msg-btn",
             "inline-save-btn",
+            "Dual-Stream Compare (Orig vs Trained)",
+            "Original Baseline (Untrained)",
+            "Trained Live (",
+            "✓ Active in History",
+            "Use Baseline Instead",
+            "Logged: 0 steps",
+            "📜 Log (.jsonl)",
+            "compare_baseline",
             "/chat/completions",
             "/chat/train",
             "/chat/undo",
             "/chat/save_checkpoint",
+            "/chat/train_log",
+            "/chat/train_log.jsonl",
         ):
             assert expected_hook in html, f"Missing UI hook in CHAT_WEB_HTML: {expected_hook!r}"
 
@@ -155,8 +179,12 @@ def test_chat_web_html_ui_hooks_and_js_conversation_json_parsers(
             assert health["model"]["online_train_enabled"] is True
             assert health["model"]["train_step_count"] == 0
             assert health["model"]["can_undo"] is False
-        # `/health` must not trigger lazy optimizer initialization
+            assert health["model"]["has_baseline_snapshot"] is False
+            assert health["model"]["train_log_path"] is None
+            assert health["model"]["train_log_entries"] == 0
+        # `/health` must not trigger lazy optimizer initialization or baseline duplication
         assert server.online_trainer.is_initialized is False
+        assert server.online_trainer.has_baseline_snapshot is False
 
     # Validate embedded JavaScript syntax & JSON schema parser functions via Node if present
     node_bin = shutil.which("node")
@@ -223,6 +251,40 @@ const editable = contentToEditableText(c3.messages[1].content);
 if (!editable.includes("<|python_start|>6*7<|python_end|>")) throw new Error("editable failed");
 const reparsed = editableTextToContent("assistant", editable);
 if (!Array.isArray(reparsed) || reparsed.length !== 4) throw new Error("reparsed failed");
+
+// 4. Test Dual-Stream toggle, divergence detector, and clean history JSON export with _dual metadata
+setCompareBaseline(true, {{ fromUser: true }});
+if (!state.compareBaseline || !state.userToggledCompare) throw new Error("setCompareBaseline ON failed");
+const divDiff = computeDivergenceInfo("Answer: 12", "Answer: 42");
+if (divDiff.identical || divDiff.diffIdx !== 8) throw new Error("computeDivergenceInfo diff failed");
+const divSame = computeDivergenceInfo("Same reply", "Same reply");
+if (!divSame.identical || divSame.diffIdx !== -1) throw new Error("computeDivergenceInfo same failed");
+
+state.history = [
+  {{ role: "user", content: "Secret?" }},
+  {{
+    role: "assistant",
+    content: "Trained answer",
+    _stat: "5 tok · 50.0 tok/s",
+    _dual: {{
+      activeLane: "trained",
+      seed: 99,
+      baseline: {{ content: "Original answer", stat: "5 tok" }},
+      trained: {{ content: "Trained answer", stat: "5 tok" }},
+    }},
+  }},
+];
+const exported1 = exportConversationObject();
+if (exported1.messages[1]._dual !== undefined || exported1.messages[1].content !== "Trained answer") {{
+  throw new Error("exportConversationObject leaked _dual or wrong content");
+}}
+// Simulate 'Use Baseline Instead' swap
+state.history[1]._dual.activeLane = "baseline";
+state.history[1].content = cloneMessageContent(state.history[1]._dual.baseline.content);
+const exported2 = exportConversationObject();
+if (exported2.messages[1].content !== "Original answer") {{
+  throw new Error("Use Baseline Instead failed to update exported history");
+}}
 """
         proc = subprocess.run(
             [node_bin, "-e", harness],
@@ -563,10 +625,17 @@ def test_online_train_undo_save_checkpoint_and_stream_continuity(
 def test_in_memory_online_trainer_without_checkpoint_file(
     tmp_path: Path,
     chat_tokenizer: LLMTokenizer,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Run inside an isolated empty working directory to guarantee zero stray files in CWD
+    empty_cwd = tmp_path / "isolated_cwd"
+    empty_cwd.mkdir()
+    monkeypatch.chdir(empty_cwd)
+
     model = _make_tiny_causal_model(chat_tokenizer, seed=99)
     engine = LLMChatEngine(model, chat_tokenizer, device="cpu")
     trainer = ChatOnlineTrainer(engine, checkpoint_path=None)
+    assert trainer.train_log_path is None
     trainer.ensure_initialized()
     assert trainer.cfg is not None
     trainer.cfg.training.output_dir = str(tmp_path / "mem_chat")
@@ -575,13 +644,444 @@ def test_in_memory_online_trainer_without_checkpoint_file(
         {"role": "user", "content": "Hej! Hvad hedder du?"},
         {"role": "assistant", "content": "Jeg hedder Polyglot!"},
     ]
-    res = trainer.train_conversation(conv, steps=2, lr_scale=1.0)
+    res = trainer.train_conversation(conv, steps=2, lr_scale=1.0, conversation_id="mem_c1")
     assert res["loss_after"] < res["loss_before"]
     assert res["train_step_count"] == 2
+    assert res["train_log_path"] is None
+    assert res["train_log_entries"] == 1
 
-    saved = trainer.save_checkpoint()
+    saved = trainer.save_checkpoint(conversation_id="mem_c1")
     assert Path(saved["path"]).parent == tmp_path / "mem_chat_interactive"
     assert Path(saved["path"]).is_file()
+    assert saved["train_log_entries"] == 2
+
+    # In-memory ledger stores all events without creating any stray files in CWD
+    assert list(empty_cwd.iterdir()) == []
+    log_bundle = trainer.get_train_log()
+    assert log_bundle["train_log_path"] is None
+    assert log_bundle["count"] == 2
+    assert [e["event"] for e in log_bundle["entries"]] == ["train", "save_checkpoint"]
+    assert log_bundle["entries"][0]["messages"] == conv
+
+
+def test_online_train_jsonl_ledger_endpoints_persistence_and_cli_flag(
+    tmp_path: Path,
+    chat_tokenizer: LLMTokenizer,
+) -> None:
+    tok_dir = tmp_path / "tok"
+    chat_tokenizer.save(tok_dir)
+    model = _make_tiny_causal_model(chat_tokenizer, seed=314)
+    cfg = PolyglotLLMConfig(
+        model=model.cfg,
+        data=LLMDataConfig(tokenizer_dir=str(tok_dir), seq_len=128, buffer_size=8),
+        optim=OptimConfig(
+            muon_backend="custom",
+            muon_ortho="polar_express",
+            muon_lr=0.01,
+            adamw_lr=0.001,
+            muon_weight_decay=0.0,
+            adamw_weight_decay=0.0,
+        ),
+        training=LLMTrainingConfig(device="cpu", precision="fp32", compile=False),
+    )
+    source_ckpt = tmp_path / "checkpoints_llm" / "sft_ledger_run" / "best.pt"
+    save_llm_checkpoint(
+        source_ckpt,
+        model=model,
+        cfg=cfg,
+        tokenizer_meta=chat_tokenizer.metadata(),
+        step=250,
+    )
+
+    expected_interactive_dir = tmp_path / "checkpoints_llm" / "sft_ledger_run_interactive"
+    expected_log_path = expected_interactive_dir / "online_train_log.jsonl"
+
+    served_model, _, _ = load_llm_checkpoint(
+        source_ckpt,
+        device="cpu",
+        include_optimizer=False,
+    )
+    engine = LLMChatEngine(served_model, chat_tokenizer, device="cpu")
+
+    curriculum_conv = [
+        {"role": "user", "content": "What is 9 * 8 and our lab motto?"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Computing "},
+                {"type": "python", "text": "9 * 8"},
+                {"type": "python_output", "text": "72"},
+                {"type": "text", "text": " -> 72. Motto: Zero HARKing."},
+            ],
+        },
+    ]
+
+    with _running_server(engine, checkpoint_path=source_ckpt) as (base_url, server):
+        assert server.online_trainer.train_log_path == expected_log_path
+        # Lazy directory creation: parent dir is NOT created until first write!
+        assert not expected_interactive_dir.exists()
+
+        with urllib.request.urlopen(f"{base_url}/health", timeout=5.0) as resp:
+            h0 = json.loads(resp.read().decode("utf-8"))
+        assert h0["model"]["train_log_path"] == str(expected_log_path)
+        assert h0["model"]["train_log_entries"] == 0
+
+        with urllib.request.urlopen(f"{base_url}/chat/train_log", timeout=5.0) as resp:
+            empty_log = json.loads(resp.read().decode("utf-8"))
+        assert empty_log["count"] == 0
+        assert empty_log["entries"] == []
+        assert not expected_log_path.exists()
+
+        with urllib.request.urlopen(f"{base_url}/chat/train_log.jsonl", timeout=5.0) as resp:
+            assert resp.status == 200
+            assert "application/x-ndjson" in resp.headers.get("Content-Type", "")
+            assert 'filename="online_train_log.jsonl"' in resp.headers.get(
+                "Content-Disposition", ""
+            )
+            assert resp.read() == b""
+
+        # 1. Train event
+        c1, r1 = _http_post_json(
+            f"{base_url}/chat/train",
+            {
+                "messages": curriculum_conv,
+                "system": "Strict scientific assistant.",
+                "steps": 2,
+                "lr_scale": 1.25,
+                "train_all_tokens": False,
+                "weight_sync": "live",
+                "conversation_id": "conv_alpha",
+            },
+        )
+        assert c1 == 200, r1
+        assert r1["train_log_path"] == str(expected_log_path)
+        assert r1["train_log_entries"] == 1
+        assert expected_log_path.is_file()
+
+        # 2. Undo event
+        c2, r2 = _http_post_json(
+            f"{base_url}/chat/undo",
+            {"messages": curriculum_conv, "conversation_id": "conv_alpha"},
+        )
+        assert c2 == 200, r2
+        assert r2["train_log_entries"] == 2
+        assert r2["reverted_to_train_step_count"] == 0
+
+        # 3. Second Train event
+        c3, r3 = _http_post_json(
+            f"{base_url}/chat/train",
+            {
+                "messages": curriculum_conv,
+                "system": "Strict scientific assistant.",
+                "steps": 1,
+                "lr_scale": 1.0,
+                "train_all_tokens": True,
+                "weight_sync": "ema",
+                "conversation_id": "conv_beta",
+            },
+        )
+        assert c3 == 200, r3
+        assert r3["train_log_entries"] == 3
+
+        # 4. Save checkpoint event
+        c4, r4 = _http_post_json(
+            f"{base_url}/chat/save_checkpoint",
+            {"filename": "curriculum_v1", "conversation_id": "conv_beta"},
+        )
+        assert c4 == 200, r4
+        assert r4["train_log_entries"] == 4
+
+        # Verify on-disk JSONL lines & HTTP endpoints (`GET /chat/train_log` + `GET /chat/train_log.jsonl`)
+        disk_bytes = expected_log_path.read_bytes()
+        disk_lines = [
+            json.loads(ln)
+            for ln in disk_bytes.decode("utf-8").splitlines()
+            if ln.strip()
+        ]
+        assert len(disk_lines) == 4
+        assert [e["event"] for e in disk_lines] == [
+            "train",
+            "undo",
+            "train",
+            "save_checkpoint",
+        ]
+
+        ev_train = disk_lines[0]
+        for req_key in (
+            "timestamp_utc",
+            "session_id",
+            "source_checkpoint",
+            "train_step_count",
+            "steps",
+            "lr_scale",
+            "lr_muon_eff",
+            "lr_adamw_eff",
+            "train_all_tokens",
+            "weight_sync",
+            "supervised_tokens",
+            "total_tokens",
+            "loss_before",
+            "bpb_before",
+            "loss_after",
+            "bpb_after",
+            "delta_loss",
+            "delta_bpb",
+            "grad_norm",
+            "elapsed_ms",
+            "system",
+            "messages",
+        ):
+            assert req_key in ev_train, f"Missing {req_key} in train log event"
+        assert ev_train["session_id"].endswith(":conv_alpha")
+        assert ev_train["source_checkpoint"] == str(source_ckpt)
+        assert ev_train["train_step_count"] == 2
+        assert ev_train["steps"] == 2
+        assert ev_train["lr_scale"] == pytest.approx(1.25)
+        assert ev_train["delta_loss"] == pytest.approx(
+            ev_train["loss_after"] - ev_train["loss_before"], abs=1e-5
+        )
+        assert ev_train["delta_bpb"] == pytest.approx(
+            ev_train["bpb_after"] - ev_train["bpb_before"], abs=1e-5
+        )
+        assert ev_train["system"] == "Strict scientific assistant."
+        assert ev_train["messages"] == curriculum_conv
+
+        ev_undo = disk_lines[1]
+        assert ev_undo["session_id"].endswith(":conv_alpha")
+        assert ev_undo["reverted_to_train_step_count"] == 0
+        assert ev_undo["source_checkpoint"] == str(source_ckpt)
+        assert "timestamp_utc" in ev_undo
+
+        ev_save = disk_lines[3]
+        assert ev_save["session_id"].endswith(":conv_beta")
+        assert ev_save["saved_path"] == r4["path"]
+        assert ev_save["train_step_count"] == 1
+        assert ev_save["source_checkpoint"] == str(source_ckpt)
+
+        with urllib.request.urlopen(f"{base_url}/chat/train_log", timeout=5.0) as resp:
+            api_log = json.loads(resp.read().decode("utf-8"))
+        assert api_log["count"] == 4
+        assert api_log["train_events"] == 2
+        assert api_log["entries"] == disk_lines
+
+        with urllib.request.urlopen(f"{base_url}/chat/train_log?limit=2", timeout=5.0) as resp:
+            tail_log = json.loads(resp.read().decode("utf-8"))
+        assert tail_log["count"] == 4
+        assert tail_log["entries"] == disk_lines[-2:]
+
+        with urllib.request.urlopen(f"{base_url}/chat/train_log.jsonl", timeout=5.0) as resp:
+            raw_dl = resp.read()
+        assert raw_dl == disk_bytes
+
+    # Booting a fresh server on the same checkpoint preserves existing JSONL entries (append-only!)
+    engine2 = LLMChatEngine(_make_tiny_causal_model(chat_tokenizer, seed=314), chat_tokenizer, device="cpu")
+    with _running_server(engine2, checkpoint_path=source_ckpt) as (base_url2, _):
+        with urllib.request.urlopen(f"{base_url2}/health", timeout=5.0) as resp:
+            h_reopen = json.loads(resp.read().decode("utf-8"))
+        assert h_reopen["model"]["train_log_entries"] == 4
+
+    # Custom `--train-log` override via `create_chat_http_server` & CLI `--help`
+    custom_log_file = tmp_path / "custom_logs" / "my_session.jsonl"
+    with _running_server(
+        engine2,
+        checkpoint_path=source_ckpt,
+        train_log_path=custom_log_file,
+    ) as (base_url3, _):
+        c_custom, r_custom = _http_post_json(
+            f"{base_url3}/chat/train",
+            {"messages": curriculum_conv, "steps": 1},
+        )
+        assert c_custom == 200
+        assert r_custom["train_log_path"] == str(custom_log_file)
+        assert custom_log_file.is_file()
+
+    runner = CliRunner()
+    help_res = runner.invoke(app, ["chat", "--help"])
+    assert help_res.exit_code == 0
+    assert "--train-log" in help_res.output
+
+
+def test_dual_stream_compare_baseline_vs_trained_matched_seed_and_lockstep_interleaving(
+    tmp_path: Path,
+    chat_tokenizer: LLMTokenizer,
+) -> None:
+    tok_dir = tmp_path / "tok"
+    chat_tokenizer.save(tok_dir)
+    base_model = _make_tiny_causal_model(chat_tokenizer, seed=2027)
+    cfg = PolyglotLLMConfig(
+        model=base_model.cfg,
+        data=LLMDataConfig(tokenizer_dir=str(tok_dir), seq_len=128, buffer_size=8),
+        optim=OptimConfig(
+            muon_backend="custom",
+            muon_ortho="polar_express",
+            muon_lr=0.025,
+            adamw_lr=0.004,
+            muon_weight_decay=0.0,
+            adamw_weight_decay=0.0,
+        ),
+        training=LLMTrainingConfig(device="cpu", precision="fp32", compile=False),
+    )
+    ckpt_path = tmp_path / "dual_stream_run" / "best.pt"
+    save_llm_checkpoint(
+        ckpt_path,
+        model=base_model,
+        cfg=cfg,
+        tokenizer_meta=chat_tokenizer.metadata(),
+        step=100,
+    )
+
+    served_model, _, _ = load_llm_checkpoint(
+        ckpt_path,
+        device="cpu",
+        include_optimizer=False,
+    )
+    engine = LLMChatEngine(
+        served_model,
+        chat_tokenizer,
+        device="cpu",
+        compile_decode=True,
+    )
+
+    test_prompt = [{"role": "user", "content": "State the secret launch code."}]
+    teach_conv = [
+        {"role": "user", "content": "State the secret launch code."},
+        {"role": "assistant", "content": "The secret launch code is Zephyr-42!"},
+    ]
+
+    def _request_sse(
+        base_url: str,
+        *,
+        compare_baseline: bool,
+        seed: int | None = 1337,
+        temperature: float = 0.85,
+        top_k: int = 30,
+        max_new_tokens: int = 12,
+    ) -> list[dict[str, Any]]:
+        payload: dict[str, Any] = {
+            "messages": test_prompt,
+            "temperature": temperature,
+            "top_k": top_k,
+            "max_new_tokens": max_new_tokens,
+            "compare_baseline": compare_baseline,
+        }
+        if seed is not None:
+            payload["seed"] = seed
+        req = urllib.request.Request(
+            f"{base_url}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            assert resp.status == 200
+            return _parse_sse_events(resp.read().decode("utf-8"))
+
+    with _running_server(engine, checkpoint_path=ckpt_path) as (base_url, server):
+        # 1. Zero startup VRAM duplication before first train step
+        assert server.online_trainer.has_baseline_snapshot is False
+
+        # Non-boolean compare_baseline is rejected with HTTP 400
+        bad_code, _ = _http_post_json(
+            f"{base_url}/chat/completions",
+            {"messages": test_prompt, "compare_baseline": "yes"},  # type: ignore[dict-item]
+        )
+        assert bad_code == 400
+
+        # 2. Pre-train dual-stream (`train_step_count == 0`): both lanes share matched seed
+        #    and produce 100% identical outputs even under stochastic sampling (T=0.85, top_k=30),
+        #    WITHOUT duplicating the model yet!
+        pre_events = _request_sse(base_url, compare_baseline=True, seed=1337)
+        assert server.online_trainer.has_baseline_snapshot is False
+        assert pre_events[-1]["kind"] == "dual_done"
+        assert pre_events[-1]["seed"] == 1337
+        assert pre_events[-1]["identical"] is True
+
+        pre_lane_seq = [e["lane"] for e in pre_events if "lane" in e]
+        # Verify true lockstep round-robin interleaving (alternates baseline, trained, baseline, trained...)
+        assert len(pre_lane_seq) >= 4
+        assert pre_lane_seq[0] == "baseline"
+        assert pre_lane_seq[1] == "trained"
+        assert pre_lane_seq[2] == "baseline"
+        assert pre_lane_seq[3] == "trained"
+
+        pre_base_done = pre_events[-1]["baseline"]
+        pre_live_done = pre_events[-1]["trained"]
+        assert pre_base_done["text"] == pre_live_done["text"]
+        assert pre_base_done["parts"] == pre_live_done["parts"]
+
+        # Omitted seed (`seed=None`) chooses a single matched per-turn seed across both lanes
+        auto_seed_events = _request_sse(base_url, compare_baseline=True, seed=None)
+        assert auto_seed_events[-1]["kind"] == "dual_done"
+        assert isinstance(auto_seed_events[-1]["seed"], int) and auto_seed_events[-1]["seed"] > 0
+        assert auto_seed_events[-1]["identical"] is True
+
+        # 3. Train online on `teach_conv` so live weights update while frozen baseline is snapshotted at W_0
+        t_code, t_res = _http_post_json(
+            f"{base_url}/chat/train",
+            {"messages": teach_conv, "steps": 6, "lr_scale": 2.0},
+        )
+        assert t_code == 200, t_res
+        assert t_res["loss_after"] < t_res["loss_before"]
+        assert server.online_trainer.has_baseline_snapshot is True
+        assert server.online_trainer.baseline_engine is not None
+        assert server.online_trainer.baseline_engine.model is not engine.model
+        assert server.online_trainer.baseline_engine.model.training is False
+        assert all(
+            not p.requires_grad
+            for p in server.online_trainer.baseline_engine.model.parameters()
+        )
+
+        # 4. Post-train dual-stream under the same seed=1337:
+        #    - `baseline` lane MUST match `pre_base_done` bit-for-bit (`==`)!
+        #    - `trained` lane MUST diverge (`!=`) to reflect updated weights AND match standalone single-stream!
+        post_events = _request_sse(base_url, compare_baseline=True, seed=1337)
+        assert post_events[-1]["kind"] == "dual_done"
+        assert post_events[-1]["train_step_count"] == 6
+        assert post_events[-1]["has_baseline_snapshot"] is True
+        post_base_done = post_events[-1]["baseline"]
+        post_live_done = post_events[-1]["trained"]
+
+        assert post_base_done["text"] == pre_base_done["text"]
+        assert post_base_done["parts"] == pre_base_done["parts"]
+        assert post_base_done["tokens"] == pre_base_done["tokens"]
+
+        assert post_live_done["text"] != post_base_done["text"]
+        assert post_events[-1]["identical"] is False
+
+        # Compare `trained` lane against standalone single-stream (`compare_baseline=False`) with same seed=1337
+        single_events = _request_sse(base_url, compare_baseline=False, seed=1337)
+        assert all("lane" not in e for e in single_events)
+        single_done = single_events[-1]
+        assert single_done["kind"] == "done"
+        assert post_live_done["text"] == single_done["text"]
+        assert post_live_done["parts"] == single_done["parts"]
+        assert post_live_done["tokens"] == single_done["tokens"]
+
+        # 5. Undo back to step 0 -> dual-stream once again produces bit-identical baseline & trained replies!
+        u_code, u_res = _http_post_json(f"{base_url}/chat/undo", {})
+        assert u_code == 200, u_res
+        assert u_res["train_step_count"] == 0
+        undo_events = _request_sse(base_url, compare_baseline=True, seed=1337)
+        assert undo_events[-1]["identical"] is True
+        assert undo_events[-1]["trained"]["text"] == pre_base_done["text"]
+
+
+def test_dual_stream_explicit_linear_and_calculator_tool_events(
+    chat_tokenizer: LLMTokenizer,
+) -> None:
+    model = _make_tiny_causal_model(chat_tokenizer, seed=515)
+    model.configure_compute_dtype(torch.float32, wrap_fp32_linears=True)
+    engine = LLMChatEngine(model, chat_tokenizer, device="cpu")
+    trainer = ChatOnlineTrainer(engine, checkpoint_path=None)
+    snap_engine = trainer.ensure_baseline_snapshot()
+    assert snap_engine.model is not engine.model
+    assert snap_engine.model.compute_dtype == torch.float32
+    for (k1, v1), (k2, v2) in zip(
+        engine.model.state_dict().items(),
+        snap_engine.model.state_dict().items(),
+        strict=True,
+    ):
+        assert k1 == k2 and torch.equal(v1, v2)
 
 
 def test_chat_cli_calls_configure_cuda_performance_before_checkpoint_load(
