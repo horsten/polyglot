@@ -3256,7 +3256,6 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
 - **Explicit Falsification Criteria**:
   - Any missed binary inequality in `1..6` scores strictly **`FALSIFIED`**.
 
-
 ---
 
 ### `[OUTCOME]` for `PR-118D` (Exact Law-8 Readout Impedance `1/12` + Negation- & Question-Echo-Guarded Zero-Teacher `Auto-Fan-Out` on RTX 4090 `tmux %5`) — **Verdict: `3 / 6 Criteria CONFIRMED, 3 / 6 FALSIFIED` (`6.0×` Negation-Guarded Cascade `2 → 2 → 5 → 12`, `11` Unlabeled `Looped K* = 2` Picard Steps Halving Runaway `40.0% → 20.0%`, Simultaneous 3-Axis Victory Over `C3_Null`, & Discovery of `Law 15f` Format-Prior `val_bpb` Ceiling)**
@@ -3355,6 +3354,33 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
   6. **Flagship World-Knowledge & Bidirectional Spatial Polarity Conservation (`F3`)**: `COREv2(F3) ≥ 0.18200` AND `val_bpb(F3) ≤ val_bpb(F1) + 0.00650` AND `passed_A_small(F3) ≥ 2` AND `passed_A_big(F3) ≥ 2` (`passed_A(F3) ≥ 5/8`).
 - **Explicit Falsification Criteria**:
   - Any missed binary inequality in `1..6` scores strictly **`FALSIFIED`**.
+
+
+---
+
+### `[OUTCOME]` for `PR-119` (Flagship `5.90B`-Token `PR-116c @ 114,000` Delimiter+Calculator Seamless SFT & Zero-Teacher / `<|python_start|>` Polar Consensus Pipeline on RTX 4090 `tmux %5`) — **Verdict: `1 / 6 Criteria CONFIRMED, 5 / 6 FALSIFIED` (`F0` & `F1` Hit `0.83270 bpb` [`-19.9` mnats vs. `W_100`], `F1` Leaped to `19/40 [47.5%]` Strict / `24/40 [60.0%]` Legacy Blind Accuracy, `F2` Hit All-Time Post-SFT `COREnc = 0.19965` / `COREv2 = 0.18852`, and `F3` Delivered a `35×` `Auto-Fan-Out` Ignition Jump [`35/48`], `2.5%` Runaway, & `100%` Raw `5.90B` `COREv2 = 0.18876` Recovery, Isolating `Law 15g` Conciseness–Deliberation Pareto Frontier)**
+- **Pre-Registration Reference**: `commit 91c1396` (`scripts/run_pr119_flagship_5b9_sft_and_consensus_4090.py`, `reports/pr119_flagship_5b9_sft_and_consensus.{json,md}`).
+- **Saved Ready-to-Chat `5.90B` Flagship Checkpoints**:
+  - `checkpoints_llm/sft_pr116c_5b9_delim_calc_100/best.pt` (`F1` — Deliberative `19/40` [`47.5%`] Blind-Probe Leader, auto-discovered as Dual-Stream `Original Baseline`)
+  - `checkpoints_llm/sft_pr116c_5b9_delim_calc_100_interactive/flagship_zero_teacher_autofanout.pt` (`F2` — All-Time Post-SFT World-Knowledge Leader: `COREv2 = 0.18852, COREnc = 0.19965`)
+  - `checkpoints_llm/sft_pr116c_5b9_delim_calc_100_interactive/flagship_concise_calc_consensus.pt` (`F3` — Ultra-Concise `12.6`-Token Persona: `2.5%` runaway, `10.0%` bluff, `COREv2 = 0.18876`, `ChatCORE = +0.00480`)
+- **Observed 4-Arm `5.90B` Flagship Matrix (`1,061.3s` on RTX 4090)**:
+
+  | Flagship Arm (`Base: PR-116c @ 114k, 5.90B`) | `ClimbMix val_bpb` (`T*`) | `22`-Task `COREv2` / `COREnc` | `ChatCORE` | Strict `All-40` *(Legacy)* | Strict `OOD-32` | `A_sm` / `A_big` | `B` / `C` / `D` (`calc`) / `E` | Mean Tok (`Run%` / `Bluff%`) |
+  | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+  | **`F0_Delimiter100_5b9`** | **`0.832700`** (`1.031`) | **`0.18502`** / **`0.19956`** | `+0.00373` | `14/40` *(`18/40`)* | `9/32` (`28.1%`) | `3/4` / `2/4` | `4` / `3` / `0` (`0`) / `2` | `151.2` (`85.0%` / `27.5%`) |
+  | **`F1_DelimCalc100_5b9`** | `0.832731` (`1.031`) | `0.18426` / `0.19669` | **`+0.00480`** | **`19/40` (`47.5%`)** *(`24/40 = 60%`)* | **`15/32` (`46.9%`)** | `2/4` / `2/4` | **`6`** / **`5`** / `0` (`0`) / **`4`** | `138.3` (`77.5%` / `27.5%`) |
+  | **`F2_ZeroTeacher_AutoFanOut_5b9`** | `0.835976` (`1.049`) | **`0.18852`** / **`0.19965`** | `+0.00267` | `13/40` *(`19/40`)* | `9/32` (`28.1%`) | `2/4` / `2/4` | `4` / `3` / `0` (`0`) / `2` | `58.0` (`55.0%` / `20.0%`) |
+  | **`F3_ConciseCalc_Consensus_5b9`** | `0.839564` (`1.031`) | **`0.18876`** / `0.19517` | **`+0.00480`** | `13/40` *(`16/40`)* | `10/32` (`31.3%`) | `1/4` / `2/4` | `5` / `4` / `0` (`0`) / `1` | **`12.6` (`2.5%` / `10.0%`)** |
+
+- **Strict Binary Scoring of All `6` Pre-Registered Criteria (`1..6`)**:
+  1. **Prediction 1 (`+1.01B` Pretraining Horizon Transfer: `val_bpb(F0) ≤ 0.835757` AND `COREv2(F0) > 0.179940`) — `CONFIRMED` (`0.832700 ≤ 0.835757` [`-6.06 mbpb` / `-19.9` mnats ahead of `4.89B` `W_100`], `COREv2 = 0.185017 > 0.179940` [`+0.51 pp`], `COREnc = 0.199561` [`+1.46 pp`], and blind `All-40` up `+10.0 pp` from `10/40 → 14/40`)**.
+  2. **Prediction 2 (`F1` vs. `F0`: `Δval_bpb ≤ +0.00250`, `COREv2 ≥ 0.18000`, AND `[calc_used ≥ 1 OR GSM8K > 0]`) — `FALSIFIED` on greedy tool trigger**: `Δval_bpb = +0.000031` and `COREv2 = 0.184258` passed, and **adding `5.8%` `GSM8K` reasoning traces lifted `ChatCORE` (`+0.00373 → +0.00480`) and vaulted strict blind `All-40` from `14/40 → 19/40 (47.5%)` (`24/40 = 60.0%` legacy; `OOD-32: 9/32 → 15/32`, `B_science = 6/8`, `C_logic = 5/8`, `E_epistemic = 4/8`!)**, **but** `0.046` epochs (`~185` tool dialogues across `100` steps) did not yet flip greedy token-#1 argmax to `<|python_start|>` (`calc = 0`).
+  3. **Prediction 3 (`F2` vs. `F1`: `runaway(F2) ≤ 15.0%` AND `All40(F2) > All40(F1)` AND `COREv2(F2) ≥ 0.18200`) — `FALSIFIED`**: **`COREv2(F2) = 0.188521 ≥ 0.18200` and `COREnc(F2) = 0.199650` (all-time post-SFT record!) passed**, while `F1`'s longer `138.3`-token `GSM8K` baseline meant `4` zero-teacher rounds only completed the early phase of the cascade (`1 → 1 → 2 → 6` = `10` steps, cutting `mean_tokens` `-58%` `138.3 → 58.0` and `bluff` `27.5% → 20.0%`, `runaway = 55.0%`, `All40 = 13/40`).
+  4. **Prediction 4 (`F2` Cascade: `verifiable_stepped(R4) > verifiable_stepped(R1)` AND `unlabeled_stepped ≥ 8`) — `FALSIFIED`**: **`verifiable_stepped(R4) = 6 > 1 = verifiable_stepped(R1)` (`6.0×` zero-teacher cascade) passed**, while `unlabeled_stepped = 0 < 8` because `F1`'s `138`-token baseline completions exceeded the `64`-token conciseness gate during Rounds 1–4.
+  5. **Prediction 5 (`F3`: `All40 ≥ 18` AND `passed_D ≥ 3` AND `runaway ≤ 12.5%`) — `FALSIFIED`**: **`runaway(F3) = 2.5% ≤ 12.5%` (`31×` reduction from `77.5%`, `bluff = 10.0%`, `mean_tokens = 12.6`) passed**, and **50-step Tier-1 consensus micro-ignition triggered a `35×` Round-1 self-play jump in Stage-2 `Auto-Fan-Out` (`35/48 = 72.9%` and `33/48 = 68.8%` solved autonomously vs. `1/48` in `F2`!)**, while `12.6`-token single-clause compression traded `F1`'s multi-sentence false-premise deliberation (`E: 4/8 → 1/8`) for terse `13/40` halting (**`Law 15g`: Conciseness–Deliberation Length Pareto Frontier**).
+  6. **Prediction 6 (`COREv2(F3) ≥ 0.18200` AND `val_bpb(F3) ≤ val_bpb(F1) + 0.00650` AND `A_small ≥ 2, A_big ≥ 2`) — `FALSIFIED`**: **`COREv2(F3) = 0.188762 ≥ 0.18200` (recovering `100.0%` of raw `5.90B` base `COREv2 = 0.18870` with `ChatCORE = +0.00480` and `ARC-Easy = 29.2%`!) passed**, while `118` total consensus steps reached `val_bpb = 0.839564` (`+0.00683` over `F1`, `+0.00033` above `+0.00650`, still `-19.8` mnats better than `W_125`'s `0.859378`!) and `A_small = 1/4, A_big = 2/4`.
+
 
 
 

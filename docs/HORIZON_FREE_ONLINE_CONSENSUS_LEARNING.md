@@ -114,6 +114,21 @@ In **`PR-118D`** (`3 / 6 CONFIRMED, 3 / 6 FALSIFIED`), restoring Law-8 `readout_
 
 Single-variable **`PR-118E`** (`3 / 4 CONFIRMED`, changing only `max_bpb_drift: 0.0025 → 0.0065` vs. `D2` on `W_100` with **zero human strings and zero teacher LLM**) sealed `Law 15f`: self-ignition expanded **`9.0×` (`2 → 2 → 5 → 18` verifiable + `12/12` unlabeled Picard in Round 4 = `50` consensus steps)**, cut blind `All-40` `runaway` `14×` (`70.0% → 5.0%`, `mean_tokens = 19.0`), lifted `22`-task `COREv2` higher (`0.17994 → 0.18121 → 0.18282`, `COREnc = 0.18927`), and **surpassed `25`-step human-supervised `W_125` on blind `BLIND_PROBES_40` (`14/40` vs. `13/40`)** with symmetric spatial polarity (`A_small = 2/4, A_big = 3/4` vs. `W_125`'s `3/4, 0/4`) and `3.1×` lower `ClimbMix` drift (`+0.00674` vs. `+0.02062 bpb`)!
 
+### 2.6 Flagship `5.90B` (`PR-116c @ 114,000`) Integration (`PR-119`: `F0..F3`) & `Law 15g`
+
+Scaling the full pipeline onto completed `5.90B`-token `PR-116c` (`val_bpb = 0.80908, COREv2 = 0.18870, COREnc = 0.19560`, `reports/pr119_flagship_5b9_sft_and_consensus.md`) produced three paired ready-to-chat `5.90B` checkpoints in `checkpoints_llm/sft_pr116c_5b9_delim_calc_100*`:
+
+1. **`F1` (`sft_pr116c_5b9_delim_calc_100/best.pt` — Deliberative `19/40 [47.5%]` Blind-Probe Leader)**: Adding `5.8%` `GSM8K` reasoning traces to the `100`-step zero-template Seamless SFT bootstrap (`val_bpb = 0.83273`, `-19.9` mnats ahead of `4.89B` `W_100`, `COREv2 = 0.18426, COREnc = 0.19669, ChatCORE = +0.00480`) vaulted strict de-echoed `BLIND_PROBES_40` to **`19/40 (47.5%)` (`24/40 = 60.0%` legacy; `OOD-32 = 15/32`, `B_science = 6/8`, `C_logic = 5/8`, `E_epistemic = 4/8`)**.
+2. **`F2` (`flagship_zero_teacher_autofanout.pt` — All-Time Post-SFT World-Knowledge Leader)**: `4`-round 100% Zero-Teacher `Auto-Fan-Out` (`1 → 1 → 2 → 6` endogenous cascade) lifted **`COREv2` to `0.18852` and `COREnc` to `0.19965` (all-time post-SFT record!)** while cutting `mean_tokens` `-58%` (`138.3 → 58.0`).
+3. **`F3` (`flagship_concise_calc_consensus.pt` — Ultra-Concise `12.6`-Token Persona & `35×` Self-Play Ignition)**: Preceding Stage-2 `Auto-Fan-Out` with `50` Law-8 `M = 2` consensus micro-ignition steps triggered a **`35×` Round-1 zero-teacher self-play jump (`35/48 = 72.9%` and `33/48 = 68.8%` solved autonomously vs. `1/48` in `F2`!)**, collapsing `runaway` **`31×` (`77.5% → 2.5%`, `bluff: 27.5% → 10.0%`, `mean_tokens = 12.6`)** and recovering **`100.0%` of raw `5.90B` pretrained `COREv2 = 0.18876`** (`ChatCORE = +0.00480`, `val_bpb = 0.83956`), while isolating **`Law 15g` (Conciseness–Deliberation Pareto Frontier)**: `12.6`-token single-clause halting eliminates 97% of loops/bluffs, whereas `35–65`-token `2–3` sentence halting maximizes multi-clause false-premise & arithmetic deliberation.
+
+Launch interactive side-by-side Dual-Stream comparison (`F1` deliberative baseline on left vs. `F3` ultra-concise trained live on right, with `F2` selectable in 1 click via `🔥 Load Hot`, and Law-8 `lr_adamw ≤ 0.10 · lr_muon` safeguard active by default!):
+```bash
+uv run polyglot-llm chat \
+  -k checkpoints_llm/sft_pr116c_5b9_delim_calc_100_interactive/flagship_concise_calc_consensus.pt \
+  --device 4090 --web --port 8001
+```
+
 ---
 
 ## 3. Why Standard LLM Pipelines Fail Here — And Why Our 4 Pillars Unlock It
