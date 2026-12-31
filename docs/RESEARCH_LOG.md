@@ -3156,3 +3156,60 @@ Per independent cross-model peer review (`Review 02`, `d9cb3c05-340f-4742-87e6-4
   - Any missed binary inequality in `1..7b` scores strictly **`FALSIFIED`**.
 
 
+---
+
+### `[OUTCOME]` for `PR-118B` (7-Arm Single-Variable Online Optimizer, Law-8 Readout Impedance, Multi-Seed Pre-Polar Consensus, Polarity-Symmetry & `<|python_start|>` Calculator Ablation on RTX 4090 `tmux %5`) — **Verdict: `2 / 8 Sub-Criteria CONFIRMED, 6 / 8 FALSIFIED` (`B2` Achieved `-0.00149 bpb` Negative Pretraining Forgetting & `#1` `COREv2 = 0.18385` While Iso-Frobenius `Pure AdamW` `B6` Suffered `+0.71324 bpb` / `-10.74 pp COREv2` Catastrophic Collapse; Isolating `Law 15d` Action-Depth & Special-Token Bootstrap Threshold)**
+- **Pre-Registration Reference**: `commit 3a8e38b` (`scripts/run_pr118b_optimizer_and_consensus_laws_4090.py`, `reports/pr118b_optimizer_and_consensus_laws.{json,md}`, saved `checkpoints_llm/pr118b_b2_impedance_matched_consensus/best.pt`).
+- **Observed 7-Arm Quantitative Matrix (`K = 25` Steps From `W_100` on RTX 4090, `807.9s`)**:
+
+  | Arm | `ClimbMix val_bpb` (`Δbpb` vs `B0`) | `T*` | `22`-Task `COREv2` / `COREnc` | `ChatCORE` | Strict `All-40` (`Legacy`) | Strict `OOD-32` | `A_sm` / `A_big` | `B` / `C` / `D` (`calc`) / `E` | Mean Tok (`Run%`) | `‖ΔE‖_F` / `‖ΔW_tr‖_F` | Mean `gnorm` (`Loss Δ`) |
+  | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+  | `B0_W100_Control` | `0.838757` (`+0.00000`) | `1.0351` | `0.17994` / `0.18496` | `+0.00373` | `10/40` (`18/40`) | `7/32` | `2/4` / `1/4` | `4` / `3` / `0` (`0`) / `0` | `126.5` (`70.0%`) | `0.503`* / `1.251`* | — |
+  | `B1_HotReadout_Unmatched` | `0.862616` (`+0.02386`) | `1.0442` | `0.17575` / `0.19068` | `+0.00373` | **`14/40`** (`14/40`) | **`10/32`** | `2/4` / `2/4` | `5` / `4` / `0` (`0`) / `1` | `10.6` (`0.0%`) | `4.095` / `1.516` | `310.9` (`2.01→1.83`) |
+  | **`B2_ImpedanceMatched_Consensus`** | **`0.837271` (`-0.00149`!)** | **`1.0296`** | **`0.18385`** / **`0.19007`** | `+0.00373` | `13/40` (`18/40`) | `8/32` | `2/4` / **`3/4`** | `5` / `3` / `0` (`0`) / `0` | `32.1` (`25.0%`) | `0.611` / `1.467` | **`376.9`** (`2.28→2.22`) |
+  | `B3_FrozenReadout_TrunkOnly` | `0.837215` (`-0.00154`) | `1.0301` | `0.18300` / `0.18839` | `+0.00373` | `12/40` (`18/40`) | `8/32` | `2/4` / `2/4` | `4` / `3` / `0` (`0`) / `1` | `57.3` (`40.0%`) | `0.503`* / `1.467` | `376.8` (`2.28→2.22`) |
+  | `B4_SingleSeed_M1` | `0.837094` (`-0.00166`) | `1.0289` | `0.18085` / `0.18700` | `+0.00373` | **`14/40`** (`19/40`) | `9/32` | `2/4` / **`3/4`** | `5` / `3` / `0` (`0`) / `1` | `34.3` (`25.0%`) | `0.616` / `1.464` | `460.9` (`2.33→2.26`) |
+  | `B5_NoTorch_IsotropicMuon` | `0.837083` (`-0.00167`) | `1.0284` | `0.18311` / `0.18910` | `+0.00373` | `12/40` (`17/40`) | `7/32` | `2/4` / **`3/4`** | `4` / `3` / `0` (`0`) / `0` | `31.2` (`20.0%`) | `0.612` / `1.464` | `377.7` (`2.28→2.21`) |
+  | **`B6_PureAdamW_AllParams`** | **`1.551999` (`+0.71324`!!)** | `1.0052` | **`0.07257`** / **`0.09241`** | **`-0.01333`** | `13/40` (`13/40`) | `8/32` | `3/4` / `2/4` | `5` / `2` / `0` (`0`) / `1` | `21.1` (`5.0%`) | `0.917` / **`1.600`** | `235.6` (`2.28→1.39`) |
+
+  *(`*` Note: `0.503 / 1.251` on `B0` & `B3` is the exact `||BF16(W_100) - FP32(W_100)||_F` baseline quantization floor.)*
+
+- **Strict Binary Scoring of All `8` Pre-Registered Sub-Criteria (`1, 2, 3, 4, 5, 6, 7a, 7b`)**:
+  1. **Prediction 1 (Law 15a — Readout Impedance Slashes `ClimbMix` Forgetting `≥ 75%`, `Δval_bpb(B2) ≤ +0.00200`, `COREv2(B2) ≥ 0.17644`) — `CONFIRMED`**: `B1` drifted `+0.023859 bpb`, whereas **`B2` (`readout_lr_mult = 1/12`, `lr_adamw / lr_muon = 0.10`) achieved `-0.001486 bpb` negative forgetting (`0.838757 → 0.837271`, `-4.91` mnats!) and lifted `22`-task `COREv2` by `+0.39 pp` to `0.183845` (`#1` across all 7 arms; `COREnc = 0.190073`, `+0.51 pp`)**!
+  2. **Prediction 2 (`passed_All40(B2) ≥ 22` AND `passed_OOD32(B2) ≥ 16`) — `FALSIFIED` (`13/40` vs. `10/40` on `B0`, `8/32` vs. `7/32`)**: `1` single step/problem (`K = 25` total across 4 domains) lowered curriculum loss by only `-0.061` nats (`2.284 → 2.223` vs. `2.81 → 0.53` nats across `6–8` repeated skill steps in `online_train_log.jsonl`), isolating **`Law 15d` (Minimum-Action Commitment Threshold)**.
+  3. **Prediction 3 (`passed_A_big(B2) ≥ 3/4` AND `passed_A_small(B2) ≥ 3/4`) — `FALSIFIED` (`A_big = 3/4` [`75.0%` — rescued from `1/4` on `B0` and `0/4` on `W_125`!], while `A_small = 2/4` missed `3/4` by `1` probe under `1` step/problem)**.
+  4. **Prediction 4 (`passed_D(B2) ≥ 4/8` AND `ChatCORE(B2) ≥ +0.01373`) — `FALSIFIED` (`passed_D = 0/8`, `calc = 0`, `ChatCORE = +0.00373`)**: *Exact First-Principles Proof*: `configs/sft_delimiter_bootstrap_seamless.yaml` contained **`0` `<|python_start|>` conversations**, leaving `<|python_start|>` at untrained random-init log-prob `-10.4` nats; `5` steps at $\eta_{\text{AdamW}} = 1.38\times 10^{-5}$ obey the hard upper bound $|\Delta z_{\text{<|python\_start|>}}| \le 5 \times 1024 \times 1.38\times 10^{-5} = 0.071$ logits (`< 1%` of the `~8`-logit ignition barrier, mandating `~5%` calculator-delimiter inclusion in the `100`-step SFT bootstrap for `PR-119`).
+  5. **Prediction 5 (`runaway(B2) ≤ 20.0%` AND `[runaway(B2) < runaway(B3) OR All40(B2) > All40(B3)]`) — `FALSIFIED` (`B2` beat `B3_FrozenReadout` on BOTH `runaway` [`25.0% < 40.0%`] and `All40` [`13 > 12`], cutting `B0`'s `70.0%` runaway by `-45.0 pp`, but missed `≤ 20.0%` by `2/40` probes under `1` step/problem)**.
+  6. **Prediction 6 (`mean_gnorm(B2) < mean_gnorm(B4)` AND `All40(B2) ≥ All40(B4)` AND ...) — `FALSIFIED` (`mean_gnorm: 376.91 < 460.87` [`-18.2%` phrasing-noise cancellation!] and `22`-task `COREv2: 0.183845 > 0.180848` [`+0.30 pp`!], while `All40` scored `13/40` vs. `14/40`)**.
+  7. **Prediction 7a (`val_bpb(B5_NoTorch) > val_bpb(B2)` OR `COREv2(B5_NoTorch) < COREv2(B2)`) — `CONFIRMED` (`COREv2(B5) = 0.183111 < 0.183845 = COREv2(B2)`, `COREnc: 0.189097 < 0.190073`, and `All-40: 12/40 < 13/40`)**.
+  8. **Prediction 7b (`passed_All40(B2) > passed_All40(B6_PureAdamW)` AND `val_bpb(B2) ≤ val_bpb(B6_PureAdamW) + 0.00050`) — `FALSIFIED` on strict `>` (`13/40 == 13/40`), while delivering a `+0.71473 bpb` (`+2.354`-nat) & `+11.13 pp COREv2` optimizer separation (`0.83727` vs. `1.55200 bpb`, `COREv2: 0.18385` vs. `0.07257`) at matched `0.20%–0.21%` Frobenius trunk shift (`1.467` vs. `1.600`), proving `B = 1` `AdamW` shatters pretrained `ReLU²` circuits via coordinate trenching whereas `EquiMuon + PE-12 + Chef's Torch` preserves and sharpens them**.
+
+
+---
+
+### `[PRE-REG] PR-118C` — Zero-Teacher Automated Multi-Round `Auto-Fan-Out` Self-Distillation (`Tier-2` Verifiable Consensus + `Tier-3` Unlabeled `Looped K* = 2` Picard Cluster Consensus vs. Unfiltered $M = 1$ Self-Training Null, `3` Rounds Over `48` Strictly Disjoint Prompts From `W_100` on RTX 4090 `tmux %5`)
+- **Date**: `2026-12-31`
+- **Driver, Strictly Disjoint `48`-Prompt Pool & 4 Controlled Arms** (`scripts/run_pr118c_zero_teacher_auto_fanout_4090.py` under `CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1`):
+  - **Zero Human / Zero Teacher Guarantee**: `allow_fallback_on_zero_pass = False` across all training arms (`0` gold strings, `0` external LLM completions — `100.0%` of trained tokens are sampled live from `W_100`'s own `p_θ(· | x)`!).
+  - **`48`-Prompt Disjoint Pool (`0%` overlap with `BLIND_PROBES_40` and `0%` overlap with `online_train_log.jsonl`)**:
+    - `36` Tier-2 Verifiable Prompts (`12` Spatial [`6` `"too small/narrow/low/shallow"` + `6` `"too large/big/wide/tall/thick"` — 50/50 polarity], `8` Transitive/Temporal/Causal Order, `8` Quantitative Arithmetic, `8` Physical Mechanism & False-Premise Rejection).
+    - `12` Tier-3 **Completely Unlabeled** Open-Domain Conceptual Prompts (`verifier = None`), selected **100% label-free** by `select_intrinsic_unlabeled_consensus` (`min_k = 2` distinct concise paraphrases `≤ 64` tokens, zero loop/bluff/echo, `Looped K* = 2` `picard_gain = nll_pass1 - nll_pass2 ≥ -0.03`, and `<|assistant_end|>` L2-normalized hidden-state pairwise cosine `≥ 0.78`).
+  - **Action-Depth Regime (`Law 15d` Scaling)**: `3` self-play rounds, `fanout_count = 8`, `min_consensus_k = 2`, `max_consensus_k = 3`, `steps_per_problem = 2`, `lr_scale = 1.40`, `readout_lr_mult = 0.20` (`lr_adamw / lr_muon = 0.24`), guarded every `10` stepped problems by the closed-loop `ClimbMix val_bpb` circuit breaker (`max_bpb_drift = 0.0025`).
+  - **4 Controlled Arms**:
+    - **`C0_W100_Baseline`**: Untouched `W_100` (`val_bpb = 0.838757`, `COREv2 = 0.179940`, strict `All-40 = 10/40 [25.0%]`, `OOD-32 = 7/32 [21.88%]`, `A_small = 2/4`, `A_big = 1/4`, `runaway = 70.0%`, `mean_tokens = 126.53`).
+    - **`C1_ZeroTeacher_Verifiable36`**: `3` rounds over the `36` verifiable prompts (`allow_fallback_on_zero_pass = False`).
+    - **`C2_ZeroTeacher_Full48_WithUnlabeledPicard`**: `3` rounds over all `48` prompts (`36` verifiable + `12` completely unlabeled Picard-cluster prompts, `allow_fallback_on_zero_pass = False`).
+    - **`C3_Unverified_M1_RandomSelfTrain_Null` *(Stochastic Self-Training Null Model)***: `3` rounds over the `48` prompts using the **identical** `EquiMuon + PE-12 + (1 - c) Chef's Torch` optimizer (`steps_per_problem = 2, lr_scale = 1.40, readout_lr_mult = 0.20`), stepping naively on `1` unfiltered raw `T = 0.70` self-sample per prompt (`M = 1`, no hygiene/verifier/Picard filter, `60` total problem steps matched to `~C1/C2` step count) to test whether gains require consensus selection vs. generic optimizer motion.
+- **Pre-Registered Quantitative Predictions (`7` Individual Binary Criteria `1..7`)**:
+  1. **Zero-Forgetting Pretraining & `22`-Task `COREv2` Conservation (`C1` & `C2` vs. `C0`)**: Both `C1` and `C2` satisfy **`val_bpb ≤ val_bpb(C0) + 0.00250`** (`≤ 0.841257`) AND **`COREv2 ≥ COREv2(C0) - 0.0035`** (`≥ 0.17644`).
+  2. **Endogenous Multi-Round Self-Bootstrapping (`Round 3 > Round 1` in `C1`)**: `problems_stepped(C1, round_3) > problems_stepped(C1, round_1)`.
+  3. **Zero-Teacher Anti-Runaway Halting Breakthrough (`C1` & `C2` vs. `C0`)**: Both `C1` and `C2` cut `BLIND_PROBES_40` (`T = 0.0`) **`runaway_or_loop_rate ≤ 0.2000` (`≤ 20.0%`, down from `70.0%`)** with `mean_tokens ≤ 55.0`.
+  4. **Zero-Teacher Blind Multi-Axis Accuracy Leap Over `C0` & Human `W_125` (`BLIND_PROBES_40` Strict De-Echoed `T = 0.0`)**: `max(passed_All40(C1), passed_All40(C2)) ≥ 16` (`≥ 40.0%`, `+6` probes over `C0`'s `10/40` and beating `25`-step human-supervised `W_125`'s `13/40`!) AND `max(passed_OOD32(C1), passed_OOD32(C2)) ≥ 11` (`≥ 34.38%`, up from `C0`'s `7/32`).
+  5. **Zero-Teacher Bidirectional Spatial Polarity (`Axis A`, `T = 0.0`)**: Both `C1` and `C2` satisfy **`passed_A_small ≥ 2` AND `passed_A_big ≥ 2` AND `passed_A ≥ 5`** (`≥ 5/8 = 62.5%`, vs. `3/8` on `C0` and `0/4` `A_big` on `W_125`).
+  6. **Unsupervised Tier-3 Intrinsic Picard Engagement & Non-Collapse (`C2`)**: Across `12 × 3 = 36` completely unlabeled prompt visits in `C2`, `select_intrinsic_unlabeled_consensus` accepts **`unlabeled_steps_accepted(C2) ≥ 8`** while holding `val_bpb(C2) ≤ val_bpb(C0) + 0.00250` and `passed_All40(C2) ≥ passed_All40(C0) + 4` (`≥ 14/40`).
+  7. **Victory Over Unfiltered $M = 1$ Self-Training Null (`C1` & `C2` vs. `C3_Null`)**: **`passed_All40(C1) > passed_All40(C3)` AND `passed_All40(C2) > passed_All40(C3)` AND `runaway_or_loop_rate(C1) < runaway_or_loop_rate(C3)` AND `runaway_or_loop_rate(C2) < runaway_or_loop_rate(C3)`**.
+- **Explicit Falsification Criteria**:
+  - Any missed binary inequality in `1..7` scores strictly **`FALSIFIED`**.
+
+
+

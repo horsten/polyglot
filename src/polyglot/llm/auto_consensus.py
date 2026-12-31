@@ -399,6 +399,72 @@ def compute_picard_depth_signature(
             raw_m.train()
 
 
+def _extract_generated_parts_and_text(
+    engine: LLMChatEngine,
+    gen_ids: Sequence[int],
+) -> tuple[str, Any, int]:
+    """Decode generated assistant token slice into `(plain_text, content_or_parts, token_count)`."""
+    trimmed: list[int] = []
+    for raw_tok in gen_ids:
+        tok = int(raw_tok)
+        if tok == engine.bos_id:
+            break
+        trimmed.append(tok)
+        if engine.assistant_end_id is not None and tok == engine.assistant_end_id:
+            break
+
+    txt = engine.format_reply_tokens(trimmed, calc_inline=False)
+    has_py = engine.python_start_id is not None and engine.python_start_id in trimmed
+    if not has_py:
+        return txt, txt, len(trimmed)
+
+    parts: list[dict[str, str]] = []
+    mode = "text"
+    buf: list[int] = []
+
+    def _flush(cur_mode: str) -> None:
+        if not buf:
+            return
+        piece = engine.tokenizer.decode(buf)
+        buf.clear()
+        if not piece:
+            return
+        if cur_mode == "python":
+            parts.append({"type": "python", "text": piece})
+        elif cur_mode == "output":
+            parts.append({"type": "python_output", "text": piece})
+        else:
+            parts.append({"type": "text", "text": piece})
+
+    for tok in trimmed:
+        if engine.assistant_end_id is not None and tok == engine.assistant_end_id:
+            break
+        if engine.python_start_id is not None and tok == engine.python_start_id:
+            _flush(mode)
+            mode = "python"
+        elif (
+            engine.python_end_id is not None
+            and tok == engine.python_end_id
+            and mode == "python"
+        ):
+            _flush("python")
+            mode = "text"
+        elif engine.output_start_id is not None and tok == engine.output_start_id:
+            _flush(mode)
+            mode = "output"
+        elif (
+            engine.output_end_id is not None
+            and tok == engine.output_end_id
+            and mode == "output"
+        ):
+            _flush("output")
+            mode = "text"
+        else:
+            buf.append(tok)
+    _flush(mode)
+    return txt, (parts if parts else txt), len(trimmed)
+
+
 def generate_deduplicated_fanout(
     engine: LLMChatEngine,
     messages: Sequence[dict[str, Any]],
@@ -411,9 +477,15 @@ def generate_deduplicated_fanout(
     seed_base: int = 10_000,
     exclude_texts: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
-    """Sample up to `count` unique completions with progressive `+0.10` collision temperature climbing."""
-    eff_base_temp = 0.70 if base_temperature <= 0.05 and count > 1 else max(0.0, float(base_temperature))
-    seen_norm: set[str] = {_normalize_text(t) for t in exclude_texts if _normalize_text(t)}
+    """Sample up to `count` unique completions via batched KV-cached `generate_prompts` + `+0.10` collision climbing."""
+    eff_base_temp = (
+        0.70
+        if base_temperature <= 0.05 and count > 1
+        else max(0.0, float(base_temperature))
+    )
+    seen_norm: set[str] = {
+        _normalize_text(t) for t in exclude_texts if _normalize_text(t)
+    }
     used_seeds: set[int] = set()
     accepted: list[dict[str, Any]] = []
 
@@ -424,51 +496,50 @@ def generate_deduplicated_fanout(
         used_seeds.add(s)
         return s
 
-    for slot in range(count):
-        cur_seed = _alloc_seed(seed_base + slot * 7919)
-        for attempt in range(max_retries_per_slot + 1):
-            attempt_temp = (
-                eff_base_temp
-                if attempt == 0
-                else min(1.25, max(eff_base_temp, 0.65) + 0.10 * attempt)
-            )
-            done_evt: dict[str, Any] | None = None
-            for evt in engine.stream_reply(
-                list(messages),
-                temperature=attempt_temp,
-                top_k=top_k,
-                max_new_tokens=max_new_tokens,
-                seed=cur_seed,
-            ):
-                if evt.get("kind") == "done":
-                    done_evt = evt
-            txt = str((done_evt or {}).get("text", ""))
-            norm = _normalize_text(txt)
-            if (not norm or norm in seen_norm) and attempt < max_retries_per_slot:
-                cur_seed = _alloc_seed(cur_seed * 6364136223846793005 + attempt + 17)
-                continue
-            if not norm or norm in seen_norm:
-                break
+    prompt_tokens = engine.tokenizer.render_for_completion({"messages": list(messages)})
+    p_len = len(prompt_tokens)
 
-            seen_norm.add(norm)
-            parts = (done_evt or {}).get("parts")
-            has_tool = isinstance(parts, list) and any(
-                isinstance(p, dict) and p.get("type") != "text" for p in parts
+    for attempt in range(max_retries_per_slot + 1):
+        rem = count - len(accepted)
+        if rem <= 0:
+            break
+        attempt_temp = (
+            eff_base_temp
+            if attempt == 0
+            else min(1.25, max(eff_base_temp, 0.65) + 0.10 * attempt)
+        )
+        batch_seed = _alloc_seed(seed_base + attempt * 104_729)
+        all_seqs, _ = engine.generate_prompts(
+            [prompt_tokens],
+            num_samples=rem,
+            max_new_tokens=max_new_tokens,
+            temperature=attempt_temp,
+            top_k=top_k,
+            seed=batch_seed,
+            batch_size=max(1, rem),
+        )
+        for sample_idx, full_seq in enumerate(all_seqs[0]):
+            gen_ids = full_seq[p_len:]
+            txt, content, tok_count = _extract_generated_parts_and_text(
+                engine, gen_ids
             )
-            content: Any = parts if has_tool else txt
-            tok_count = int((done_evt or {}).get("tokens", 0))
+            norm = _normalize_text(txt)
+            if not norm or norm in seen_norm:
+                continue
+            seen_norm.add(norm)
             accepted.append(
                 {
                     "text": txt,
                     "content": content,
                     "tokens": tok_count,
                     "hit_ceiling": tok_count >= max_new_tokens,
-                    "seed": cur_seed,
+                    "seed": batch_seed + sample_idx,
                     "temperature": round(attempt_temp, 4),
                     "retries": attempt,
                 }
             )
-            break
+            if len(accepted) >= count:
+                break
 
     return accepted
 
@@ -582,6 +653,7 @@ def run_auto_consensus_loop(
     base_temperature: float = 0.65,
     max_new_tokens: int = 120,
     lr_scale: float = 0.75,
+    readout_lr_mult: float = 1.0,
     steps_per_problem: int = 1,
     weight_sync: str = "live",
     min_cluster_cosine: float = 0.78,
@@ -608,148 +680,153 @@ def run_auto_consensus_loop(
 
     # Keep a rolling CPU checkpoint snapshot before each circuit-breaker window
     trainer.ensure_initialized()
+    orig_carnot_adamw = float(trainer._carnot_adamw_mult)
+    trainer._carnot_adamw_mult = orig_carnot_adamw * float(readout_lr_mult)
     safe_live_cpu = [p.detach().cpu().clone() for p in trainer._master_params]
     safe_ema_cpu = [t.clone() for t in trainer._ema_shadow_fp32]
 
-    for p_idx, prob in enumerate(problems):
-        raw_cands = generate_deduplicated_fanout(
-            trainer.engine,
-            prob.messages,
-            count=fanout_count,
-            base_temperature=base_temperature,
-            max_new_tokens=min(max_new_tokens, prob.max_concise_tokens + 24),
-            seed_base=seed_base + p_idx * 1009,
-        )
-        sampled_total += len(raw_cands)
-
-        evaluated = _score_candidates_with_picard(
-            trainer,
-            prob.messages,
-            raw_cands,
-            max_concise_tokens=prob.max_concise_tokens,
-            verifier=prob.verifier,
-        )
-
-        if prob.verifier is not None:
-            verified_pool = [c for c in evaluated if c.hygiene_ok and c.verified_ok]
-            selected = select_diverse_consensus_candidates(
-                verified_pool,
-                min_k=min_consensus_k,
-                max_k=max_consensus_k,
-                max_jaccard=max_jaccard,
+    try:
+        for p_idx, prob in enumerate(problems):
+            raw_cands = generate_deduplicated_fanout(
+                trainer.engine,
+                prob.messages,
+                count=fanout_count,
+                base_temperature=base_temperature,
+                max_new_tokens=min(max_new_tokens, prob.max_concise_tokens + 24),
+                seed_base=seed_base + p_idx * 1009,
             )
-            used_fallback = False
-            if (
-                not selected
-                and allow_fallback_on_zero_pass
-                and len(prob.fallback_gold_candidates) >= min_consensus_k
-            ):
-                selected = [
-                    CandidateEvaluation(
-                        text=_content_to_plain_text(g),
-                        content=g,
-                        tokens=max(1, len(_content_to_plain_text(g).split())),
-                        seed=0,
-                        temperature=0.0,
-                        hygiene_ok=True,
-                        verified_ok=True,
-                    )
-                    for g in prob.fallback_gold_candidates[:max_consensus_k]
-                ]
-                used_fallback = True
-        else:
-            selected = select_intrinsic_unlabeled_consensus(
-                evaluated,
-                min_k=min_consensus_k,
-                max_k=max_consensus_k,
-                min_cluster_cosine=min_cluster_cosine,
-                min_picard_gain=min_picard_gain,
-                max_jaccard=max_jaccard,
-            )
-            used_fallback = False
+            sampled_total += len(raw_cands)
 
-        if len(selected) < min_consensus_k:
-            abstained += 1
+            evaluated = _score_candidates_with_picard(
+                trainer,
+                prob.messages,
+                raw_cands,
+                max_concise_tokens=prob.max_concise_tokens,
+                verifier=prob.verifier,
+            )
+
+            if prob.verifier is not None:
+                verified_pool = [c for c in evaluated if c.hygiene_ok and c.verified_ok]
+                selected = select_diverse_consensus_candidates(
+                    verified_pool,
+                    min_k=min_consensus_k,
+                    max_k=max_consensus_k,
+                    max_jaccard=max_jaccard,
+                )
+                used_fallback = False
+                if (
+                    not selected
+                    and allow_fallback_on_zero_pass
+                    and len(prob.fallback_gold_candidates) >= min_consensus_k
+                ):
+                    selected = [
+                        CandidateEvaluation(
+                            text=_content_to_plain_text(g),
+                            content=g,
+                            tokens=max(1, len(_content_to_plain_text(g).split())),
+                            seed=0,
+                            temperature=0.0,
+                            hygiene_ok=True,
+                            verified_ok=True,
+                        )
+                        for g in prob.fallback_gold_candidates[:max_consensus_k]
+                    ]
+                    used_fallback = True
+            else:
+                selected = select_intrinsic_unlabeled_consensus(
+                    evaluated,
+                    min_k=min_consensus_k,
+                    max_k=max_consensus_k,
+                    min_cluster_cosine=min_cluster_cosine,
+                    min_picard_gain=min_picard_gain,
+                    max_jaccard=max_jaccard,
+                )
+                used_fallback = False
+
+            if len(selected) < min_consensus_k:
+                abstained += 1
+                step_logs.append(
+                    {
+                        "problem_id": prob.problem_id,
+                        "domain": prob.domain,
+                        "action": "abstain",
+                        "sampled": len(raw_cands),
+                        "verified": sum(1 for c in evaluated if c.verified_ok),
+                    }
+                )
+                continue
+
+            cand_contents = [c.content for c in selected]
+            full_conv = [
+                *prob.messages,
+                {"role": "assistant", "content": selected[0].content},
+            ]
+            target_idx = len(prob.messages)
+            train_res = trainer.train_conversation(
+                full_conv,
+                steps=steps_per_problem,
+                lr_scale=cur_lr_scale,
+                target_message_indices=[target_idx],
+                target_turn_candidates=cand_contents,
+                weight_sync=weight_sync,
+                conversation_id=f"auto_{prob.problem_id}",
+            )
+            stepped += 1
+            reinforced_total += len(selected)
             step_logs.append(
                 {
                     "problem_id": prob.problem_id,
                     "domain": prob.domain,
-                    "action": "abstain",
-                    "sampled": len(raw_cands),
-                    "verified": sum(1 for c in evaluated if c.verified_ok),
+                    "action": "step_fallback" if used_fallback else "step_self_consensus",
+                    "candidate_count": len(selected),
+                    "selected_texts": [c.text for c in selected],
+                    "mean_picard_gain": round(
+                        sum(c.picard_gain for c in selected) / len(selected), 4
+                    ),
+                    "loss_before": train_res["loss_before"],
+                    "loss_after": train_res["loss_after"],
+                    "grad_norm": train_res["grad_norm"],
+                    "lr_scale": round(cur_lr_scale, 4),
                 }
             )
-            continue
 
-        cand_contents = [c.content for c in selected]
-        full_conv = [
-            *prob.messages,
-            {"role": "assistant", "content": selected[0].content},
-        ]
-        target_idx = len(prob.messages)
-        train_res = trainer.train_conversation(
-            full_conv,
-            steps=steps_per_problem,
-            lr_scale=cur_lr_scale,
-            target_message_indices=[target_idx],
-            target_turn_candidates=cand_contents,
-            weight_sync=weight_sync,
-            conversation_id=f"auto_{prob.problem_id}",
-        )
-        stepped += 1
-        reinforced_total += len(selected)
-        step_logs.append(
-            {
-                "problem_id": prob.problem_id,
-                "domain": prob.domain,
-                "action": "step_fallback" if used_fallback else "step_self_consensus",
-                "candidate_count": len(selected),
-                "selected_texts": [c.text for c in selected],
-                "mean_picard_gain": round(
-                    sum(c.picard_gain for c in selected) / len(selected), 4
-                ),
-                "loss_before": train_res["loss_before"],
-                "loss_after": train_res["loss_after"],
-                "grad_norm": train_res["grad_norm"],
-                "lr_scale": round(cur_lr_scale, 4),
-            }
-        )
-
-        # Periodic ClimbMix val_bpb circuit breaker
-        if (
-            val_bpb_fn is not None
-            and init_bpb is not None
-            and circuit_breaker_every > 0
-            and stepped % circuit_breaker_every == 0
-        ):
-            cur_bpb = float(val_bpb_fn())
-            if cur_bpb > init_bpb + max_bpb_drift:
-                breaker_trips += 1
-                with torch.no_grad():
-                    for m_p, src in zip(
-                        trainer._master_params, safe_live_cpu, strict=True
-                    ):
-                        m_p.data.copy_(src.to(device=m_p.device, dtype=m_p.dtype))
-                    trainer._live_params_cpu = [t.clone() for t in safe_live_cpu]
-                    trainer._ema_shadow_fp32 = [t.clone() for t in safe_ema_cpu]
-                    assert trainer.optimizer is not None
-                    trainer.optimizer.sync_master_to_model()
-                cur_lr_scale = max(0.10, cur_lr_scale * 0.5)
-                step_logs.append(
-                    {
-                        "problem_id": prob.problem_id,
-                        "action": "circuit_breaker_rollback",
-                        "observed_val_bpb": round(cur_bpb, 6),
-                        "ceiling_val_bpb": round(init_bpb + max_bpb_drift, 6),
-                        "new_lr_scale": round(cur_lr_scale, 4),
-                    }
-                )
-            else:
-                last_safe_bpb = cur_bpb
-                safe_live_cpu = [
-                    p.detach().cpu().clone() for p in trainer._master_params
-                ]
-                safe_ema_cpu = [t.clone() for t in trainer._ema_shadow_fp32]
+            # Periodic ClimbMix val_bpb circuit breaker
+            if (
+                val_bpb_fn is not None
+                and init_bpb is not None
+                and circuit_breaker_every > 0
+                and stepped % circuit_breaker_every == 0
+            ):
+                cur_bpb = float(val_bpb_fn())
+                if cur_bpb > init_bpb + max_bpb_drift:
+                    breaker_trips += 1
+                    with torch.no_grad():
+                        for m_p, src in zip(
+                            trainer._master_params, safe_live_cpu, strict=True
+                        ):
+                            m_p.data.copy_(src.to(device=m_p.device, dtype=m_p.dtype))
+                        trainer._live_params_cpu = [t.clone() for t in safe_live_cpu]
+                        trainer._ema_shadow_fp32 = [t.clone() for t in safe_ema_cpu]
+                        assert trainer.optimizer is not None
+                        trainer.optimizer.sync_master_to_model()
+                    cur_lr_scale = max(0.10, cur_lr_scale * 0.5)
+                    step_logs.append(
+                        {
+                            "problem_id": prob.problem_id,
+                            "action": "circuit_breaker_rollback",
+                            "observed_val_bpb": round(cur_bpb, 6),
+                            "ceiling_val_bpb": round(init_bpb + max_bpb_drift, 6),
+                            "new_lr_scale": round(cur_lr_scale, 4),
+                        }
+                    )
+                else:
+                    last_safe_bpb = cur_bpb
+                    safe_live_cpu = [
+                        p.detach().cpu().clone() for p in trainer._master_params
+                    ]
+                    safe_ema_cpu = [t.clone() for t in trainer._ema_shadow_fp32]
+    finally:
+        trainer._carnot_adamw_mult = orig_carnot_adamw
 
     final_bpb = float(val_bpb_fn()) if val_bpb_fn is not None else last_safe_bpb
     return AutoConsensusResult(
