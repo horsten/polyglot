@@ -1734,3 +1734,107 @@ def test_per_turn_masking_causal_context_and_http_turn_focus(
         assert len(train_rows) == 1
         assert train_rows[0]["target_message_indices"] == [3]
         assert train_rows[0]["supervised_turn_numbers"] == [4]
+
+
+def test_fanout_multiseed_sse_and_multicandidate_consensus_training(
+    chat_tokenizer: LLMTokenizer,
+    tmp_path: Path,
+) -> None:
+    """Verify `POST /chat/fanout` multi-seed SSE streaming, T=0 auto-diversification, and multi-candidate accumulated step."""
+    for ui_needle in (
+        "fanout-turn-btn",
+        "fanout-tray",
+        "fanout-train-selected-btn",
+        "fanout-select-cand-btn",
+        "fanout-more-btn",
+        "/chat/fanout",
+        "target_turn_candidates",
+    ):
+        assert ui_needle in CHAT_WEB_HTML, f"Missing Fan-Out UI hook: {ui_needle}"
+
+    log_file = tmp_path / "fanout_train_log.jsonl"
+    model = _make_tiny_causal_model(chat_tokenizer, seed=7070)
+    engine = LLMChatEngine(model, chat_tokenizer, device="cpu")
+
+    conv = [
+        {"role": "user", "content": "The suitcase couldn't hold the trophy. Which was smaller?"},
+        {"role": "assistant", "content": "Initial draft reply."},
+        {"role": "user", "content": "Explain why in one short sentence."},
+        {"role": "assistant", "content": "Placeholder turn #4."},
+    ]
+
+    with _running_server(engine, train_log_path=log_file) as (base_url, _):
+        # 1. `POST /chat/fanout` with `temperature=0.0` auto-diversifies to `effective_temperature=0.7`
+        fan_req = urllib.request.Request(
+            f"{base_url}/chat/fanout",
+            data=json.dumps(
+                {
+                    "messages": conv[:3],
+                    "count": 3,
+                    "temperature": 0.0,
+                    "top_k": 30,
+                    "max_new_tokens": 8,
+                    "seeds": [101, 202, 303],
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(fan_req, timeout=15.0) as resp:
+            fan_events = _parse_sse_events(resp.read().decode("utf-8"))
+
+        assert fan_events[0]["kind"] == "fanout_start"
+        assert fan_events[0]["count"] == 3
+        assert fan_events[0]["seeds"] == [101, 202, 303]
+        assert fan_events[0]["temp_auto_bumped"] is True
+        assert fan_events[0]["effective_temperature"] == pytest.approx(0.7)
+
+        summary = fan_events[-1]
+        assert summary["kind"] == "fanout_done"
+        assert len(summary["candidates"]) == 3
+        texts = [c["text"] for c in summary["candidates"]]
+        # Distinct seeds at T=0.7 on an uncollapsed model produce multiple completions
+        assert len(set(texts)) >= 2
+
+        # 2. Multi-candidate consensus training (`M=3` selected responses on Turn #4 `idx=3`)
+        selected_cands = [
+            "Because the suitcase was smaller than the trophy.",
+            "Because the trophy exceeded the size of the suitcase.",
+            "Because the suitcase lacked enough room for the trophy.",
+        ]
+        t_code, t_res = _http_post_json(
+            f"{base_url}/chat/train",
+            {
+                "messages": conv,
+                "steps": 2,
+                "lr_scale": 1.5,
+                "target_message_indices": [3],
+                "target_turn_candidates": selected_cands,
+            },
+        )
+        assert t_code == 200, t_res
+        assert t_res["candidate_count"] == 3
+        assert t_res["target_message_indices"] == [3]
+        assert t_res["supervised_turn_numbers"] == [4]
+        assert t_res["loss_after"] < t_res["loss_before"]
+
+        # 3. `POST /chat/undo` with the same `target_turn_candidates` restores exact pre-step mean loss
+        u_code, u_res = _http_post_json(
+            f"{base_url}/chat/undo",
+            {
+                "messages": conv,
+                "target_message_indices": [3],
+                "target_turn_candidates": selected_cands,
+            },
+        )
+        assert u_code == 200, u_res
+        assert u_res["restored_loss"] == pytest.approx(t_res["loss_before"], abs=1e-5)
+
+        rows = [
+            json.loads(line)
+            for line in log_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        tr_row = next(r for r in rows if r["event"] == "train")
+        assert tr_row["candidate_count"] == 3
+        assert tr_row["target_turn_candidates"] == selected_cands

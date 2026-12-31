@@ -1412,6 +1412,112 @@ class ChatOnlineTrainer:
             live_cpu_fp32 = m_p.detach().to(device="cpu", dtype=torch.float32)
             self._ema_shadow_fp32[idx].lerp_(live_cpu_fp32, one_minus_beta)
 
+    def _prepare_candidate_tensors_batch(
+        self,
+        messages: Sequence[dict[str, Any]],
+        *,
+        system: str | None = None,
+        train_all_tokens: bool = False,
+        selected_indices: list[int] | None = None,
+        target_turn_candidates: Sequence[Any] | None = None,
+    ) -> tuple[
+        list[tuple[torch.Tensor, torch.Tensor]],
+        int,
+        int,
+        list[int] | None,
+        list[Any] | None,
+    ]:
+        """Prepare 1 or `M` `(input_ids, labels)` pairs for single-path or multi-candidate fan-out training."""
+        if target_turn_candidates is None:
+            inp, lbl, sup_tok, tot_tok = self.prepare_conversation_tensors(
+                messages,
+                system=system,
+                train_all_tokens=bool(train_all_tokens),
+                target_message_indices=selected_indices,
+            )
+            return [(inp, lbl)], sup_tok, tot_tok, selected_indices, None
+
+        if isinstance(target_turn_candidates, (str, bytes)) or not isinstance(
+            target_turn_candidates, Sequence
+        ):
+            raise ValueError(
+                "target_turn_candidates must be a list of 1..16 assistant candidate replies."
+            )
+        if not (1 <= len(target_turn_candidates) <= 16):
+            raise ValueError(
+                f"target_turn_candidates count must be in [1, 16], got {len(target_turn_candidates)}."
+            )
+
+        raw_messages = [dict(m) for m in messages if isinstance(m, dict)]
+        if not raw_messages:
+            raise ValueError("Conversation must contain at least one message.")
+
+        if selected_indices is not None:
+            if len(selected_indices) != 1:
+                raise ValueError(
+                    "target_turn_candidates requires targeting a single message index."
+                )
+            cand_turn_idx = selected_indices[0]
+        else:
+            asst_indices = [
+                i for i, m in enumerate(raw_messages) if m.get("role") == "assistant"
+            ]
+            if not asst_indices:
+                raise ValueError(
+                    "Conversation needs an assistant turn index for target_turn_candidates."
+                )
+            cand_turn_idx = asst_indices[-1]
+            selected_indices = [cand_turn_idx]
+
+        prefix_msgs = [dict(m) for m in raw_messages[:cand_turn_idx]]
+        target_role = str(raw_messages[cand_turn_idx].get("role") or "assistant")
+        batch_tensors: list[tuple[torch.Tensor, torch.Tensor]] = []
+        cleaned_candidates: list[Any] = []
+        sup_sum = 0
+        tot_sum = 0
+
+        for c_idx, raw_cand in enumerate(target_turn_candidates):
+            if isinstance(raw_cand, dict) and "content" in raw_cand:
+                cand_content = raw_cand["content"]
+            else:
+                cand_content = raw_cand
+            if not isinstance(cand_content, (str, list)):
+                raise ValueError(
+                    f"Candidate #{c_idx + 1} must be a string or tool-parts list."
+                )
+            cloned_cand = _clone_messages_for_log(
+                [{"role": target_role, "content": cand_content}]
+            )[0]["content"]
+            cand_conv = [*prefix_msgs, {"role": target_role, "content": cloned_cand}]
+            inp_m, lbl_m, sup_m, tot_m = self.prepare_conversation_tensors(
+                cand_conv,
+                system=system,
+                train_all_tokens=bool(train_all_tokens),
+                target_message_indices=[cand_turn_idx],
+            )
+            batch_tensors.append((inp_m, lbl_m))
+            cleaned_candidates.append(cloned_cand)
+            sup_sum += int(sup_m)
+            tot_sum += int(tot_m)
+
+        return batch_tensors, sup_sum, tot_sum, selected_indices, cleaned_candidates
+
+    @torch.no_grad()
+    def _evaluate_batch_loss_and_bpb(
+        self,
+        batch_tensors: Sequence[tuple[torch.Tensor, torch.Tensor]],
+    ) -> tuple[float, float]:
+        if len(batch_tensors) == 1:
+            return self._evaluate_loss_and_bpb(batch_tensors[0][0], batch_tensors[0][1])
+        loss_acc = 0.0
+        bpb_acc = 0.0
+        for inp_m, lbl_m in batch_tensors:
+            l_m, b_m = self._evaluate_loss_and_bpb(inp_m, lbl_m)
+            loss_acc += l_m
+            bpb_acc += b_m
+        inv_n = 1.0 / float(len(batch_tensors))
+        return loss_acc * inv_n, bpb_acc * inv_n
+
     def train_conversation(
         self,
         messages: Sequence[dict[str, Any]],
@@ -1421,6 +1527,7 @@ class ChatOnlineTrainer:
         lr_scale: float = 1.0,
         train_all_tokens: bool = False,
         target_message_indices: Sequence[int] | None = None,
+        target_turn_candidates: Sequence[Any] | None = None,
         weight_sync: str = "live",
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
@@ -1446,28 +1553,34 @@ class ChatOnlineTrainer:
         selected_indices = self._normalize_target_message_indices(
             target_message_indices, len(logged_messages)
         )
-        supervised_turn_numbers = (
-            [idx + 1 for idx in selected_indices]
-            if selected_indices is not None
-            else None
-        )
 
         with torch.inference_mode(False), torch.enable_grad():
-            input_ids, labels, supervised_tokens, total_tokens = (
-                self.prepare_conversation_tensors(
-                    messages,
-                    system=system,
-                    train_all_tokens=bool(train_all_tokens),
-                    target_message_indices=selected_indices,
-                )
+            (
+                batch_tensors,
+                supervised_tokens,
+                total_tokens,
+                selected_indices,
+                cleaned_candidates,
+            ) = self._prepare_candidate_tensors_batch(
+                messages,
+                system=system,
+                train_all_tokens=bool(train_all_tokens),
+                selected_indices=selected_indices,
+                target_turn_candidates=target_turn_candidates,
             )
+            supervised_turn_numbers = (
+                [idx + 1 for idx in selected_indices]
+                if selected_indices is not None
+                else None
+            )
+            candidate_count = len(batch_tensors)
             self.ensure_initialized()
             assert self.cfg is not None and self.optimizer is not None
 
             model = self.engine.model
 
             # 1. Measure exact pre-step served loss & capture depth-1 Undo snapshot
-            loss_before, bpb_before = self._evaluate_loss_and_bpb(input_ids, labels)
+            loss_before, bpb_before = self._evaluate_batch_loss_and_bpb(batch_tensors)
             self._capture_undo_snapshot()
 
             # 2. If `engine.model` currently serves EMA weights from a prior `weight_sync='ema'`
@@ -1499,19 +1612,35 @@ class ChatOnlineTrainer:
 
             max_grad_norm = float(self.cfg.training.max_grad_norm)
             last_grad_norm = 0.0
+            inv_cands = 1.0 / float(candidate_count)
 
             try:
                 model.train()
                 for _ in range(steps):
                     self.optimizer.zero_grad(set_to_none=True)
-                    logits = self._forward_logits(input_ids)
-                    loss = F.cross_entropy(
-                        logits.float().reshape(-1, logits.size(-1)),
-                        labels.reshape(-1),
-                        ignore_index=-1,
-                        reduction="mean",
-                    )
-                    loss.backward()
+                    if candidate_count == 1:
+                        inp_0, lbl_0 = batch_tensors[0]
+                        logits = self._forward_logits(inp_0)
+                        loss = F.cross_entropy(
+                            logits.float().reshape(-1, logits.size(-1)),
+                            lbl_0.reshape(-1),
+                            ignore_index=-1,
+                            reduction="mean",
+                        )
+                        loss.backward()
+                    else:
+                        for inp_m, lbl_m in batch_tensors:
+                            logits_m = self._forward_logits(inp_m)
+                            loss_m = (
+                                F.cross_entropy(
+                                    logits_m.float().reshape(-1, logits_m.size(-1)),
+                                    lbl_m.reshape(-1),
+                                    ignore_index=-1,
+                                    reduction="mean",
+                                )
+                                * inv_cands
+                            )
+                            loss_m.backward()
 
                     if max_grad_norm > 0.0:
                         gn = torch.nn.utils.clip_grad_norm_(
@@ -1550,7 +1679,7 @@ class ChatOnlineTrainer:
             finally:
                 model.eval()
 
-            loss_after, bpb_after = self._evaluate_loss_and_bpb(input_ids, labels)
+            loss_after, bpb_after = self._evaluate_batch_loss_and_bpb(batch_tensors)
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         loss_before_r = round(loss_before, 6)
@@ -1578,6 +1707,12 @@ class ChatOnlineTrainer:
             "train_all_tokens": bool(train_all_tokens),
             "target_message_indices": selected_indices,
             "supervised_turn_numbers": supervised_turn_numbers,
+            "candidate_count": int(candidate_count),
+            **(
+                {"target_turn_candidates": cleaned_candidates}
+                if cleaned_candidates is not None
+                else {}
+            ),
             "weight_sync": sync_mode,
             "supervised_tokens": int(supervised_tokens),
             "total_tokens": int(total_tokens),
@@ -1612,6 +1747,7 @@ class ChatOnlineTrainer:
             "train_all_tokens": bool(train_all_tokens),
             "target_message_indices": selected_indices,
             "supervised_turn_numbers": supervised_turn_numbers,
+            "candidate_count": int(candidate_count),
             "weight_sync": sync_mode,
             "lr_muon_eff": lr_muon_eff,
             "lr_adamw_eff": lr_adamw_eff,
@@ -1639,6 +1775,7 @@ class ChatOnlineTrainer:
         system: str | None = None,
         train_all_tokens: bool = False,
         target_message_indices: Sequence[int] | None = None,
+        target_turn_candidates: Sequence[Any] | None = None,
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
         """Restore exact pre-train (or pre-snapshot-load) weights (`torch.equal`) in `< 50 ms`."""
@@ -1723,13 +1860,19 @@ class ChatOnlineTrainer:
             restored_loss: float | None = None
             restored_bpb: float | None = None
             if messages:
-                inp, lbl, _, _ = self.prepare_conversation_tensors(
+                norm_indices = self._normalize_target_message_indices(
+                    target_message_indices, len(messages)
+                )
+                batch_tensors, _, _, _, _ = self._prepare_candidate_tensors_batch(
                     messages,
                     system=system,
                     train_all_tokens=bool(train_all_tokens),
-                    target_message_indices=target_message_indices,
+                    selected_indices=norm_indices,
+                    target_turn_candidates=target_turn_candidates,
                 )
-                restored_loss, restored_bpb = self._evaluate_loss_and_bpb(inp, lbl)
+                restored_loss, restored_bpb = self._evaluate_batch_loss_and_bpb(
+                    batch_tensors
+                )
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         elapsed_ms_r = round(elapsed_ms, 2)

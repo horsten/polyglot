@@ -507,6 +507,94 @@ CHAT_WEB_HTML = r"""<!DOCTYPE html>
   .msg.assistant.is-masked-turn .dual-grid {
     opacity: 0.74;
   }
+  .msg-action-btn.fanout-turn-btn {
+    color: #c4b5fd;
+    border-color: rgba(139, 92, 246, 0.5);
+    background: rgba(139, 92, 246, 0.13);
+    font-weight: 600;
+  }
+  .msg-action-btn.fanout-turn-btn:hover:not(:disabled) {
+    color: #ede9fe;
+    border-color: #8b5cf6;
+    background: rgba(139, 92, 246, 0.26);
+  }
+  .fanout-tray {
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(99, 102, 241, 0.32);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .fanout-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+  }
+  .fanout-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    color: #ddd6fe;
+    font-weight: 700;
+  }
+  .fanout-subhint {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .fanout-count-select {
+    width: auto !important;
+    padding: 2px 6px !important;
+    font-size: 11px !important;
+    border-radius: 5px !important;
+    background: var(--panel-3) !important;
+  }
+  .fanout-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 9px;
+    align-items: stretch;
+  }
+  @media (max-width: 900px) {
+    .fanout-grid { grid-template-columns: 1fr; }
+  }
+  .fanout-card {
+    border-radius: 9px;
+    padding: 9px 11px;
+    background: rgba(15, 23, 42, 0.65);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    transition: border-color 0.12s, box-shadow 0.12s;
+  }
+  .fanout-card.is-selected {
+    border-color: rgba(16, 185, 129, 0.72);
+    background: linear-gradient(180deg, rgba(16, 185, 129, 0.11), rgba(15, 23, 42, 0.72));
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25);
+  }
+  .fanout-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-bottom: 4px;
+    border-bottom: 1px solid rgba(36, 48, 71, 0.7);
+    font-size: 11px;
+  }
+  .fanout-select-cand-btn.is-checked {
+    color: #6ee7b7;
+    border-color: rgba(16, 185, 129, 0.6);
+    background: rgba(16, 185, 129, 0.18);
+    font-weight: 700;
+  }
   .inline-edit-wrap {
     display: flex; flex-direction: column; gap: 8px; margin-top: 4px;
   }
@@ -860,7 +948,9 @@ const state = {
   userToggledCompare: false,
   deviceLabel: "cpu (fp32)",
   lastTrainTargetIndices: null,
+  lastTrainTurnCandidates: null,
   lastTrainAllTokens: false,
+  fanoutDefaultCount: 4,
   streaming: false,
   training: false,
   aborter: null,
@@ -1314,11 +1404,112 @@ function buildAssistantTurnFocusButtons(idx, disAttr) {
       `${isSoleUnmasked ? "◎ Unmask All" : "Mask Others"}</button>`
     : "";
 
+  const fanCount = msg && msg._fanout && Array.isArray(msg._fanout.candidates)
+    ? msg._fanout.candidates.length
+    : 0;
+  const fanBtnLabel = fanCount > 0
+    ? (msg._fanout.collapsed ? `🌿 Fan Out (${fanCount})` : `🌿 Fan Out ▴`)
+    : `🌿 Fan Out`;
+  const fanoutBtnHtml = idx >= 1
+    ? `<button type="button" class="msg-action-btn fanout-turn-btn" data-idx="${idx}" ` +
+      `title="Generate multiple responses with different seeds and reinforce whichever ones nail the concept" ${disAttr}>${fanBtnLabel}</button>`
+    : "";
+
   const trainTurnHtml =
     `<button type="button" class="msg-action-btn train-turn-btn" data-idx="${idx}" ` +
     `title="Run ⚡ Train! right now supervising ONLY Turn #${idx + 1} (keeps earlier turns as masked causal context)" ${disAttr}>⚡ Train Turn</button>`;
 
-  return { isMasked, togglePillHtml, maskOthersHtml, trainTurnHtml };
+  return { isMasked, togglePillHtml, maskOthersHtml, fanoutBtnHtml, trainTurnHtml };
+}
+
+function contentKeyString(content) {
+  return contentToEditableText(content).trim();
+}
+
+function buildFanoutTrayHtml(idx, msg, disAttr) {
+  const fo = msg && msg._fanout;
+  if (!fo || fo.collapsed || !Array.isArray(fo.candidates) || !fo.candidates.length) {
+    return "";
+  }
+  const cands = fo.candidates;
+  const selectedCount = cands.filter((c) => Boolean(c.selectedForTrain)).length;
+  const activeKey = contentKeyString(msg.content);
+  const countVal = Number(fo.batchCount || state.fanoutDefaultCount || 4);
+  const tempBadge = fo.effectiveTemp !== undefined && fo.effectiveTemp !== null
+    ? `<span class="dual-pill">T=${Number(fo.effectiveTemp).toFixed(2)}${fo.tempAutoBumped ? " (auto-diversified)" : ""}</span>`
+    : "";
+
+  const cardsHtml = cands.map((c) => {
+    const isSel = Boolean(c.selectedForTrain);
+    const isInChat = !c.streaming && contentKeyString(c.content) === activeKey && activeKey.length > 0;
+    const seedLabel = c.seed !== null && c.seed !== undefined
+      ? `${escHtml(c.label || "Seed")} · 🎲 #${escHtml(c.seed)}`
+      : escHtml(c.label || "Current Reply");
+    const trainDis = (disAttr || c.streaming) ? "disabled" : "";
+    const inChatHtml = isInChat
+      ? `<span class="active-history-pill">✓ In Chat</span>`
+      : `<button type="button" class="msg-action-btn fanout-use-cand-btn" data-idx="${idx}" data-cand-id="${c.id}" title="Use this candidate as Turn #${idx + 1} in chat history" ${trainDis}>Use in Chat</button>`;
+
+    const isEditingCand = fo.editingCandId === c.id;
+    const bodyInner = isEditingCand
+      ? `<div class="inline-edit-wrap">` +
+          `<textarea class="inline-edit-textarea fanout-cand-textarea" data-idx="${idx}" data-cand-id="${c.id}">${escHtml(contentToEditableText(c.content))}</textarea>` +
+          `<div class="inline-edit-hint">` +
+            `<span>Edit candidate before reinforcing</span>` +
+            `<div class="btn-row">` +
+              `<button type="button" class="compact fanout-cancel-edit-btn" data-idx="${idx}" data-cand-id="${c.id}">Cancel</button>` +
+              `<button type="button" class="primary compact fanout-save-edit-btn" data-idx="${idx}" data-cand-id="${c.id}">Save</button>` +
+            `</div>` +
+          `</div>` +
+        `</div>`
+      : (c.streaming && !contentToEditableText(c.content)
+          ? `<span style="color:#64748b">generating seed #${escHtml(c.seed ?? "")}...</span>`
+          : renderSegments(contentToSegments(c.content)));
+
+    return (
+      `<div class="fanout-card${isSel ? " is-selected" : ""}" data-cand-id="${c.id}">` +
+        `<div class="fanout-card-head">` +
+          `<div class="msg-actions">` +
+            `<button type="button" class="msg-action-btn fanout-select-cand-btn${isSel ? " is-checked" : ""}" data-idx="${idx}" data-cand-id="${c.id}" ${trainDis}>` +
+              `${isSel ? "☑ Selected" : "☐ Reinforce"}</button>` +
+            `<span style="color:var(--muted);font-family:ui-monospace,monospace">${seedLabel}</span>` +
+          `</div>` +
+          `<div class="msg-actions">` +
+            `<span class="msg-stat">${escHtml(c.stat || "")}</span>` +
+            inChatHtml +
+            `<button type="button" class="msg-action-btn fanout-edit-cand-btn" data-idx="${idx}" data-cand-id="${c.id}" ${trainDis}>Edit</button>` +
+            `<button type="button" class="msg-action-btn train-turn-btn fanout-train-one-btn" data-idx="${idx}" data-cand-id="${c.id}" title="Train immediately on this single candidate" ${trainDis}>⚡</button>` +
+          `</div>` +
+        `</div>` +
+        `<div class="msg-body fanout-card-body">${bodyInner}</div>` +
+      `</div>`
+    );
+  }).join("");
+
+  const countOpts = [2, 4, 6, 8].map((n) =>
+    `<option value="${n}"${n === countVal ? " selected" : ""}>×${n} seeds</option>`
+  ).join("");
+  const trainSelDis = (disAttr || selectedCount === 0) ? "disabled" : "";
+
+  return (
+    `<div class="fanout-tray" data-idx="${idx}">` +
+      `<div class="fanout-toolbar">` +
+        `<div class="fanout-title-wrap">` +
+          `<span>🌿 Multi-Seed Fan-Out (${cands.length})</span>` +
+          tempBadge +
+          `<span class="fanout-subhint">Select winning variations to accumulate into 1 consensus step</span>` +
+        `</div>` +
+        `<div class="msg-actions">` +
+          `<select class="fanout-count-select" data-idx="${idx}" ${disAttr}>${countOpts}</select>` +
+          `<button type="button" class="msg-action-btn fanout-more-btn" data-idx="${idx}" title="Sample more seed variations for Turn #${idx + 1}" ${disAttr}>+ More</button>` +
+          `<button type="button" class="msg-action-btn fanout-select-all-btn" data-idx="${idx}" ${disAttr}>${selectedCount === cands.length ? "Clear" : "All"}</button>` +
+          `<button type="button" class="train-btn compact fanout-train-selected-btn" data-idx="${idx}" ${trainSelDis}>⚡ Train Selected (${selectedCount})</button>` +
+          `<button type="button" class="msg-action-btn fanout-collapse-btn" data-idx="${idx}" ${disAttr}>✕ Hide</button>` +
+        `</div>` +
+      `</div>` +
+      `<div class="fanout-grid">${cardsHtml}</div>` +
+    `</div>`
+  );
 }
 
 function renderHistory() {
@@ -1368,6 +1559,7 @@ function renderHistory() {
             focusBtns.togglePillHtml +
           `</div>` +
           `<div class="msg-actions">` +
+            focusBtns.fanoutBtnHtml +
             focusBtns.maskOthersHtml +
             focusBtns.trainTurnHtml +
             `<button type="button" class="msg-action-btn delete-msg-btn" data-idx="${idx}" ${disAttr}>Delete</button>` +
@@ -1419,6 +1611,13 @@ function renderHistory() {
         liveBodyEl.innerHTML = renderSegments(contentToSegments(dual.trained.content));
       }
 
+      const fanoutHtml = buildFanoutTrayHtml(idx, msg, disAttr);
+      if (fanoutHtml) {
+        const trayWrap = document.createElement("div");
+        trayWrap.innerHTML = fanoutHtml;
+        box.appendChild(trayWrap.firstElementChild);
+      }
+
       messagesEl.appendChild(box);
       return;
     }
@@ -1439,7 +1638,7 @@ function renderHistory() {
         `</span>` +
         `<div class="msg-actions">` +
           `<span class="msg-stat">${escHtml(statTxt)}</span>` +
-          (focusBtns ? focusBtns.maskOthersHtml + focusBtns.trainTurnHtml : "") +
+          (focusBtns ? focusBtns.fanoutBtnHtml + focusBtns.maskOthersHtml + focusBtns.trainTurnHtml : "") +
           `<button type="button" class="msg-action-btn edit-msg-btn" data-idx="${idx}" ${disAttr}>Edit</button>` +
           `<button type="button" class="msg-action-btn delete-msg-btn" data-idx="${idx}" ${disAttr}>Delete</button>` +
         `</div>` +
@@ -1454,6 +1653,14 @@ function renderHistory() {
       bodyEl.innerHTML = renderMarkdownText(String(msg.content ?? ""));
     } else {
       bodyEl.innerHTML = renderSegments(contentToSegments(msg.content));
+    }
+    if (isAsst) {
+      const fanoutHtml = buildFanoutTrayHtml(idx, msg, disAttr);
+      if (fanoutHtml) {
+        const trayWrap = document.createElement("div");
+        trayWrap.innerHTML = fanoutHtml;
+        box.appendChild(trayWrap.firstElementChild);
+      }
     }
     messagesEl.appendChild(box);
   });
@@ -1478,6 +1685,33 @@ function saveInlineEdit(idx, newValue) {
   renderHistory();
   estimateContextTokens();
 }
+
+function applyCandidateToHistory(idx, candContent) {
+  const msg = state.history[idx];
+  if (!msg) return;
+  msg.content = cloneMessageContent(candContent);
+  if (msg._dual) {
+    msg._dual.activeLane = "trained";
+    msg._dual.trained.content = cloneMessageContent(candContent);
+    const divInfo = computeDivergenceInfo(msg._dual.baseline.content, msg._dual.trained.content);
+    msg._dual.identical = divInfo.identical;
+    msg._dual.firstDiffCharIdx = divInfo.diffIdx;
+  }
+  estimateContextTokens();
+}
+
+messagesEl.addEventListener("change", (e) => {
+  const target = e.target;
+  if (!(target instanceof HTMLSelectElement)) return;
+  if (target.classList.contains("fanout-count-select")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    const n = Math.max(2, Math.min(8, Number(target.value) || 4));
+    state.fanoutDefaultCount = n;
+    if (state.history[idx] && state.history[idx]._fanout) {
+      state.history[idx]._fanout.batchCount = n;
+    }
+  }
+});
 
 messagesEl.addEventListener("click", (e) => {
   const target = e.target;
@@ -1537,6 +1771,117 @@ messagesEl.addEventListener("click", (e) => {
       }
     }
     renderHistory();
+  } else if (target.classList.contains("fanout-turn-btn")) {
+    commitActiveInlineEditIfOpen();
+    const idx = Number(target.getAttribute("data-idx"));
+    const msg = state.history[idx];
+    if (!msg) return;
+    if (msg._fanout && Array.isArray(msg._fanout.candidates) && msg._fanout.candidates.length > 0) {
+      msg._fanout.collapsed = !msg._fanout.collapsed;
+      renderHistory();
+    } else {
+      runFanoutOnTurn(idx, state.fanoutDefaultCount);
+    }
+  } else if (target.classList.contains("fanout-more-btn")) {
+    commitActiveInlineEditIfOpen();
+    const idx = Number(target.getAttribute("data-idx"));
+    const msg = state.history[idx];
+    const count = (msg && msg._fanout && msg._fanout.batchCount) || state.fanoutDefaultCount || 4;
+    runFanoutOnTurn(idx, count);
+  } else if (target.classList.contains("fanout-collapse-btn")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    if (state.history[idx] && state.history[idx]._fanout) {
+      state.history[idx]._fanout.collapsed = true;
+      renderHistory();
+    }
+  } else if (target.classList.contains("fanout-select-cand-btn")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    const candId = Number(target.getAttribute("data-cand-id"));
+    const fo = state.history[idx] && state.history[idx]._fanout;
+    if (fo && Array.isArray(fo.candidates)) {
+      const cand = fo.candidates.find((c) => c.id === candId);
+      if (cand && !cand.streaming) {
+        cand.selectedForTrain = !cand.selectedForTrain;
+        renderHistory();
+      }
+    }
+  } else if (target.classList.contains("fanout-select-all-btn")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    const fo = state.history[idx] && state.history[idx]._fanout;
+    if (fo && Array.isArray(fo.candidates)) {
+      const ready = fo.candidates.filter((c) => !c.streaming);
+      const allSel = ready.length > 0 && ready.every((c) => Boolean(c.selectedForTrain));
+      ready.forEach((c) => { c.selectedForTrain = !allSel; });
+      renderHistory();
+    }
+  } else if (target.classList.contains("fanout-use-cand-btn")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    const candId = Number(target.getAttribute("data-cand-id"));
+    const fo = state.history[idx] && state.history[idx]._fanout;
+    if (fo && Array.isArray(fo.candidates)) {
+      const cand = fo.candidates.find((c) => c.id === candId);
+      if (cand && !cand.streaming) {
+        applyCandidateToHistory(idx, cand.content);
+        renderHistory();
+      }
+    }
+  } else if (target.classList.contains("fanout-edit-cand-btn")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    const candId = Number(target.getAttribute("data-cand-id"));
+    const fo = state.history[idx] && state.history[idx]._fanout;
+    if (fo) {
+      fo.editingCandId = candId;
+      renderHistory();
+    }
+  } else if (target.classList.contains("fanout-cancel-edit-btn")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    const fo = state.history[idx] && state.history[idx]._fanout;
+    if (fo) {
+      fo.editingCandId = null;
+      renderHistory();
+    }
+  } else if (target.classList.contains("fanout-save-edit-btn")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    const candId = Number(target.getAttribute("data-cand-id"));
+    const fo = state.history[idx] && state.history[idx]._fanout;
+    if (fo && Array.isArray(fo.candidates)) {
+      const ta = messagesEl.querySelector(`.fanout-cand-textarea[data-idx="${idx}"][data-cand-id="${candId}"]`);
+      const cand = fo.candidates.find((c) => c.id === candId);
+      if (cand && ta) {
+        cand.content = editableTextToContent("assistant", ta.value);
+        cand.selectedForTrain = true;
+      }
+      fo.editingCandId = null;
+      renderHistory();
+    }
+  } else if (target.classList.contains("fanout-train-one-btn")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    const candId = Number(target.getAttribute("data-cand-id"));
+    const fo = state.history[idx] && state.history[idx]._fanout;
+    if (fo && Array.isArray(fo.candidates)) {
+      const cand = fo.candidates.find((c) => c.id === candId);
+      if (cand && !cand.streaming) {
+        applyCandidateToHistory(idx, cand.content);
+        runOnlineTrain({ onlyTurnIdx: idx, turnCandidates: [cloneMessageContent(cand.content)] });
+      }
+    }
+  } else if (target.classList.contains("fanout-train-selected-btn")) {
+    const idx = Number(target.getAttribute("data-idx"));
+    const msg = state.history[idx];
+    const fo = msg && msg._fanout;
+    if (fo && Array.isArray(fo.candidates)) {
+      const selected = fo.candidates.filter((c) => Boolean(c.selectedForTrain) && !c.streaming);
+      if (selected.length > 0) {
+        const activeKey = contentKeyString(msg.content);
+        if (!selected.some((c) => contentKeyString(c.content) === activeKey)) {
+          applyCandidateToHistory(idx, selected[0].content);
+        }
+        runOnlineTrain({
+          onlyTurnIdx: idx,
+          turnCandidates: selected.map((c) => cloneMessageContent(c.content)),
+        });
+      }
+    }
   } else if (target.classList.contains("train-turn-btn")) {
     commitActiveInlineEditIfOpen();
     const idx = Number(target.getAttribute("data-idx"));
@@ -1839,7 +2184,172 @@ function resolveActiveTrainSelection(onlyTurnIdx = null) {
   return { targetIndices: unmaskedAsst, trainAll: false, error: null };
 }
 
-async function runOnlineTrain({ onlyTurnIdx = null } = {}) {
+async function runFanoutOnTurn(idx, count = 4) {
+  if (state.streaming || state.training) return;
+  if (idx < 1 || idx >= state.history.length) return;
+  commitActiveInlineEditIfOpen();
+
+  const prefixMessages = cleanHistoryMessages(state.history.slice(0, idx));
+  const altErr = validateAlternation(prefixMessages, { requireTrailingUser: true });
+  if (altErr) {
+    showBanner(altErr);
+    return;
+  }
+
+  const msg = state.history[idx];
+  const nSeeds = Math.max(1, Math.min(8, Math.round(Number(count) || 4)));
+  if (!msg._fanout || !Array.isArray(msg._fanout.candidates)) {
+    const initialList = [];
+    if (contentToEditableText(msg.content).trim()) {
+      initialList.push({
+        id: 0,
+        label: "Current",
+        seed: null,
+        content: cloneMessageContent(msg.content),
+        stat: msg._stat || state.statsByIdx[idx] || "current",
+        selectedForTrain: false,
+        streaming: false,
+      });
+    }
+    msg._fanout = {
+      collapsed: false,
+      batchCount: nSeeds,
+      effectiveTemp: Number(tempInput.value),
+      tempAutoBumped: false,
+      editingCandId: null,
+      nextId: 1,
+      candidates: initialList,
+    };
+  } else {
+    msg._fanout.collapsed = false;
+    msg._fanout.batchCount = nSeeds;
+    msg._fanout.editingCandId = null;
+  }
+
+  const fo = msg._fanout;
+  const startOffset = fo.candidates.length;
+  const laneStates = [];
+  for (let k = 0; k < nSeeds; k++) {
+    const cid = fo.nextId++;
+    const slotNum = fo.candidates.filter((c) => c.id > 0).length + 1;
+    fo.candidates.push({
+      id: cid,
+      label: `Var #${slotNum}`,
+      seed: null,
+      content: "",
+      stat: "queued...",
+      selectedForTrain: false,
+      streaming: true,
+    });
+    laneStates.push({
+      candObj: fo.candidates[startOffset + k],
+      segments: [],
+      plainTextAccum: "",
+      finalParts: null,
+      lastStatLabel: "",
+      tps: 0,
+    });
+  }
+
+  state.streaming = true;
+  setBusyControls();
+  stopBtn.style.display = "inline-block";
+  state.aborter = new AbortController();
+  speedBadge.textContent = `🌿 fan-out ×${nSeeds}...`;
+  renderHistory();
+
+  try {
+    const resp = await fetch("/chat/fanout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messages: prefixMessages,
+        system: systemInput.value.trim(),
+        count: nSeeds,
+        temperature: Number(tempInput.value),
+        top_k: Number(topKInput.value),
+        max_new_tokens: Number(maxTokensInput.value),
+      }),
+      signal: state.aborter.signal,
+    });
+    if (!resp.ok) {
+      let errMsg = `HTTP ${resp.status}`;
+      try { const j = await resp.json(); errMsg = j.error || errMsg; } catch (_) {}
+      throw new Error(errMsg);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+        const rawEvent = buffer.slice(0, boundary).trim();
+        buffer = buffer.slice(boundary + 2);
+        if (!rawEvent.startsWith("data:")) continue;
+        const evt = JSON.parse(rawEvent.slice(5).trim());
+        if (evt.kind === "fanout_start") {
+          fo.effectiveTemp = evt.effective_temperature;
+          fo.tempAutoBumped = Boolean(evt.temp_auto_bumped);
+          if (Array.isArray(evt.seeds)) {
+            evt.seeds.forEach((sd, sIdx) => {
+              if (laneStates[sIdx]) laneStates[sIdx].candObj.seed = sd;
+            });
+          }
+          renderHistory();
+          continue;
+        }
+        if (evt.kind === "fanout_done") {
+          break;
+        }
+        const cIdx = Number(evt.candidate_idx ?? -1);
+        const ls = laneStates[cIdx];
+        if (!ls) continue;
+        if (evt.seed !== undefined && ls.candObj.seed === null) {
+          ls.candObj.seed = evt.seed;
+        }
+        applyStreamEventToLane(ls, evt);
+        ls.candObj.content = finalizeLaneContent(ls, ls.plainTextAccum);
+        if (ls.lastStatLabel) ls.candObj.stat = ls.lastStatLabel;
+        if (evt.kind === "done") {
+          ls.candObj.streaming = false;
+          renderHistory();
+        } else {
+          const cardBody = messagesEl.querySelector(
+            `.fanout-tray[data-idx="${idx}"] .fanout-card[data-cand-id="${ls.candObj.id}"] .fanout-card-body`
+          );
+          if (cardBody) {
+            cardBody.innerHTML = renderSegments(ls.segments);
+          }
+        }
+      }
+    }
+    speedBadge.textContent = `fan-out ×${nSeeds} ready`;
+  } catch (err) {
+    if (err.name === "AbortError") {
+      speedBadge.textContent = "stopped";
+    } else {
+      showBanner(`Fan-out error: ${err.message}`);
+      speedBadge.textContent = "ready";
+    }
+  } finally {
+    laneStates.forEach((ls) => {
+      ls.candObj.streaming = false;
+      if (!ls.candObj.stat || ls.candObj.stat === "queued...") ls.candObj.stat = "stopped";
+    });
+    state.streaming = false;
+    state.aborter = null;
+    stopBtn.style.display = "none";
+    renderHistory();
+    setBusyControls();
+  }
+}
+
+async function runOnlineTrain({ onlyTurnIdx = null, turnCandidates = null } = {}) {
   if (state.streaming || state.training) return;
   commitActiveInlineEditIfOpen();
   renderHistory();
@@ -1866,8 +2376,10 @@ async function runOnlineTrain({ onlyTurnIdx = null } = {}) {
   const lrScale = Math.max(0.05, Math.min(5.0, Number(trainLrScaleInput.value) || 1.0));
   syncLrControls(lrScale);
   const weightSync = trainWeightSyncSelect.value === "ema" ? "ema" : "live";
+  const candList = Array.isArray(turnCandidates) && turnCandidates.length ? turnCandidates : null;
+  const candNote = candList && candList.length > 1 ? ` · ${candList.length} fan-out cands` : "";
   const scopeNote = targetIndices && targetIndices.length
-    ? (targetIndices.length === 1 ? `, turn #${targetIndices[0] + 1} only` : `, turns ${targetIndices.map((i) => "#" + (i + 1)).join(",")}`)
+    ? (targetIndices.length === 1 ? `, turn #${targetIndices[0] + 1}${candNote}` : `, turns ${targetIndices.map((i) => "#" + (i + 1)).join(",")}`)
     : "";
 
   state.training = true;
@@ -1888,6 +2400,9 @@ async function runOnlineTrain({ onlyTurnIdx = null } = {}) {
     if (targetIndices && targetIndices.length) {
       reqBody.target_message_indices = targetIndices;
     }
+    if (candList) {
+      reqBody.target_turn_candidates = candList;
+    }
     const resp = await fetch("/chat/train", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1899,6 +2414,7 @@ async function runOnlineTrain({ onlyTurnIdx = null } = {}) {
     }
 
     state.lastTrainTargetIndices = targetIndices ? [...targetIndices] : null;
+    state.lastTrainTurnCandidates = candList ? candList.map((c) => cloneMessageContent(c)) : null;
     state.lastTrainAllTokens = Boolean(trainAll);
     syncTrainerMetaFromPayload(data);
     if (!state.userToggledCompare && !state.compareBaseline) {
@@ -1917,8 +2433,10 @@ async function runOnlineTrain({ onlyTurnIdx = null } = {}) {
     const gn = Number(data.grad_norm || 0).toFixed(3);
     const ms = Number(data.elapsed_ms || 0).toFixed(0);
     const turnsArr = Array.isArray(data.supervised_turn_numbers) ? data.supervised_turn_numbers : null;
+    const cCount = Number(data.candidate_count || 1);
+    const candTag = cCount > 1 ? ` (${cCount} cands)` : " only";
     const turnTag = turnsArr && turnsArr.length
-      ? (turnsArr.length === 1 ? ` · <strong>turn #${turnsArr[0]} only</strong>` : ` · <strong>turns ${turnsArr.map((n) => "#" + n).join(",")}</strong>`)
+      ? (turnsArr.length === 1 ? ` · <strong>turn #${turnsArr[0]}${candTag}</strong>` : ` · <strong>turns ${turnsArr.map((n) => "#" + n).join(",")}</strong>`)
       : "";
 
     trainTelemetryEl.innerHTML =
@@ -1954,6 +2472,9 @@ async function runUndoTrain() {
       : state.history;
     const canEval = !validateAlternation(checkSlice, { requireAssistant: !trainAll }) &&
       (!undoTargets || undoTargets.length > 0);
+    const undoCands = Array.isArray(state.lastTrainTurnCandidates) && state.lastTrainTurnCandidates.length
+      ? state.lastTrainTurnCandidates
+      : null;
     const undoBody = canEval
       ? {
           messages: cleanHistoryMessages(),
@@ -1961,6 +2482,7 @@ async function runUndoTrain() {
           train_all_tokens: trainAll,
           conversation_id: state.conversationId,
           ...(undoTargets && undoTargets.length ? { target_message_indices: undoTargets } : {}),
+          ...(undoCands ? { target_turn_candidates: undoCands } : {}),
         }
       : { conversation_id: state.conversationId };
     const resp = await fetch("/chat/undo", {
@@ -2120,9 +2642,10 @@ async function refreshTrainLogModal() {
         const dl = Number(e.delta_loss ?? 0);
         const dlStr = (dl >= 0 ? "+" : "") + dl.toFixed(3);
         const msgCount = Array.isArray(e.messages) ? e.messages.length : 0;
+        const candsInfo = Number(e.candidate_count || 1) > 1 ? ` (${e.candidate_count} fan-out cands)` : "";
         const turnsInfo = Array.isArray(e.supervised_turn_numbers) && e.supervised_turn_numbers.length
-          ? ` · turn${e.supervised_turn_numbers.length > 1 ? "s" : ""} ${e.supervised_turn_numbers.map((n) => "#" + n).join(",")}`
-          : "";
+          ? ` · turn${e.supervised_turn_numbers.length > 1 ? "s" : ""} ${e.supervised_turn_numbers.map((n) => "#" + n).join(",")}${candsInfo}`
+          : candsInfo;
         return `<div class="log-entry-item">` +
           `<span><strong>#${idx + 1} ⚡ train</strong> · cum_step=${e.train_step_count} (${e.steps}× @ ${Number(e.lr_scale || 1).toFixed(2)}×, ${escHtml(e.weight_sync || "live")}) · ${msgCount} msgs${escHtml(turnsInfo)}</span>` +
           `<span style="color:${dl <= 0 ? "#6ee7b7" : "#fcd34d"}">Loss ${Number(e.loss_before).toFixed(3)} → ${Number(e.loss_after).toFixed(3)} (${dlStr}) · ${escHtml(ts)}</span>` +
@@ -3056,6 +3579,161 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
 
+    def _handle_fanout(self) -> None:
+        req = self._read_json_dict(allow_empty=False)
+        if req is None:
+            return
+
+        if not isinstance(req.get("messages"), list):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Payload must be a JSON object containing a 'messages' list."},
+            )
+            return
+
+        raw_messages: list[dict[str, Any]] = [
+            dict(m) for m in req["messages"] if isinstance(m, dict)
+        ]
+        if raw_messages and raw_messages[-1].get("role") == "assistant":
+            raw_messages = raw_messages[:-1]
+        if not raw_messages:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Fan-out requires a preceding user message."},
+            )
+            return
+
+        system_prompt = str(req.get("system") or "").strip()
+        if system_prompt and raw_messages[0].get("role") != "system":
+            messages = [{"role": "system", "content": system_prompt}, *raw_messages]
+        else:
+            messages = raw_messages
+
+        defaults = self.chat_server.model_info
+        try:
+            raw_count = req.get("count", 4)
+            if isinstance(raw_count, bool) or not isinstance(raw_count, int):
+                raise ValueError("count must be an integer in [1, 8].")
+            if not (1 <= raw_count <= 8):
+                raise ValueError(f"count must be in [1, 8], got {raw_count}.")
+            count = int(raw_count)
+
+            raw_temp = max(
+                0.0,
+                float(req.get("temperature", defaults.get("default_temperature", 0.6))),
+            )
+            temp_auto_bumped = bool(count > 1 and raw_temp <= 0.05)
+            effective_temp = 0.7 if temp_auto_bumped else raw_temp
+
+            top_k_raw = int(req.get("top_k", defaults.get("default_top_k", 50)))
+            top_k = top_k_raw if top_k_raw > 0 else None
+            max_new_tokens = max(
+                1,
+                min(
+                    int(self.chat_server.engine.max_seq_len),
+                    int(
+                        req.get(
+                            "max_new_tokens",
+                            defaults.get("default_max_new_tokens", 512),
+                        )
+                    ),
+                ),
+            )
+            raw_seeds = req.get("seeds")
+            if raw_seeds is not None:
+                if not isinstance(raw_seeds, list) or len(raw_seeds) != count:
+                    raise ValueError(
+                        f"seeds must be a list of {count} integers when specified."
+                    )
+                seeds = []
+                for s_val in raw_seeds:
+                    if isinstance(s_val, bool) or not isinstance(s_val, int):
+                        raise ValueError("seeds must contain only integers.")
+                    seeds.append(int(s_val))
+            else:
+                rng = random.SystemRandom()
+                used: set[int] = set()
+                seeds = []
+                while len(seeds) < count:
+                    cand_s = rng.randint(1, 2**31 - 1)
+                    if cand_s not in used:
+                        used.add(cand_s)
+                        seeds.append(cand_s)
+
+            _ = self.chat_server.engine.tokenizer.render_for_completion(
+                {"messages": messages}
+            )
+        except (TypeError, ValueError, KeyError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+
+        try:
+            with self.chat_server.inference_lock:
+                start_evt = {
+                    "kind": "fanout_start",
+                    "count": count,
+                    "seeds": seeds,
+                    "effective_temperature": round(effective_temp, 4),
+                    "temp_auto_bumped": temp_auto_bumped,
+                }
+                self.wfile.write(
+                    f"data: {json.dumps(start_evt, ensure_ascii=False)}\n\n".encode(
+                        "utf-8"
+                    )
+                )
+                self.wfile.flush()
+
+                done_candidates: list[dict[str, Any]] = []
+                for cand_idx, cand_seed in enumerate(seeds):
+                    cand_done: dict[str, Any] | None = None
+                    for chunk in self.chat_server.engine.stream_reply(
+                        messages,
+                        temperature=effective_temp,
+                        top_k=top_k,
+                        max_new_tokens=max_new_tokens,
+                        seed=cand_seed,
+                    ):
+                        evt = {
+                            **chunk,
+                            "candidate_idx": cand_idx,
+                            "seed": cand_seed,
+                        }
+                        if chunk.get("kind") == "done":
+                            cand_done = evt
+                        self.wfile.write(
+                            f"data: {json.dumps(evt, ensure_ascii=False)}\n\n".encode(
+                                "utf-8"
+                            )
+                        )
+                        self.wfile.flush()
+                    if cand_done is not None:
+                        done_candidates.append(cand_done)
+
+                summary_evt = {
+                    "kind": "fanout_done",
+                    "count": count,
+                    "seeds": seeds,
+                    "effective_temperature": round(effective_temp, 4),
+                    "temp_auto_bumped": temp_auto_bumped,
+                    "candidates": done_candidates,
+                }
+                self.wfile.write(
+                    f"data: {json.dumps(summary_evt, ensure_ascii=False)}\n\n".encode(
+                        "utf-8"
+                    )
+                )
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
     def _handle_train(self) -> None:
         req = self._read_json_dict(allow_empty=False)
         if req is None:
@@ -3083,6 +3761,7 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         raw_lr_scale = req.get("lr_scale", 1.0)
         raw_train_all = req.get("train_all_tokens", False)
         raw_target_indices = req.get("target_message_indices")
+        raw_turn_candidates = req.get("target_turn_candidates")
         raw_weight_sync = req.get("weight_sync", "live")
         raw_conv_id = req.get("conversation_id")
         conv_id = str(raw_conv_id).strip() if raw_conv_id is not None else None
@@ -3107,6 +3786,11 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                     if isinstance(idx_item, bool) or not isinstance(idx_item, int):
                         raise ValueError("target_message_indices must contain only integers.")
                     target_indices.append(int(idx_item))
+            turn_candidates: list[Any] | None = None
+            if raw_turn_candidates is not None:
+                if not isinstance(raw_turn_candidates, list):
+                    raise ValueError("target_turn_candidates must be a list.")
+                turn_candidates = list(raw_turn_candidates)
             weight_sync = str(raw_weight_sync)
 
             with self.chat_server.inference_lock:
@@ -3117,6 +3801,7 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                     lr_scale=lr_scale,
                     train_all_tokens=raw_train_all,
                     target_message_indices=target_indices,
+                    target_turn_candidates=turn_candidates,
                     weight_sync=weight_sync,
                     conversation_id=conv_id,
                 )
@@ -3140,6 +3825,7 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         system_prompt = str(req.get("system") or "").strip() if req else ""
         train_all = bool(req.get("train_all_tokens", False)) if req else False
         raw_target_indices = req.get("target_message_indices") if req else None
+        raw_turn_candidates = req.get("target_turn_candidates") if req else None
         raw_conv_id = req.get("conversation_id") if req else None
         conv_id = str(raw_conv_id).strip() if raw_conv_id is not None else None
 
@@ -3153,6 +3839,11 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                     if isinstance(idx_item, bool) or not isinstance(idx_item, int):
                         raise ValueError("target_message_indices must contain only integers.")
                     target_indices.append(int(idx_item))
+            turn_candidates: list[Any] | None = None
+            if raw_turn_candidates is not None:
+                if not isinstance(raw_turn_candidates, list):
+                    raise ValueError("target_turn_candidates must be a list.")
+                turn_candidates = list(raw_turn_candidates)
 
             with self.chat_server.inference_lock:
                 trainer = self.chat_server.online_trainer
@@ -3161,6 +3852,7 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
                     system=system_prompt,
                     train_all_tokens=train_all,
                     target_message_indices=target_indices,
+                    target_turn_candidates=turn_candidates,
                     conversation_id=conv_id,
                 )
                 if trainer.active_checkpoint_label:
@@ -3255,6 +3947,9 @@ class _ChatRequestHandler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/chat/completions":
             self._handle_completions()
+            return
+        if path == "/chat/fanout":
+            self._handle_fanout()
             return
         if path == "/chat/train":
             self._handle_train()
